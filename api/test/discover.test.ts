@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { aiSearches, entitlements } from "../src/db/schema.ts";
 import { AI_CONFIRMATION_MAX_AGE_MS, aiSearchAllowed } from "../src/lib/ai-gate.ts";
-import { keepDailySearch, reserveDailySearch, secondsToNextUtcDay, utcDay } from "../src/lib/ai-searches.ts";
+import { MAX_GIVE_BACKS, keepDailySearch, releaseDailySearch, reserveDailySearch, secondsToNextUtcDay, utcDay } from "../src/lib/ai-searches.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID } from "../src/lib/entitlements.ts";
 import { anthropic } from "../src/llm/anthropic.ts";
 import { PROVIDER_TIMEOUT_MS, providerDeadline } from "../src/llm/http.ts";
@@ -544,7 +544,7 @@ describe("POST /v1/discover: when Anthropic fails", () => {
     const failed = await discover(bearer);
     expect(failed.status).toBe(502);
     expect(await failed.json()).toEqual(PROVIDER_ERROR);
-    expect(await searchRows()).toEqual([]);
+    expect((await searchRows()).map((row) => [row.state, row.giveBacks])).toEqual([["released", 1]]);
 
     const retried = await discover(bearer);
     expect(retried.status).toBe(200);
@@ -778,5 +778,64 @@ describe("the search runs under waitUntil (task 224's review)", () => {
     expect(waited).toHaveLength(1);
     expect(((await (await discover(bearer, undefined, bindings(), {}, ctx)).json()) as { kept: boolean }).kept).toBe(true);
     expect(waited).toHaveLength(1);
+  });
+});
+
+describe("give-backs are capped per account per day (task 224's review)", () => {
+  const failures: [string, AnthropicReply][] = [
+    ["Anthropic answering 529", () => json(ERRORS.server.body, 529)],
+    ["the connection failing", () => Promise.reject(new TypeError("network connection lost"))],
+  ];
+  it.each(failures)("one account causes at most 3 calls a day with %s; then the day stays used", async (_name, reply) => {
+    const { bearer } = await account();
+    const world = stubOutbound({ anthropic: reply });
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) statuses.push((await discover(bearer)).status);
+    expect(MAX_GIVE_BACKS).toBe(2);
+    expect(world.anthropicCalls).toHaveLength(3);
+    expect(statuses).toEqual([502, 502, 502, 429, 429, 429]);
+    expect((await searchRows()).map((row) => [row.state, row.giveBacks])).toEqual([["reserved", 2]]);
+    // The next UTC day starts again.
+    vi.setSystemTime(new Date("2026-11-17T00:00:01Z"));
+    vi.mocked(globalThis.fetch).mockRestore();
+    const next = stubOutbound({ apple: (id) => appleAnswer({ originalTransactionId: id }), anthropic: goodAnswer });
+    expect((await discover(bearer)).status).toBe(200);
+    expect(next.anthropicCalls).toHaveLength(1);
+  });
+
+  it("counts give-backs in D1 in one statement each: true twice, then false", async () => {
+    const { userId } = await account(null);
+    const now = NOW.getTime();
+    for (let i = 0; i < 2; i++) {
+      expect(await reserveDailySearch(db(), userId, now)).toEqual({ outcome: "reserved" });
+      expect(await releaseDailySearch(db(), userId, now)).toBe(true);
+    }
+    expect(await reserveDailySearch(db(), userId, now)).toEqual({ outcome: "reserved" });
+    expect(await releaseDailySearch(db(), userId, now)).toBe(false);
+    expect(await reserveDailySearch(db(), userId, now)).toEqual({ outcome: "used" });
+    // A give-back without a reservation held changes nothing.
+    expect(await releaseDailySearch(db(), userId, now)).toBe(false);
+  });
+
+  it("after a give-back, two requests at once still make exactly one call", async () => {
+    const { bearer } = await account();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const world = stubOutbound({
+      anthropic: async (_call, _signal, index) => {
+        if (index === 0) return json(ERRORS.server.body, 529);
+        await held;
+        return json(anthropicBody(modelJson()));
+      },
+    });
+    expect((await discover(bearer)).status).toBe(502);
+
+    const both = Promise.all([discover(bearer), discover(bearer)]);
+    for (let i = 0; i < 50 && world.anthropicCalls.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    const statuses = (await both).map((response) => response.status).sort();
+    expect(statuses).toEqual([200, 429]);
+    expect(world.anthropicCalls).toHaveLength(2);
   });
 });

@@ -1,0 +1,1 @@
+ALTER TABLE `ai_searches` ADD `give_backs` integer DEFAULT 0 NOT NULL;

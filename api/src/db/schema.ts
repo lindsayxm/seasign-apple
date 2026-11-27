@@ -238,13 +238,16 @@ export type Entitlement = typeof entitlements.$inferSelect;
  * - The reservation is one `INSERT ... ON CONFLICT DO NOTHING RETURNING` on
  *   the primary key (user_id, day), made before Anthropic is called, so two
  *   requests at once cannot both pass.
- * - It is deleted (given back) only when Anthropic returned no billable
- *   answer: the request never got a status line because the connection
- *   failed, or the status was not 2xx. Anything else keeps it.
+ * - It is given back (state "released", `give_backs` + 1) only when
+ *   Anthropic returned no billable answer: the request never got a status
+ *   line because the connection failed, or the status was not 2xx; and at
+ *   most twice a day (task 224's review), so one account causes at most
+ *   three calls a day whatever fails. Anything else keeps it. A released
+ *   row is taken again by the next reservation, in the same statement.
  * - `result` holds the items returned that day (which name the person's
  *   interests), so the row is keyed by the session's user ID only, never
- *   logged, and deleted with the account (cascade). A user's earlier days are
- *   deleted when a new day is reserved.
+ *   logged, and deleted with the account (cascade). A user's days before
+ *   yesterday are deleted when a new day is reserved.
  *
  * Written and read only by src/lib/ai-searches.ts.
  */
@@ -257,7 +260,7 @@ export const aiSearches = sqliteTable(
       .references(() => user.id, { onDelete: "cascade" }),
     /** The UTC day of the search, YYYY-MM-DD, from the server's clock (never the phone's time zone). */
     day: text("day").notNull(),
-    /** "reserved" while the search runs (or after one whose outcome is unknown), "done" once its result is kept. */
+    /** "reserved" while the search runs (or after one whose outcome is unknown or billed without a result), "released" after a give-back, "done" once its result is kept. */
     state: text("state").notNull(),
     /** The kept answer, JSON `{items, searchedAt}`, once state is "done"; null before. */
     result: text("result"),
@@ -265,6 +268,8 @@ export const aiSearches = sqliteTable(
     createdAt: integer("created_at").notNull(),
     /** When the row last changed, Unix milliseconds. */
     updatedAt: integer("updated_at").notNull(),
+    /** How many times this day's reservation was given back: at most MAX_GIVE_BACKS (2), counted in the give-back statement itself. */
+    giveBacks: integer("give_backs").notNull().default(0),
   },
   (table) => [primaryKey({ columns: [table.userId, table.day] })],
 );

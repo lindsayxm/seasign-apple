@@ -50,6 +50,13 @@
       "when": 1795804001438,
       "tag": "0006_sync",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1795804751721,
+      "tag": "0007_ai_searches_give_backs",
+      "breakpoints": true
     }
   ]
 }
