@@ -191,7 +191,8 @@ final class GoogleCalendarModel {
         sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
         pushWindow: Duration = GooglePushHandling.coalescingWindow,
         pushDeadline: Duration = GooglePushHandling.deadline,
-        unwatchWait: Duration = GoogleCalendarModel.unwatchWait
+        unwatchWait: Duration = GoogleCalendarModel.unwatchWait,
+        pushPermit: GooglePushPermit = .held
     ) {
         self.api = api
         store = GoogleCalendarStore(context: context)
@@ -202,7 +203,7 @@ final class GoogleCalendarModel {
         self.pushWindow = pushWindow
         self.pushDeadline = pushDeadline
         self.unwatchWait = unwatchWait
-        watch = GoogleWatchKeeper(api: api, context: context, environment: environment, now: now)
+        watch = GoogleWatchKeeper(api: api, context: context, environment: environment, now: now, permit: pushPermit)
         if let config {
             let client = GoogleTokenClient(config: config, http: http, now: now)
             self.client = client
@@ -1279,6 +1280,14 @@ extension GoogleCalendarModel {
     /// within `GoogleWatchKeeper.renewalWindow` (or were never made).
     func appOpened() {
         watch.sync(.opened)
+    }
+
+    /// Whether the server's push may run, from the subscription and the
+    /// session (task 238, `SeasignApp.wireGooglePush`): paused stops this
+    /// phone's channels, allowed sets them up again. The events still come
+    /// from Today's own poll either way.
+    func setPushPermit(_ permit: GooglePushPermit) {
+        watch.setPermit(permit)
     }
 
     /// Each turn of Today's Google poll: whether the channels are still live

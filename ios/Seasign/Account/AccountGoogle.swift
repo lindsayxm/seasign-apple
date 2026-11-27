@@ -6,10 +6,9 @@ import Foundation
 /// find another phone's channels, so each phone stops its own when it
 /// learns it is signed out).
 ///
-/// Known gap, reported with task 14: Google push does not wait for a
-/// session yet, so while Google stays connected the next app open watches
-/// again (`GoogleWatchKeeper.sync`). Pausing push while signed out belongs
-/// to the sync task that follows.
+/// Since task 238 push waits for a session (and a subscription): the app's
+/// wiring (`SeasignApp.wireGooglePush`) pauses it while signed out, so a
+/// connected Google does not watch again at the next app open.
 extension GoogleCalendarModel: AccountGoogleHooks {
     var accountDeviceToken: APNsDeviceToken? {
         watch.deviceToken
@@ -20,10 +19,12 @@ extension GoogleCalendarModel: AccountGoogleHooks {
         return try? await watchToken()
     }
 
+    /// Pauses push (the same pause the app's wiring makes when the session
+    /// reads absent, so the channels are stopped once, not twice), then
+    /// waits for the unwatch.
     func stopPushAfterSessionEnded() async {
-        guard watch.mayNeedUnwatch else { return }
-        let token = await accountGoogleToken()
-        await watch.stop(using: token, channelsLeft: watch.channelsMayBeLeft)
+        watch.setPermit(.paused)
+        await watch.idle()
     }
 
     func forgetPushAfterDeletion() {

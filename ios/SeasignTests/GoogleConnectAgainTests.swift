@@ -82,7 +82,10 @@ final class RevokedAtSave: @unchecked Sendable {
             timeZone: { zone },
             now: { clock.now },
             environment: .sandbox,
-            unwatchWait: unwatchWait
+            unwatchWait: unwatchWait,
+            // Subscribed and signed in: these tests are about the channels
+            // themselves (the permit's own tests are in GooglePushTests).
+            pushPermit: .allowed
         )
     }
 

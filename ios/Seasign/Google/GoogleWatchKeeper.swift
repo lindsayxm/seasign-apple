@@ -55,6 +55,34 @@ final class GoogleWatchRecord {
     }
 }
 
+/// Whether this phone's Google Calendar push may run (task 238; plan
+/// `plans/2026-11-24-account-and-subscription.md`: "On lapse: sync and the
+/// Google Calendar push pause", and while the account is not finished they
+/// "wait for the sign-in"). Only the server's push pauses: Today goes on
+/// asking Google itself while the app is open (the 5-second poll).
+enum GooglePushPermit: Equatable, Sendable {
+    /// Subscribed (either tier) and signed in: channels are kept as usual.
+    case allowed
+    /// Not known yet (the subscription has not answered, or the Keychain
+    /// cannot be read, as before the first unlock after a restart, when a
+    /// push can launch the app): nothing is sent, neither a watch nor an
+    /// unwatch; channels already made are left as they are.
+    case held
+    /// Free or lapsed, or no session: this phone's channels are stopped
+    /// once (`POST /v1/google/unwatch`) and none are made until it is
+    /// allowed again, when they are set up the normal way.
+    case paused
+
+    /// A free user never had Google (Settings is gated), but is paused all
+    /// the same.
+    static func from(state: SubscriptionState, session: SessionStatus) -> GooglePushPermit {
+        if state == .free || state == .lapsed { return .paused }
+        if session == .absent { return .paused }
+        if state == .subscribed, session == .present { return .allowed }
+        return .held
+    }
+}
+
 /// What `GoogleWatchKeeper` needs from the Google connection.
 @MainActor
 protocol GoogleWatchHost: AnyObject {
@@ -84,6 +112,10 @@ protocol GoogleWatchHost: AnyObject {
 ///   as before. Our 429 and calendars Google would not watch show in
 ///   Settings; anything else (no server, a server without a webhook) is
 ///   retried when the app next opens, after `failureHold`.
+///
+/// - It runs only while `permit` is `.allowed` (task 238): `.held` sends
+///   nothing at all, `.paused` stops the channels once and makes no new
+///   ones. A new keeper is `.held` until the app says otherwise.
 ///
 /// - Against a server that cannot deliver pushes (`SeasignAPI.pushAvailable`
 ///   false: a Debug build on `wrangler dev`) it does nothing at all: no
@@ -121,6 +153,8 @@ final class GoogleWatchKeeper {
     /// The channels cover every calendar that is on and have not ended:
     /// Today then polls slowly (`GooglePoll.interval`).
     private(set) var isLive = false
+    /// Whether push may run now (`setPermit`).
+    private(set) var permit: GooglePushPermit
 
     /// Asks the system for a device token (`registerForRemoteNotifications`).
     /// Set by the app; a no-op in tests unless they set one.
@@ -167,8 +201,20 @@ final class GoogleWatchKeeper {
     @ObservationIgnored private var running: Task<Void, Never>?
     /// The fingerprint of the watch being sent, if one is.
     @ObservationIgnored private var sendingFingerprint: String?
+    /// An unwatch is being sent: a pause meanwhile queues no second one.
+    @ObservationIgnored private var sendingUnwatch = false
 
-    init(api: SeasignAPI, context: ModelContext, environment: APNsEnvironment = .current, now: @escaping @Sendable () -> Date) {
+    /// `permit` is where it starts, with nothing sent for it: `.held` in
+    /// the app until the subscription and the session are known; tests of
+    /// the channels themselves start `.allowed`.
+    init(
+        api: SeasignAPI,
+        context: ModelContext,
+        environment: APNsEnvironment = .current,
+        now: @escaping @Sendable () -> Date,
+        permit: GooglePushPermit = .held
+    ) {
+        self.permit = permit
         self.api = api
         pushAvailable = api.pushAvailable
         self.context = context
@@ -184,6 +230,57 @@ final class GoogleWatchKeeper {
         case launch, opened, token, calendars
         /// A request has just ended: what is wanted now is decided again.
         case afterRequest
+        /// The permit changed (task 238).
+        case permit
+    }
+
+    /// The subscription or the session changed (the app's wiring,
+    /// `SeasignApp.wireGooglePush`). Allowed: the channels are set up the
+    /// normal way. Paused: they are stopped once. Held: nothing is sent,
+    /// and a watch not yet sent is dropped.
+    func setPermit(_ value: GooglePushPermit) {
+        guard value != permit else { return }
+        permit = value
+        switch value {
+        case .allowed:
+            sync(.permit)
+        case .paused:
+            pauseChannels(reason: .permit)
+        case .held:
+            if case .unwatch(_, .some) = wanted {} else { wanted = nil }
+            updateLive()
+        }
+    }
+
+    /// While paused: stops the channels that may be at the API (once; a
+    /// failure to get a Google token is held like any unwatch), and asks
+    /// for the device token first when it is not known yet. Nothing is
+    /// sent when there are no channels, or Google is not connected (its
+    /// own Disconnect or ended sign-in stops them).
+    private func pauseChannels(reason: Reason) {
+        updateLive()
+        guard pushAvailable, host?.watchCalendars != nil, mayHaveChannels else { return }
+        guard let device = deviceToken else {
+            // The unwatch names the device: it follows when the token
+            // arrives (`registered` syncs, which comes back here).
+            if !registered {
+                registered = true
+                register()
+            }
+            return
+        }
+        guard !isHeld(Self.unwatchHoldKey, reason: reason) else { return }
+        let operation = Operation.unwatch(device: device, token: nil)
+        if running == nil {
+            want(operation)
+        } else if case .unwatch(_, .some) = wanted {
+            // The unwatch of an ended connection, with its own token, goes first.
+        } else if sendingUnwatch {
+            // Already on its way; whatever it leaves is looked at when it ends.
+            wanted = nil
+        } else {
+            wanted = operation
+        }
     }
 
     /// The system gave a device token (every launch; it may differ from last time).
@@ -214,6 +311,15 @@ final class GoogleWatchKeeper {
     /// behind it; when it ends, the decision is made again against the
     /// calendars on then (`Reason.afterRequest`).
     func sync(_ reason: Reason) {
+        switch permit {
+        case .allowed: break
+        case .held:
+            updateLive()
+            return
+        case .paused:
+            pauseChannels(reason: reason)
+            return
+        }
         guard pushAvailable, let calendars = host?.watchCalendars else { return }
         if !registered {
             registered = true
@@ -363,7 +469,7 @@ final class GoogleWatchKeeper {
 
     private func updateLive() {
         let live: Bool
-        if pushAvailable, let device = deviceToken, let calendars = host?.watchCalendars, !calendars.isEmpty,
+        if pushAvailable, permit == .allowed, let device = deviceToken, let calendars = host?.watchCalendars, !calendars.isEmpty,
            let record, record.complete, record.expiresAt > now() {
             live = record.fingerprint == Self.fingerprint(calendars: calendars, device: device, environment: environment)
         } else {
@@ -414,6 +520,13 @@ final class GoogleWatchKeeper {
             // queued; anything else is decided again from the state now, so
             // an answer that landed after the calendars changed is put right.
             if case .unwatch(_, .some) = wanted { continue }
+            // Paused or held (task 238): nothing new is set up. A pause's
+            // own unwatch, queued meanwhile, still goes; held sends nothing.
+            guard permit == .allowed else {
+                if permit == .held { wanted = nil }
+                updateLive()
+                continue
+            }
             if let calendars = host?.watchCalendars {
                 updateLive()
                 wanted = nextOperation(calendars: calendars, reason: .afterRequest)
@@ -435,6 +548,8 @@ final class GoogleWatchKeeper {
         case .watch(let calendars, let device, let fingerprint):
             await watch(calendars: calendars, device: device, fingerprint: fingerprint)
         case .unwatch(let device, let token):
+            sendingUnwatch = true
+            defer { sendingUnwatch = false }
             let started = generation
             var token = token
             if token == nil { token = try? await host?.watchToken() }

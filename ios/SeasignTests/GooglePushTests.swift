@@ -197,7 +197,8 @@ final class FakeReceiver: RemotePushReceiver {
         pushDeadline: Duration = .seconds(5),
         registrations: Counter? = nil,
         server: String = "https://example.test",
-        unwatchWait: Duration = GoogleCalendarModel.unwatchWait
+        unwatchWait: Duration = GoogleCalendarModel.unwatchWait,
+        permit: GooglePushPermit = .allowed
     ) -> GoogleCalendarModel {
         let clock = clock
         let zone = zone
@@ -213,7 +214,10 @@ final class FakeReceiver: RemotePushReceiver {
             sleep: { seconds in clock.advance(seconds) },
             pushWindow: .milliseconds(50),
             pushDeadline: pushDeadline,
-            unwatchWait: unwatchWait
+            unwatchWait: unwatchWait,
+            // Subscribed and signed in, as these tests of the channels
+            // themselves assume; the permit's own tests are below (task 238).
+            pushPermit: permit
         )
         if let registrations {
             model.watch.register = { registrations.value += 1 }
@@ -235,7 +239,8 @@ final class FakeReceiver: RemotePushReceiver {
         pushDeadline: Duration = .seconds(5),
         registrations: Counter? = nil,
         server: String = "https://example.test",
-        unwatchWait: Duration = GoogleCalendarModel.unwatchWait
+        unwatchWait: Duration = GoogleCalendarModel.unwatchWait,
+        permit: GooglePushPermit = .allowed
     ) async throws -> GoogleCalendarModel {
         endpoint.answer("authorization_code", FakeGoogleEndpoint.tokens())
         stub.answer(GoogleAPIStub.getCalendars, GoogleAPIStub.calendars([("me@example.test", "Me", true), ("family-id", "Family", false)]))
@@ -246,7 +251,7 @@ final class FakeReceiver: RemotePushReceiver {
         stub.answer(GoogleAPIStub.postUnwatch, GoogleAPIStub.unwatched(1))
         let model = model(
             context, store: store, environment: environment, pushDeadline: pushDeadline,
-            registrations: registrations, server: server, unwatchWait: unwatchWait
+            registrations: registrations, server: server, unwatchWait: unwatchWait, permit: permit
         )
         let signIn = redirect()
         try await bounded { await model.connect(signIn: signIn) }
@@ -1371,4 +1376,181 @@ final class FakeReceiver: RemotePushReceiver {
         #expect(stub.count(GoogleAPIStub.getCalendars) == lists + 1)
         #expect(!model.listHeld)
     }
+
+    // MARK: The permit (task 238): push pauses while not Subscribed or signed out
+
+    /// The rule: allowed only for Subscribed (either tier) and a session;
+    /// paused for free, lapsed or no session; held (nothing sent) while the
+    /// subscription has not answered or the Keychain cannot be read.
+    @Test func thePermitFollowsTheSubscriptionAndTheSession() {
+        #expect(GooglePushPermit.from(state: .subscribed, session: .present) == .allowed)
+        #expect(GooglePushPermit.from(state: .subscribed, session: .absent) == .paused)
+        #expect(GooglePushPermit.from(state: .subscribed, session: .unknown) == .held)
+        for session in [SessionStatus.present, .absent, .unknown] {
+            #expect(GooglePushPermit.from(state: .free, session: session) == .paused)
+            #expect(GooglePushPermit.from(state: .lapsed, session: session) == .paused)
+        }
+        #expect(GooglePushPermit.from(state: .unknown, session: .present) == .held)
+        #expect(GooglePushPermit.from(state: .unknown, session: .unknown) == .held)
+        #expect(GooglePushPermit.from(state: .unknown, session: .absent) == .paused)
+    }
+
+    /// A new model's keeper is held: connected, with a device token, it
+    /// sends no watch and asks for no device token until allowed.
+    @Test func aNewKeeperIsHeldAndSendsNothing() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let registrations = Counter()
+        let model = try await connected(context, registrations: registrations, permit: .held)
+        #expect(model.watch.permit == .held)
+        model.launched()
+        model.appOpened()
+        #expect(registrations.value == 0)
+        model.registered(FakeDevice.token)
+        try await idle(model)
+        #expect(watches.isEmpty)
+        #expect(!model.watch.isLive)
+        let plain = GoogleCalendarModel(context: context, config: nil, tokens: InMemoryGoogleTokenStore(), timeZone: { .gmt })
+        #expect(plain.watch.permit == .held)
+    }
+
+    /// Paused (a lapse, or signed out): the channels are stopped once, the
+    /// poll is fast again, and nothing sets them up again (opening the app,
+    /// a new device token, a calendar turned on) until allowed, when they
+    /// are set up the normal way.
+    @Test func aPauseStopsTheChannelsOnceAndARenewalSetsThemUpAgain() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let model = try await watching(context)
+        model.setPushPermit(.paused)
+        try await idle(model)
+        #expect(unwatches.count == 1)
+        #expect(unwatches.first?.deviceToken == FakeDevice.hex)
+        #expect(unwatches.first?.token == FakeGoogle.access)
+        #expect(!model.watch.isLive)
+        #expect(model.watch.record == nil)
+        #expect(model.pollInterval == GooglePoll.interval)
+
+        model.appOpened()
+        model.launched()
+        model.registered(FakeDevice.other)
+        let family = try #require(model.calendars.first { $0.calendarID == "family-id" })
+        model.setOn(family, true)
+        model.setPushPermit(.paused)
+        try await idle(model)
+        #expect(watches.count == 1)
+        #expect(unwatches.count == 1)
+
+        // Renewed: set up again, for the calendars on now.
+        stub.answer(GoogleAPIStub.postWatch, GoogleAPIStub.watch([nil, nil], expiresAt: weekLater))
+        model.setPushPermit(.allowed)
+        try await idle(model)
+        #expect(watches.count == 2)
+        #expect(Set(watches.last?.calendars ?? []) == ["me@example.test", "family-id"])
+        #expect(model.watch.isLive)
+    }
+
+    /// Held (the subscription not answered yet, or the Keychain locked, as
+    /// at a push launch before the first unlock): nothing is sent, not even
+    /// an unwatch, and the channels stay; allowed again, fresh channels need
+    /// nothing sent.
+    @Test func heldSendsNothingAndLeavesTheChannels() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let model = try await watching(context)
+        model.setPushPermit(.held)
+        model.appOpened()
+        model.registered(FakeDevice.token)
+        try await idle(model)
+        #expect(unwatches.isEmpty)
+        #expect(watches.count == 1)
+        #expect(model.watch.record != nil)
+        #expect(!model.watch.isLive)
+        model.setPushPermit(.allowed)
+        try await idle(model)
+        #expect(watches.count == 1)
+        #expect(model.watch.isLive)
+    }
+
+    /// A launch paused with channels from an earlier launch and no device
+    /// token yet: the token is asked for and the unwatch follows it.
+    @Test func aPausedLaunchAsksForTheDeviceTokenAndUnwatches() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let store = InMemoryGoogleTokenStore()
+        _ = try await watching(context, store: store)
+        endpoint.answer("refresh_token", FakeGoogleEndpoint.tokens(access: FakeGoogle.access2, refresh: nil))
+        let registrations = Counter()
+        let relaunched = model(context, store: store, registrations: registrations, permit: .held)
+        relaunched.launched()
+        #expect(registrations.value == 0)
+        relaunched.setPushPermit(.paused)
+        #expect(registrations.value == 1)
+        try await idle(relaunched)
+        #expect(unwatches.isEmpty)
+        relaunched.registered(FakeDevice.token)
+        try await waitUntil { unwatches.count == 1 }
+        try await idle(relaunched)
+        #expect(unwatches.count == 1)
+        #expect(watches.count == 1)
+    }
+
+    /// Opening the app while the pause's unwatch is out queues no second one.
+    @Test func openingDuringThePausesUnwatchSendsItOnce() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let model = try await watching(context)
+        stub.hold(GoogleAPIStub.postUnwatch)
+        model.setPushPermit(.paused)
+        await stub.waitUntilParked(GoogleAPIStub.postUnwatch, count: 1)
+        model.appOpened()
+        model.launched()
+        stub.release(GoogleAPIStub.postUnwatch)
+        try await idle(model)
+        #expect(unwatches.count == 1)
+        #expect(watches.count == 1)
+    }
+
+    /// A pause while a watch is out: the unwatch follows it.
+    @Test func aPauseDuringAWatchUnwatchesAfterIt() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let model = try await connected(context)
+        stub.hold(GoogleAPIStub.postWatch)
+        model.registered(FakeDevice.token)
+        await stub.waitUntilParked(GoogleAPIStub.postWatch, count: 1)
+        model.setPushPermit(.paused)
+        stub.release(GoogleAPIStub.postWatch)
+        try await idle(model)
+        #expect(watches.count == 1)
+        #expect(unwatches.count == 1)
+        #expect(!model.watch.isLive)
+    }
+
+    /// The account's ended session and the app's wiring both pause: the
+    /// channels are stopped once, not twice, and the next app open sets
+    /// nothing up (task 14's known gap).
+    @Test func anEndedSessionStopsTheChannelsOnceAndTheNextOpenWatchesNothing() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let model = try await watching(context)
+        let tokens = InMemorySessionTokenStore(.sample)
+        let subscription = SubscriptionModel(store: FixedSubscriptionStore(standing: .ai))
+        await subscription.refresh()
+        let account = AccountModel(
+            store: tokens,
+            appleUsers: InMemoryAppleUserStore(),
+            auth: AuthClient(serverURL: URL(string: "https://sample.invalid")!, needsHTTPS: true),
+            api: SeasignAPI(serverURL: URL(string: "https://sample.invalid")!, session: tokens),
+            apple: FakeAppleSignIn(),
+            subscription: subscription,
+            purchaseLink: { nil },
+            defaults: try #require(UserDefaults(suiteName: "GooglePushPermit-\(UUID().uuidString)"))
+        )
+        account.google = model
+        SeasignApp.wireGooglePush(subscription: subscription, account: account, google: model)
+        #expect(model.watch.permit == .allowed)
+        account.sessionDidEnd()
+        try await bounded { await account.pushStop?.value }
+        try await idle(model)
+        #expect(unwatches.count == 1)
+        #expect(model.watch.permit == .paused)
+        model.appOpened()
+        try await idle(model)
+        #expect(watches.count == 1)
+    }
+
 }

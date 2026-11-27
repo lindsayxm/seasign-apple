@@ -89,6 +89,10 @@ final class AccountModel {
     /// Called after every change to the session (AI search reads the
     /// Keychain again: `AISearchModel.refreshSessionStatus`).
     @ObservationIgnored var onSessionChange: (@MainActor () -> Void)?
+    /// Called whenever what the Keychain says about the session changes,
+    /// however it was noticed (an action, the app becoming active, Settings
+    /// opening): Google push's permit (task 238, `SeasignApp.wireGooglePush`).
+    @ObservationIgnored var onSessionStatusChange: (@MainActor (SessionStatus) -> Void)?
 
     @ObservationIgnored private let store: any SessionTokenStore
     @ObservationIgnored private let appleUsers: any AppleUserStore
@@ -168,7 +172,10 @@ final class AccountModel {
         } catch {
             status = .unknown
         }
-        if status != sessionStatus { sessionStatus = status }
+        if status != sessionStatus {
+            sessionStatus = status
+            onSessionStatusChange?(status)
+        }
         if status != .absent, showsSetup { showsSetup = false }
         return status
     }

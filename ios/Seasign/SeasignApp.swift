@@ -236,7 +236,30 @@ struct SeasignApp: App {
         account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
         ai.sessionEnded = { [weak account] in account?.sessionDidEnd() }
         subscription.gate.afterPurchase = { [weak account] in await account?.purchaseCompleted() }
+        wireGooglePush(subscription: subscription.real, account: account, google: google)
         return account
+    }
+
+    /// Google Calendar push follows the REAL subscription (never the gate's
+    /// debug state) and the account's session (task 238, plan
+    /// `plans/2026-11-24-account-and-subscription.md`): allowed while
+    /// Subscribed (either tier) and signed in, paused (channels stopped)
+    /// while free, lapsed or signed out, held (nothing sent) while either is
+    /// not known. Set now, before the relay hands Google its launch, and
+    /// again after every subscription read that lands and every change to
+    /// the session.
+    @MainActor
+    static func wireGooglePush(subscription: any SubscriptionSource, account: AccountModel, google: GoogleCalendarModel) {
+        let update: @MainActor (SubscriptionState) -> Void = { [weak account, weak google] state in
+            guard let account, let google else { return }
+            google.setPushPermit(GooglePushPermit.from(state: state, session: account.sessionStatus))
+        }
+        subscription.whenJudged { access in update(access.state) }
+        account.onSessionStatusChange = { [weak subscription] _ in
+            guard let subscription else { return }
+            update(subscription.access.state)
+        }
+        update(subscription.access.state)
     }
 
     /// The subscription's parts: the real model (StoreKit in the app), the
