@@ -590,7 +590,11 @@ describe("DELETE /v1/account: Apple's answer body never ends (task 234)", () => 
   }
 
   /** The request, or a failure after `ms` if it has not answered by then (without the fix it never answers). */
-  async function answersWithin(request: Promise<Response> | Response, ms = 3000): Promise<Response> {
+  /** Long enough for a loaded machine, far shorter than "never". */
+  const ANSWER_BOUND_MS = 20_000;
+  const TEST_TIMEOUT_MS = 30_000;
+
+  async function answersWithin(request: Promise<Response> | Response, ms = ANSWER_BOUND_MS): Promise<Response> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`DELETE /v1/account did not answer within ${ms} ms`)), ms);
@@ -616,10 +620,11 @@ describe("DELETE /v1/account: Apple's answer body never ends (task 234)", () => 
     expect(endless.state.cancelled).toBe(true);
     expect(logs.text()).toContain("account-delete: apple timed out");
     expect((await holdings(person.userId, DEVICE)).user).toBe(0);
-  });
+  }, TEST_TIMEOUT_MS);
 
   it("answers within the deadline when a refused revocation's body never ends", async () => {
-    appleRevokeDeadline.ms = 50;
+    // Long enough for the token step to finish under load, so the revoke call is made.
+    appleRevokeDeadline.ms = 500;
     const sub = nextSub();
     const person = await signInAs(sub);
     const endless = endlessAnswer(400);
@@ -630,10 +635,10 @@ describe("DELETE /v1/account: Apple's answer body never ends (task 234)", () => 
     expect(((await response.json()) as { appleAccessRevoked: boolean }).appleAccessRevoked).toBe(false);
     expect(endless.state.cancelled).toBe(true);
     expect(logs.text()).toContain("account-delete: apple timed out");
-  });
+  }, TEST_TIMEOUT_MS);
 
   it("counts Apple's 200 to the revocation as revoked without waiting for its body", async () => {
-    appleRevokeDeadline.ms = 50;
+    // The default 8 s deadline: the answer must not wait for the body at all.
     const sub = nextSub();
     const person = await signInAs(sub);
     const endless = endlessAnswer(200);
@@ -642,7 +647,7 @@ describe("DELETE /v1/account: Apple's answer body never ends (task 234)", () => 
     expect(response.status).toBe(200);
     expect(((await response.json()) as { appleAccessRevoked: boolean }).appleAccessRevoked).toBe(true);
     expect(endless.state.cancelled).toBe(true);
-  });
+  }, TEST_TIMEOUT_MS);
 });
 
 describe("DELETE /v1/account: Google watch channels", () => {

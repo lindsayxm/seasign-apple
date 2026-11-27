@@ -768,6 +768,12 @@ function dbPausingAfter(match: RegExp, between: () => Promise<void>, base: D1Dat
 }
 
 describe("a first sign-in cut off between the user and the account row", () => {
+  it("D1 enforces the session's foreign key to user (task 234: a sign-in whose session comes after a refused replay's cleanup fails once)", async () => {
+    await expect(
+      env.DB.prepare("INSERT INTO session (id, expires_at, token, created_at, updated_at, user_id) VALUES ('s1', 0, 't1', 0, 0, 'no-such-user')").run(),
+    ).rejects.toThrow(/FOREIGN KEY/i);
+  });
+
   it("D1 enforces the account's foreign key to user (the cleanup's safety rests on it)", async () => {
     await expect(
       env.DB.prepare("INSERT INTO account (id, account_id, provider_id, user_id, updated_at) VALUES ('a1', 'x', 'apple', 'no-such-user', 0)").run(),
