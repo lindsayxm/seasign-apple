@@ -1,8 +1,8 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
-import { drizzle } from "drizzle-orm/d1";
+import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { HTTPException } from "hono/http-exception";
 import { aiSearchAllowed } from "../lib/ai-gate.ts";
-import { keepDailySearch, releaseDailySearch, reserveDailySearch, secondsToNextUtcDay } from "../lib/ai-searches.ts";
+import { keepDailySearch, releaseDailySearch, reserveDailySearch, secondsToNextUtcDay, type KeptSearch } from "../lib/ai-searches.ts";
 import { isTimeZone } from "../lib/calendar.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
@@ -11,7 +11,7 @@ import { collapseSpace } from "../lib/text.ts";
 import { anthropic } from "../llm/anthropic.ts";
 import { callProvider } from "../llm/http.ts";
 import { finalItems, holdsKeyRun, keyRuns } from "../llm/results.ts";
-import { DiscoverFailure, type DiscoverErrorCode } from "../llm/types.ts";
+import { DiscoverFailure, type DiscoverErrorCode, type SearchQuery } from "../llm/types.ts";
 
 // AI search on Seasign's own Claude API key (task 224; plan
 // plans/2026-11-27-two-tiers-and-own-ai-key.md). It spends the project's
@@ -28,7 +28,9 @@ import { DiscoverFailure, type DiscoverErrorCode } from "../llm/types.ts";
 //   6. the day's reservation, one D1 statement (src/lib/ai-searches.ts):
 //      a kept result is answered with no call, a used day is 429;
 //   7. the one call to Anthropic; then the result is kept, or the
-//      reservation given back when Anthropic billed nothing.
+//      reservation given back when Anthropic billed nothing (at most twice
+//      per account per day). Both run under ctx.waitUntil, so a client
+//      that disconnects does not cancel them.
 //
 // The key is used only in Anthropic's auth header. It is never logged,
 // stored, cached or echoed: every error answer is one of the fixed bodies
@@ -259,6 +261,39 @@ discover.openapi(postDiscover, async (c) => {
     return c.json(DAILY_LIMIT, 429);
   }
 
+  // The call and what follows it (keep the result, or give the day back) run
+  // as one task handed to ctx.waitUntil: a client that disconnects mid-search
+  // cancels the handler, but not this task (Workers docs, Limits > Duration:
+  // waitUntil extends execution up to 30 s after a disconnect, beyond the
+  // 25 s deadline of the call). The handler awaits the same task to answer.
+  const search = runSearch({ db, userId, now, key, query, interests });
+  try {
+    c.executionCtx.waitUntil(search);
+  } catch {
+    // No execution context (the tests' app.request without one): awaiting below is all there is.
+  }
+  const outcome = await search;
+  if (outcome.kind === "found") return c.json({ ...outcome.result, kept: false }, 200);
+  if (outcome.kind === "bug") return c.json(INTERNAL_ERROR, 500);
+  return outcome.code === "timeout" ? c.json(TIMEOUT, 504) : c.json(PROVIDER_ERROR, 502);
+});
+
+type SearchOutcome = { kind: "found"; result: KeptSearch } | { kind: "failed"; code: DiscoverErrorCode } | { kind: "bug" };
+
+/**
+ * The one call to Anthropic for a reservation this request holds, then the
+ * keep or the give-back. Never throws, so the task handed to waitUntil
+ * always settles. Log lines are fixed text and a code.
+ */
+async function runSearch(job: {
+  db: DrizzleD1Database;
+  userId: string;
+  now: number;
+  key: string;
+  query: SearchQuery;
+  interests: string[];
+}): Promise<SearchOutcome> {
+  const { db, userId, now, key, query, interests } = job;
   let output;
   try {
     output = await callProvider(anthropic, key, query);
@@ -267,26 +302,31 @@ discover.openapi(postDiscover, async (c) => {
       // Every Anthropic and network failure is a DiscoverFailure by now, so
       // this is a bug here. The day stays used: the call may have been billed.
       console.error("discover: anthropic unexpected failure");
-      return c.json(INTERNAL_ERROR, 500);
+      return { kind: "bug" };
     }
     const code: DiscoverErrorCode = error.code;
     // Given back only when Anthropic billed nothing (no 2xx status line arrived).
-    if (!error.billable) await releaseDailySearch(db, userId, now);
-    console.warn(`discover: anthropic failed: ${code}${error.billable ? "" : " (reservation given back)"}`);
-    return code === "timeout" ? c.json(TIMEOUT, 504) : c.json(PROVIDER_ERROR, 502);
+    const givenBack = !error.billable && (await releaseDailySearch(db, userId, now));
+    console.warn(`discover: anthropic failed: ${code}${givenBack ? " (reservation given back)" : ""}`);
+    return { kind: "failed", code };
   }
 
-  // Billed from here: whatever happens, the day stays used.
-  const finishedAt = Date.now();
-  // Anthropic or a page could put the key, or part of it, into the model's
-  // text; an item holding any 8 consecutive characters of it is not returned
-  // (nor kept).
-  const runs = keyRuns(key);
-  const items = finalItems(output, interests, Math.floor(finishedAt / 1000)).filter(
-    (item) => !Object.values(item).some((value) => typeof value === "string" && holdsKeyRun(value, runs)),
-  );
-  const result = { items, searchedAt: instantOf(finishedAt) };
-  // A result that could not be kept leaves the day used with nothing to answer later (logged there).
-  await keepDailySearch(db, userId, now, result);
-  return c.json({ ...result, kept: false }, 200);
-});
+  try {
+    // Billed from here: whatever happens, the day stays used.
+    const finishedAt = Date.now();
+    // Anthropic or a page could put the key, or part of it, into the model's
+    // text; an item holding any 8 consecutive characters of it is not
+    // returned (nor kept).
+    const runs = keyRuns(key);
+    const items = finalItems(output, interests, Math.floor(finishedAt / 1000)).filter(
+      (item) => !Object.values(item).some((value) => typeof value === "string" && holdsKeyRun(value, runs)),
+    );
+    const result = { items, searchedAt: instantOf(finishedAt) };
+    // A result that could not be kept leaves the day used with nothing to answer later (logged there).
+    await keepDailySearch(db, userId, now, result);
+    return { kind: "found", result };
+  } catch {
+    console.error("discover: reading the answer failed unexpectedly");
+    return { kind: "bug" };
+  }
+}

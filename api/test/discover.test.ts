@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { aiSearches, entitlements } from "../src/db/schema.ts";
 import { AI_CONFIRMATION_MAX_AGE_MS, aiSearchAllowed } from "../src/lib/ai-gate.ts";
-import { secondsToNextUtcDay, utcDay } from "../src/lib/ai-searches.ts";
+import { keepDailySearch, reserveDailySearch, secondsToNextUtcDay, utcDay } from "../src/lib/ai-searches.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID } from "../src/lib/entitlements.ts";
 import { anthropic } from "../src/llm/anthropic.ts";
 import { PROVIDER_TIMEOUT_MS, providerDeadline } from "../src/llm/http.ts";
@@ -21,6 +21,8 @@ import {
   clearRows,
   db,
   discover,
+  fakeExecutionContext,
+  heldDb,
   insertRow,
   perUser,
   recordConsole,
@@ -470,7 +472,7 @@ describe("POST /v1/discover: the search and its answer", () => {
     expect(rows.map((row) => [row.userId, row.day, row.state])).toEqual([[userId, "2026-11-16", "done"]]);
   });
 
-  it("allows a new search on the next UTC day and forgets the earlier day's result", async () => {
+  it("allows a new search on the next UTC day, keeping only yesterday's row beside it", async () => {
     const { bearer, userId } = await account();
     const world = stubOutbound({ apple: (id) => appleAnswer({ originalTransactionId: id }), anthropic: goodAnswer });
     expect((await discover(bearer)).status).toBe(200);
@@ -481,7 +483,10 @@ describe("POST /v1/discover: the search and its answer", () => {
     expect(next.status).toBe(200);
     expect(((await next.json()) as { kept: boolean }).kept).toBe(false);
     expect(world.anthropicCalls).toHaveLength(2);
-    expect((await searchRows()).map((row) => [row.userId, row.day])).toEqual([[userId, utcDay(Date.now())]]);
+    expect((await searchRows()).map((row) => [row.userId, row.day]).sort()).toEqual([
+      [userId, "2026-11-16"],
+      [userId, utcDay(Date.now())],
+    ]);
   });
 
   it("never answers one account's kept result to another", async () => {
@@ -692,4 +697,86 @@ describe("POST /v1/discover: the key and the interests never leak", () => {
 it("uses the AI product ID the plan names", () => {
   expect(AI_SUBSCRIPTION_PRODUCT_ID).toBe("technology.artisan.seasign.ai.monthly");
   expect(insertRow).toBeTypeOf("function");
+});
+
+// ───────────────────────── task 224's review: midnight and disconnects ─────────────────────────
+
+describe("the daily limit across midnight (task 224's review)", () => {
+  const at = (iso: string) => new Date(iso).getTime();
+
+  it("reserving the next day keeps yesterday's row, so a request that read its clock before midnight cannot reserve that day again", async () => {
+    const { userId } = await account(null);
+    const kept = { items: [], searchedAt: "2026-11-16T23:40:00Z" };
+    expect(await reserveDailySearch(db(), userId, at("2026-11-16T23:40:00Z"))).toEqual({ outcome: "reserved" });
+    expect(await keepDailySearch(db(), userId, at("2026-11-16T23:40:00Z"), kept)).toBe(true);
+    expect(await reserveDailySearch(db(), userId, at("2026-11-17T00:00:01Z"))).toEqual({ outcome: "reserved" });
+    // A request whose clock said 23:59:59 on the 16th, inserting after that.
+    expect(await reserveDailySearch(db(), userId, at("2026-11-16T23:59:59Z"))).toEqual({ outcome: "kept", kept });
+    expect((await searchRows()).map((row) => row.day).sort()).toEqual(["2026-11-16", "2026-11-17"]);
+    // Days before yesterday are deleted on the next reservation.
+    expect(await reserveDailySearch(db(), userId, at("2026-11-18T08:00:00Z"))).toEqual({ outcome: "reserved" });
+    expect((await searchRows()).map((row) => row.day).sort()).toEqual(["2026-11-17", "2026-11-18"]);
+  });
+
+  it("at route level: a request that read 23:59:59.9 and is held at the entitlement read gets the kept result after another request reserved the next day", async () => {
+    vi.setSystemTime(new Date("2026-11-16T23:40:00Z"));
+    const { bearer } = await account({ confirmedAt: at("2026-11-16T23:39:00Z") });
+    const world = stubOutbound({ anthropic: goodAnswer });
+    const first = (await (await discover(bearer)).json()) as Record<string, unknown>;
+    expect(first.kept).toBe(false);
+
+    vi.setSystemTime(new Date("2026-11-16T23:59:59.900Z"));
+    const held = heldDb(/from "entitlements"/);
+    const late = discover(bearer, undefined, bindings({ DB: held.db }));
+    await held.reached;
+
+    vi.setSystemTime(new Date("2026-11-17T00:00:00.100Z"));
+    const next = await discover(bearer);
+    expect(next.status).toBe(200);
+    expect(((await next.json()) as { kept: boolean }).kept).toBe(false);
+
+    held.release();
+    const lateAnswer = await late;
+    expect(lateAnswer.status).toBe(200);
+    expect(await lateAnswer.json()).toEqual({ ...first, kept: true });
+    // One call for the 16th, one for the 17th.
+    expect(world.anthropicCalls).toHaveLength(2);
+  });
+});
+
+describe("the search runs under waitUntil (task 224's review)", () => {
+  it("hands the call and the keep to waitUntil as one task, which keeps the result by itself", async () => {
+    const { bearer } = await account();
+    const { ctx, waited } = fakeExecutionContext();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const world = stubOutbound({
+      anthropic: async () => {
+        await held;
+        return json(anthropicBody(modelJson()));
+      },
+    });
+
+    const answer = discover(bearer, undefined, bindings(), {}, ctx);
+    for (let i = 0; i < 100 && world.anthropicCalls.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(waited).toHaveLength(1);
+    release();
+    // The task alone settles the day: the result is kept before the answer is read.
+    await waited[0];
+    expect((await searchRows()).map((row) => row.state)).toEqual(["done"]);
+    expect((await answer).status).toBe(200);
+    expect(world.anthropicCalls).toHaveLength(1);
+  });
+
+  it("hands nothing to waitUntil for a refusal or a kept answer", async () => {
+    const { bearer } = await account();
+    const { ctx, waited } = fakeExecutionContext();
+    stubOutbound({ anthropic: goodAnswer });
+    expect((await discover(null, undefined, bindings(), {}, ctx)).status).toBe(401);
+    expect((await discover(bearer, { interests: [] }, bindings(), {}, ctx)).status).toBe(400);
+    expect((await discover(bearer, undefined, bindings(), {}, ctx)).status).toBe(200);
+    expect(waited).toHaveLength(1);
+    expect(((await (await discover(bearer, undefined, bindings(), {}, ctx)).json()) as { kept: boolean }).kept).toBe(true);
+    expect(waited).toHaveLength(1);
+  });
 });

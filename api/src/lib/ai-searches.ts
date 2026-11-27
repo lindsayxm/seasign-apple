@@ -20,6 +20,8 @@ import type { DiscoverItem } from "../llm/results.ts";
 /** The day's kept answer, as stored. */
 export type KeptSearch = { items: DiscoverItem[]; searchedAt: string };
 
+const DAY_MS = 86_400_000;
+
 /** The UTC day of `now` (Unix ms), YYYY-MM-DD: the day of the limit. The phone's time zone is not trusted for it. */
 export const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 
@@ -53,7 +55,7 @@ export async function reserveDailySearch(db: DrizzleD1Database, userId: string, 
       .onConflictDoNothing()
       .returning({ userId: aiSearches.userId });
     if (taken.length > 0) {
-      await forgetEarlierDays(db, userId, day);
+      await forgetOldDays(db, userId, now);
       return { outcome: "reserved" };
     }
     const [row] = await db
@@ -69,12 +71,19 @@ export async function reserveDailySearch(db: DrizzleD1Database, userId: string, 
   }
 }
 
-/** A user's rows of earlier days hold old interests and are no longer needed. Best effort: a failure only leaves them. */
-async function forgetEarlierDays(db: DrizzleD1Database, userId: string, day: string): Promise<void> {
+/**
+ * A user's rows from before yesterday hold old interests and are no longer
+ * needed. Yesterday's row is kept on purpose (task 224's review): the route
+ * reads its clock before the gate, so a request that read 23:59:59 can reach
+ * its insert after another request reserved the next day; with yesterday's
+ * row gone it would reserve that day a second time. Best effort: a failure
+ * only leaves old rows.
+ */
+async function forgetOldDays(db: DrizzleD1Database, userId: string, now: number): Promise<void> {
   try {
-    await db.delete(aiSearches).where(and(eq(aiSearches.userId, userId), lt(aiSearches.day, day)));
+    await db.delete(aiSearches).where(and(eq(aiSearches.userId, userId), lt(aiSearches.day, utcDay(now - DAY_MS))));
   } catch {
-    console.error("ai-searches: clearing earlier days failed");
+    console.error("ai-searches: clearing old days failed");
   }
 }
 
@@ -111,12 +120,18 @@ export async function keepDailySearch(db: DrizzleD1Database, userId: string, now
 
 /**
  * Gives the day's reservation back. Only for a call Anthropic did not bill
- * (DiscoverFailure.billable false). A failure leaves the day used.
+ * (DiscoverFailure.billable false). True when it was given back; a failure
+ * leaves the day used.
  */
-export async function releaseDailySearch(db: DrizzleD1Database, userId: string, now: number): Promise<void> {
+export async function releaseDailySearch(db: DrizzleD1Database, userId: string, now: number): Promise<boolean> {
   try {
-    await db.delete(aiSearches).where(and(eq(aiSearches.userId, userId), eq(aiSearches.day, utcDay(now)), eq(aiSearches.state, "reserved")));
+    const released = await db
+      .delete(aiSearches)
+      .where(and(eq(aiSearches.userId, userId), eq(aiSearches.day, utcDay(now)), eq(aiSearches.state, "reserved")))
+      .returning({ userId: aiSearches.userId });
+    return released.length > 0;
   } catch {
     console.error("ai-searches: giving the reservation back failed");
+    return false;
   }
 }

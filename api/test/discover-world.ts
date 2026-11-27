@@ -191,8 +191,14 @@ export async function account(row: Partial<Entitlement> | null = {}): Promise<{ 
 
 export const INTERESTS = ["tide pools", "new telescopes"];
 
-/** POST /v1/discover as `bearer` (none: no Authorization header). */
-export function discover(bearer: string | null, body: unknown = { interests: INTERESTS }, envBindings: CloudflareBindings = bindings(), headers: Record<string, string> = {}) {
+/** POST /v1/discover as `bearer` (none: no Authorization header), optionally with an execution context. */
+export function discover(
+  bearer: string | null,
+  body: unknown = { interests: INTERESTS },
+  envBindings: CloudflareBindings = bindings(),
+  headers: Record<string, string> = {},
+  executionCtx?: ExecutionContext,
+) {
   return app.request(
     `${BASE}/v1/discover`,
     {
@@ -201,7 +207,56 @@ export function discover(bearer: string | null, body: unknown = { interests: INT
       body: typeof body === "string" ? body : JSON.stringify(body),
     },
     envBindings,
+    executionCtx,
   );
+}
+
+/** A stand-in execution context that records what is handed to waitUntil. */
+export function fakeExecutionContext() {
+  const waited: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil(promise: Promise<unknown>) {
+      waited.push(promise);
+    },
+    passThroughOnException() {},
+    props: {},
+  } as unknown as ExecutionContext;
+  return { ctx, waited };
+}
+
+/**
+ * A D1 binding whose statements matching `pattern` wait for `release()`
+ * before they run; `reached` resolves when the first one is waiting.
+ */
+export function heldDb(pattern: RegExp) {
+  const real = env.DB;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let reach!: () => void;
+  const reached = new Promise<void>((resolve) => (reach = resolve));
+  const hold = (statement: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(statement, {
+      get(target, property) {
+        if (property === "bind") return (...values: unknown[]) => hold(target.bind(...values));
+        if (property === "all" || property === "raw" || property === "first" || property === "run") {
+          return async (...args: unknown[]) => {
+            reach();
+            await gate;
+            return (Reflect.get(target, property, target) as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  const db = new Proxy(real, {
+    get(target, property) {
+      if (property === "prepare") return (query: string) => (pattern.test(query) ? hold(target.prepare(query)) : target.prepare(query));
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { db, release, reached };
 }
 
 /** The ai_searches rows, all accounts. */
