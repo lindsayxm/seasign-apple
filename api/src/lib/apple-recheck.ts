@@ -25,13 +25,17 @@
 //   beside the AI subscription that replaced it.
 // - Apple answering that it does not know a stored row's transaction ID, or
 //   leaving the row out of its answer, or an answer for another bundle ID,
-//   writes nothing for that row and does not move its confirmation time: the
-//   row stays as Apple last described it and the outcome is "unavailable".
+//   writes nothing for that row's facts: the row stays as Apple last
+//   described it and the outcome is "unavailable". Only when the row already
+//   grants nothing at that moment (not active, revoked, or past its expiry)
+//   does its confirmation time move to now (task 233, markAnsweredButClosed),
+//   so a lapsed-looking row Apple does not know is not asked about on every
+//   request; an unexpired active row is left unconfirmed.
 // - Each row is asked of the environment Apple named for it earlier
 //   (production or sandbox), so a sandbox row costs no production request.
 //   One answer covers every row of the account that it lists, so an account
 //   with a base and an AI row from one Apple ID costs one request.
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, lte, ne, or } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { entitlements } from "../db/schema.ts";
 import { getAllSubscriptionStatuses, type AppStoreConfig, type StatusLookup } from "./appstore.ts";
@@ -166,6 +170,41 @@ async function applyAnswer(
 }
 
 /**
+ * After Apple has answered about a row without confirming it (task 233: it
+ * does not know the transaction ID, or its answer about this app leaves the
+ * row out or is refused by the record), moves the row's confirmation time to
+ * `now` so the re-checks driven by a session stop asking about it on every
+ * request: a row confirmed after its expiry no longer "looks lapsed"
+ * (renewal-recheck.ts, ai-gate.ts), and the AI gate's hourly re-check waits
+ * an hour. Nothing else is written: state, expiry, revocation and signedAt
+ * stay as Apple last described them, so a later link or answer from Apple
+ * supersedes the row exactly as before and there is nothing to undo.
+ *
+ * THE HARD RULE: one UPDATE whose WHERE itself admits only a row that grants
+ * nothing at `now` (not "active", revoked, or with no expiry or an expiry at
+ * or before `now`), so it can never vouch for a row that could pass
+ * `isActive`, now or later (its expiry is already past). Compare-and-set on
+ * the signedAt and confirmedAt read before asking Apple: if anything wrote
+ * the row since (a notification, a link, another re-check), nothing is
+ * written. Scoped by the user ID and the original transaction ID. Throws only
+ * the storage error the caller already turns into "unavailable".
+ */
+async function markAnsweredButClosed(db: DrizzleD1Database, userId: string, row: { id: string; signedAt: number; confirmedAt: number | null }, now: number): Promise<void> {
+  await db
+    .update(entitlements)
+    .set({ confirmedAt: now })
+    .where(
+      and(
+        eq(entitlements.originalTransactionId, row.id),
+        eq(entitlements.userId, userId),
+        eq(entitlements.signedAt, row.signedAt),
+        row.confirmedAt === null ? isNull(entitlements.confirmedAt) : eq(entitlements.confirmedAt, row.confirmedAt),
+        or(ne(entitlements.state, "active"), isNotNull(entitlements.revokedAt), isNull(entitlements.expiresAt), lte(entitlements.expiresAt, now)),
+      ),
+    );
+}
+
+/**
  * Re-asks Apple about `userId`'s subscriptions and records the answers.
  * `userId` is the session's user ID, or for a notification the owner found by
  * the original transaction ID; never request input. `config` null (secrets
@@ -184,7 +223,7 @@ export async function refreshFromApple(
   }
   try {
     const rows = await db
-      .select({ id: entitlements.originalTransactionId, userId: entitlements.userId, environment: entitlements.environment, confirmedAt: entitlements.confirmedAt })
+      .select({ id: entitlements.originalTransactionId, userId: entitlements.userId, environment: entitlements.environment, confirmedAt: entitlements.confirmedAt, signedAt: entitlements.signedAt })
       .from(entitlements)
       .where(eq(entitlements.userId, userId));
     const mine = rows.filter((row) => row.userId === userId);
@@ -214,6 +253,7 @@ export async function refreshFromApple(
       if (lookup.outcome === "unavailable") return { outcome: "unavailable" };
       if (lookup.outcome === "not_found") {
         console.error("apple-recheck: Apple does not know a linked subscription");
+        await markAnsweredButClosed(db, userId, row, now);
         failed = true;
         continue;
       }
@@ -221,6 +261,8 @@ export async function refreshFromApple(
       for (const other of confirmed) pending.delete(other);
       if (!confirmed.has(id)) {
         console.error("apple-recheck: Apple's answer did not confirm the subscription asked about");
+        // An answer about this app that leaves the row out or that the record refuses.
+        if (lookup.bundleId === config.bundleId) await markAnsweredButClosed(db, userId, row, now);
         failed = true;
       }
     }

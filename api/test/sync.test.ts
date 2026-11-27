@@ -14,7 +14,9 @@ import {
   user,
   verification,
 } from "../src/db/schema.ts";
-import { AI_SUBSCRIPTION_PRODUCT_ID, ENTITLEMENT_UNAVAILABLE, SUBSCRIPTION_REQUIRED } from "../src/lib/entitlements.ts";
+import { aiSearchAllowed } from "../src/lib/ai-gate.ts";
+import { TRANSACTION_ID_NOT_FOUND } from "../src/lib/appstore.ts";
+import { AI_SUBSCRIPTION_PRODUCT_ID, ENTITLEMENT_UNAVAILABLE, SUBSCRIPTION_REQUIRED, recordVerifiedSubscription } from "../src/lib/entitlements.ts";
 import { SYNC_ID_NAMESPACE, STARTER_LIST_ITEM_IDS, STARTER_SITE_IDS, STARTER_UPDATED_AT, uuidV5 } from "../src/lib/sync-ids.ts";
 import { MAX_PULL_PAGE_BYTES, SYNC_TABLES, TOMBSTONE_MAX_AGE_MS } from "../src/lib/sync-store.ts";
 import { rowsWithinBudget } from "../src/routes/sync.ts";
@@ -243,6 +245,96 @@ describe("a row that looks lapsed is re-checked with Apple before sync refuses",
     response = await call("GET", "/v1/sync/sites", bearer, undefined, bindings({ APPSTORE_KEY: undefined }));
     expect(response.status).toBe(503);
     expect(await db().select().from(syncState)).toEqual([]);
+  });
+
+  // Apple's TransactionIdNotFoundError, from both hosts when it does not know the ID.
+  const appleNotFound = () => new Response(JSON.stringify({ errorCode: TRANSACTION_ID_NOT_FOUND, errorMessage: "Transaction id not found." }), { status: 404 });
+
+  it("when Apple does not know a lapsed-looking row: 403, and the next request asks Apple nothing; only the confirmation time moves (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bearer, userId, row } = await account(lapsedShape());
+    const outbound = stubApple(() => appleNotFound());
+    const first = await call("GET", "/v1/sync/sites", bearer);
+    expect(first.status).toBe(403);
+    expect(await first.json()).toEqual(SUBSCRIPTION_REQUIRED);
+    const asked = outbound.appleCalls.length;
+    expect(asked).toBeGreaterThan(0);
+    expect(perUser.keys).toEqual([`user:${userId}`]);
+    const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
+    expect(stored).toEqual({ ...row!, confirmedAt: stored!.confirmedAt });
+    expect(stored!.confirmedAt!).toBeGreaterThan(row!.expiresAt!);
+    // Every later request: 403 with no call to Apple and nothing spent from the account's budget.
+    for (const path of PATHS) expect((await call("GET", path, bearer)).status, path).toBe(403);
+    expect(outbound.appleCalls).toHaveLength(asked);
+    expect(perUser.keys).toHaveLength(1);
+    // The AI gate does not ask about it either, and refuses it as a lapse (403), not as unknown (503).
+    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: false, refusal: { status: 403, body: SUBSCRIPTION_REQUIRED } });
+    expect(outbound.appleCalls).toHaveLength(asked);
+  });
+
+  it("the same for an answer about this app that leaves the row out (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bearer } = await account(lapsedShape());
+    const outbound = stubApple(() => appleAnswer({ originalTransactionId: "2000000999999999" }));
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
+    expect(outbound.appleCalls).toHaveLength(1);
+  });
+
+  it("a later answer from Apple, through the link route's record, makes the row active again (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bearer, userId, row } = await account(lapsedShape());
+    stubApple(() => appleNotFound());
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
+    const now = Date.now();
+    const recorded = await recordVerifiedSubscription(
+      db(),
+      userId,
+      { originalTransactionId: row!.originalTransactionId, productId: row!.productId, environment: "Production", state: "active", expiresAt: now + 30 * DAY, revokedAt: null, signedAt: now },
+      now,
+    );
+    expect(recorded.outcome).toBe("stored");
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
+  });
+
+  it("when Apple cannot answer (failing, budget spent, secrets missing), 503 and the row is left exactly as it was (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { bearer, userId, row } = await account(lapsedShape());
+    stubApple(() => new Response("down", { status: 503 }));
+    const unchanged = async () => expect((await db().select().from(entitlements).where(eq(entitlements.userId, userId)))[0]).toEqual(row);
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
+    await unchanged();
+    perUser.mode = "refuse";
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
+    await unchanged();
+    perUser.mode = "allow";
+    expect((await call("GET", "/v1/sync/sites", bearer, undefined, bindings({ APPSTORE_KEY: undefined }))).status).toBe(503);
+    await unchanged();
+  });
+
+  it("never stamps an unexpired active row Apple does not know: the AI gate still refuses it as unknown and its confirmation time stays (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { userId, row } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID, confirmedAt: Date.now() - 2 * HOUR });
+    const outbound = stubApple(() => appleNotFound());
+    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: false, refusal: { status: 503, body: ENTITLEMENT_UNAVAILABLE } });
+    expect(outbound.appleCalls.length).toBeGreaterThan(0);
+    const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
+    expect(stored).toEqual(row);
+  });
+
+  it("a confirmed AI row beside a lapsed-looking row Apple does not know: AI search and sync still pass (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bearer, userId } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID });
+    const dead = await insertRow(userId, lapsedShape());
+    const outbound = stubApple(() => appleNotFound());
+    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: true });
+    expect(outbound.appleCalls).toEqual([dead.originalTransactionId]);
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
+    // Stamped: asked once, not on every AI search.
+    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: true });
+    expect(outbound.appleCalls).toHaveLength(1);
   });
 
   it("asks Apple nothing for an account with an active row beside a lapsed-looking one", async () => {

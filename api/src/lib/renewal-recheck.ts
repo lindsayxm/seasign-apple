@@ -21,13 +21,20 @@
 // becomes an active row and `requireEntitlement` lets the request through; a
 // lapse becomes a closed row and it answers 403. Once Apple has answered, the
 // row's confirmation time is later than its expiry, so it is not asked about
-// again.
+// again. That includes Apple answering that it does not know the row (or an
+// answer about this app that leaves it out or that the record refuses): the
+// row is past its expiry, so it already grants nothing, and refreshFromApple
+// moves only its confirmation time (task 233); it then no longer looks
+// lapsed, and requireEntitlement answers 403 instead of a 503 and a call to
+// Apple on every request. A later link or answer from Apple supersedes it as
+// usual.
 //
 // THE HARD RULE (memory/decisions/2026-11-24-subscription-gate-and-ai-lapse-
 // rule.md): this grants nothing itself. It only refreshes the record; the
 // decision stays with `requireEntitlement`, which reads the rows again. When
-// Apple cannot be asked (unreachable, the App Store secrets missing, the
-// account's budget of calls spent) and a row still looks lapsed, the answer
+// Apple cannot be asked or gives no answer (unreachable, failing, the App
+// Store secrets missing, the account's budget of calls spent) and a row still
+// looks lapsed, the answer
 // is 503 entitlement_unavailable: the state is unknown, not a lapse, and the
 // phone treats it as its Unknown state. A D1 error is the same 503. Never
 // logs the user ID or any error's text.
