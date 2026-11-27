@@ -6,6 +6,8 @@ import { Hono } from "hono";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { account, entitlements, session, user, verification, type Entitlement } from "../src/db/schema.ts";
 import {
+  AI_PLAN_REQUIRED,
+  AI_SUBSCRIPTION_PRODUCT_ID,
   ENTITLEMENT_UNAVAILABLE,
   SUBSCRIPTION_PRODUCT_ID,
   SUBSCRIPTION_REQUIRED,
@@ -14,6 +16,7 @@ import {
   isActive,
   recordVerifiedSubscription,
   requireEntitlement,
+  tierOf,
   type VerifiedSubscriptionFacts,
 } from "../src/lib/entitlements.ts";
 import { UNAUTHORIZED, requireSession, type SessionVariables } from "../src/lib/session.ts";
@@ -697,5 +700,77 @@ describe("rework: D1 errors leave recordVerifiedSubscription as a fixed error", 
         expect(`${message} ${stack ?? ""}`, secret).not.toContain(secret);
       }
     }
+  });
+});
+
+// ───────────────────────── two tiers (task 227) ─────────────────────────
+
+describe("the two tiers", () => {
+  it("knows exactly the two products, and nothing else has a tier", () => {
+    expect(tierOf(SUBSCRIPTION_PRODUCT_ID)).toBe("base");
+    expect(tierOf(AI_SUBSCRIPTION_PRODUCT_ID)).toBe("ai");
+    for (const other of ["technology.artisan.seasign.yearly", "", "toString", "__proto__", "constructor", undefined, null, 1]) expect(tierOf(other)).toBeNull();
+  });
+
+  it("isActive is false for a product this API does not know, whatever else the row says", () => {
+    expect(isActive(row({ productId: AI_SUBSCRIPTION_PRODUCT_ID }), NOW)).toBe(true);
+    expect(isActive(row({ productId: "technology.artisan.seasign.yearly" }), NOW)).toBe(false);
+    expect(isActive(row({ productId: "" }), NOW)).toBe(false);
+  });
+
+  it("records either product, and the check reports the tier", async () => {
+    const userId = await makeUser("user-tier");
+    expect(await recordVerifiedSubscription(db(), userId, facts({ productId: AI_SUBSCRIPTION_PRODUCT_ID }), NOW)).toEqual({ outcome: "stored" });
+    expect(await activeEntitlement(db(), userId, NOW)).toMatchObject({ status: "active", tier: "ai" });
+    expect(await recordVerifiedSubscription(db(), userId, facts({ originalTransactionId: "2000000999", productId: SUBSCRIPTION_PRODUCT_ID }), NOW)).toEqual({ outcome: "stored" });
+    // Both active: the higher tier is reported.
+    expect(await activeEntitlement(db(), userId, NOW)).toMatchObject({ status: "active", tier: "ai" });
+  });
+
+  it("never lends an expired AI row's tier to an active base row", async () => {
+    const { bearer, userId } = await signInAs("002270.tiers.0001");
+    await db().insert(entitlements).values(row({ userId, originalTransactionId: "2000000001", productId: AI_SUBSCRIPTION_PRODUCT_ID, state: "expired", expiresAt: NOW - HOUR }));
+    await db().insert(entitlements).values(row({ userId, originalTransactionId: "2000000002", productId: SUBSCRIPTION_PRODUCT_ID }));
+    expect(await activeEntitlement(db(), userId, NOW)).toMatchObject({ status: "active", tier: "base" });
+    const base = paidRoute(entitlementGate(() => NOW));
+    expect((await base.ask({ authorization: `Bearer ${bearer}` })).status).toBe(200);
+    const ai = paidRoute(entitlementGate(() => NOW, "ai"));
+    const response = await ai.ask({ authorization: `Bearer ${bearer}` });
+    expect(response.status).toBe(403);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual(AI_PLAN_REQUIRED);
+    expect(ai.state.handled).toBe(0);
+  });
+
+  it("the AI gate refuses every state that is not active with subscription_required, and unreadable with 503", async () => {
+    const { bearer, userId } = await signInAs("002270.tiers.0002");
+    const ai = paidRoute(entitlementGate(() => NOW, "ai"));
+    for (const extra of [undefined, { state: "grace_period" }, { state: "billing_retry" }, { state: "revoked", revokedAt: NOW - HOUR }, { expiresAt: NOW - 1 }] as (Partial<Entitlement> | undefined)[]) {
+      await db().delete(entitlements);
+      if (extra) await db().insert(entitlements).values(row({ userId, productId: AI_SUBSCRIPTION_PRODUCT_ID, ...extra }));
+      const response = await ai.ask({ authorization: `Bearer ${bearer}` });
+      expect(response.status, JSON.stringify(extra)).toBe(403);
+      expect(await response.json()).toEqual(SUBSCRIPTION_REQUIRED);
+    }
+    await db().delete(entitlements);
+    await db().insert(entitlements).values(row({ userId, productId: AI_SUBSCRIPTION_PRODUCT_ID }));
+    const unreadable = await ai.ask({ authorization: `Bearer ${bearer}` }, { DB: brokenEntitlementsDB() });
+    expect(unreadable.status).toBe(503);
+    expect(await unreadable.json()).toEqual(ENTITLEMENT_UNAVAILABLE);
+    expect(ai.state.handled).toBe(0);
+    expect((await ai.ask({ authorization: `Bearer ${bearer}` })).status).toBe(200);
+  });
+
+  it("requireAiEntitlement is the AI-tier gate on the real clock", async () => {
+    const { requireAiEntitlement } = await import("../src/lib/entitlements.ts");
+    const { bearer, userId } = await signInAs("002270.tiers.0003");
+    const probe = new Hono<{ Bindings: CloudflareBindings; Variables: SessionVariables }>();
+    probe.post("/v1/ai-probe", requireSession, requireAiEntitlement, (c) => c.json({ ok: true }));
+    const ask = () => probe.request(`${BASE}/v1/ai-probe`, { method: "POST", headers: { authorization: `Bearer ${bearer}` } }, env as unknown as CloudflareBindings);
+    const now = Date.now();
+    await db().insert(entitlements).values(row({ userId, productId: SUBSCRIPTION_PRODUCT_ID, expiresAt: now + HOUR }));
+    expect((await ask()).status).toBe(403);
+    await db().insert(entitlements).values(row({ userId, originalTransactionId: "2000000003", productId: AI_SUBSCRIPTION_PRODUCT_ID, expiresAt: now + HOUR }));
+    expect((await ask()).status).toBe(200);
   });
 });

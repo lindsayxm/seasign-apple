@@ -60,6 +60,14 @@ export const RATE_LIMITS = {
    * scripts.
    */
   auth: { binding: "RATE_LIMIT_AUTH", namespaceId: "19008", limit: 20, period: 60 },
+  /**
+   * /v1/subscription/* (task 227): linking a purchase to the account. Each
+   * call costs one or two App Store Server API requests and D1 writes. The
+   * phone links once after sign-in and again after a purchase, an upgrade or
+   * a restore; 10 a minute per address is ample for people and keeps a script
+   * from using the Worker to probe Apple for transaction IDs.
+   */
+  subscription: { binding: "RATE_LIMIT_SUBSCRIPTION", namespaceId: "19009", limit: 10, period: 60 },
 } as const satisfies Record<string, { binding: keyof CloudflareBindings; namespaceId: string; limit: number; period: 10 | 60 }>;
 
 export type RateLimitGroup = keyof typeof RATE_LIMITS;

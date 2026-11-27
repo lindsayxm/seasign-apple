@@ -26,7 +26,7 @@ const FAKE_APPLE_TOKEN = [{ alg: "RS256", kid: "fake-kid" }, { iss: "https://app
  * every outbound fetch failing (see `failFetch`), so it reaches the route,
  * tries the network, and answers without a 429.
  */
-const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; offline?: true }> = {
+const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; offline?: true; answer?: number }> = {
   sky: { path: "/v1/sky?zip=10001", init: () => ({}) },
   calendar: { path: "/v1/calendar/events", init: () => json({ links: ["https://calendar.example.com/a.ics"] }) },
   resolve: { path: "/v1/sites/resolve", init: () => json({ url: "https://news.example.com/" }) },
@@ -40,6 +40,13 @@ const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; of
   notify: { path: "/v1/google/notify", init: () => googleCall(), offline: true },
   // Sign in with Apple: Better Auth fetches Apple's key list, which fails, and answers 401.
   auth: { path: "/api/auth/sign-in/social", init: () => json({ provider: "apple", idToken: { token: FAKE_APPLE_TOKEN } }) },
+  // Linking a subscription (task 227): without a session it is answered 401 before Apple is asked.
+  subscription: {
+    path: "/v1/subscription/link",
+    init: () => json({ transactionId: "2000000123456789", appAccountToken: "7d3c1f0a-2b4e-4c6d-8e9f-0a1b2c3d4e5f" }),
+    offline: true,
+    answer: 401,
+  },
 };
 
 /** The same routes with a request each one refuses with a 400 before any fetch: cheap to send in bulk. */
@@ -54,6 +61,8 @@ const INVALID: Record<RateLimitGroup, { path: string; init: () => RequestInit; s
   notify: { path: "/v1/google/notify", init: () => googleCall(), status: 200 },
   // A sign-in without an ID token is refused before Better Auth runs.
   auth: { path: "/api/auth/sign-in/social", init: () => json({ provider: "apple" }) },
+  // The session is checked first: no bearer token is the 401.
+  subscription: { path: "/v1/subscription/link", init: () => json({}), status: 401 },
 };
 
 /** A call as Google makes it to the webhook: the first message on a channel. */
@@ -208,7 +217,7 @@ describe.each(GROUPS)("%s, with a fake limiter", (group) => {
     expect(response.status).not.toBe(429);
     expect(limiters[group].keys).toEqual(["4:203.0.113.10"]);
     // It reached the route, which went to the network (the webhook answers without it).
-    if (route.offline) expect(response.status).toBe(200);
+    if (route.offline) expect(response.status).toBe(route.answer ?? 200);
     else expect(fetchSpy).toHaveBeenCalled();
     // No other group's limiter was asked.
     for (const other of GROUPS.filter((name) => name !== group)) expect(limiters[other].keys).toEqual([]);

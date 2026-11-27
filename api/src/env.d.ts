@@ -24,4 +24,16 @@ interface CloudflareBindings {
    * in vitest.config.ts.
    */
   BETTER_AUTH_SECRET?: string;
+  /**
+   * The In-App Purchase key from App Store Connect (Users and Access, Integrations,
+   * In-App Purchase): the PKCS#8 PEM text of the downloaded key, BEGIN and END
+   * lines included (task 227). Signs the App Store Server API requests that
+   * check a subscription (src/lib/appstore.ts). Without it, or without the two
+   * below, POST /v1/subscription/link answers 503 verification_unavailable.
+   */
+  APPSTORE_KEY?: string;
+  /** The In-App Purchase key's Key ID from App Store Connect. */
+  APPSTORE_KEY_ID?: string;
+  /** The Issuer ID shown on App Store Connect's Keys page (a UUID). */
+  APPSTORE_ISSUER_ID?: string;
 }

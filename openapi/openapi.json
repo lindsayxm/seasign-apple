@@ -5,6 +5,13 @@
     "version": "1.0.0"
   },
   "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The session token from sign-in (the `set-auth-token` header of POST /api/auth/sign-in/social)"
+      }
+    },
     "schemas": {
       "Health": {
         "type": "object",
@@ -1213,6 +1220,110 @@
           "timezone"
         ],
         "additionalProperties": false
+      },
+      "SubscriptionLink": {
+        "type": "object",
+        "properties": {
+          "linked": {
+            "type": "boolean",
+            "description": "Always true: the subscription belongs to this account"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Whether this subscription is active now by the server's rule: Apple's status is active, it is not revoked and it has not expired. Grace period and billing retry are not active"
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "base",
+              "ai"
+            ],
+            "description": "The tier of the subscription's current product: base (no AI search) or ai. AI search needs active and ai"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "expired",
+              "billing_retry",
+              "grace_period",
+              "revoked"
+            ],
+            "description": "Apple's status in the server's words: active, expired, billing_retry, grace_period or revoked"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "nullable": true,
+            "description": "When the current period ends, Unix milliseconds, as Apple gives it; null when Apple gave none",
+            "example": 1767225600000
+          },
+          "environment": {
+            "type": "string",
+            "enum": [
+              "Sandbox",
+              "Production"
+            ],
+            "description": "Apple's environment of the subscription: Production, or Sandbox (TestFlight, App Review, sandbox testers), which counts the same"
+          }
+        },
+        "required": [
+          "linked",
+          "active",
+          "tier",
+          "state",
+          "expiresAt",
+          "environment"
+        ],
+        "description": "The subscription as the server has recorded it for this account, after asking Apple"
+      },
+      "SubscriptionError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "unauthorized",
+              "already_linked",
+              "not_linkable",
+              "rate_limited",
+              "internal_error",
+              "auth_unavailable",
+              "verification_unavailable"
+            ],
+            "description": "Machine-readable reason"
+          },
+          "message": {
+            "type": "string",
+            "description": "Fixed human-readable text for the code"
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ]
+      },
+      "SubscriptionLinkRequest": {
+        "type": "object",
+        "properties": {
+          "transactionId": {
+            "type": "string",
+            "pattern": "^[0-9]{1,32}$",
+            "description": "The ID of the phone's current verified subscription transaction (StoreKit `Transaction.id`, or its `originalID`): 1 to 32 decimal digits",
+            "example": "2000000123456789"
+          },
+          "appAccountToken": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+            "description": "The purchase token: the UUID the app passed as the purchase's appAccountToken, read back from the same transaction. Compared with Apple's copy without regard to case",
+            "example": "7d3c1f0a-2b4e-4c6d-8e9f-0a1b2c3d4e5f"
+          }
+        },
+        "required": [
+          "transactionId",
+          "appAccountToken"
+        ],
+        "additionalProperties": false
       }
     },
     "parameters": {}
@@ -2152,6 +2263,120 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GoogleCreateError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/subscription/link": {
+      "post": {
+        "operationId": "postSubscriptionLink",
+        "summary": "Link the phone's App Store subscription to the signed-in account, after asking Apple for its state",
+        "description": "Needs a session: `Authorization: Bearer <token>` from sign-in. The server asks Apple (production first, then the sandbox) and records Apple's answer. Safe to call again: a repeat brings the record up to date with Apple (a renewal, an upgrade, a lapse). Grants nothing by itself; paid routes check the record",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionLinkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Linked (or already linked to this account), with the state Apple gave",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionLink"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, a field of the wrong shape, or a field not listed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "already_linked: this App Store subscription belongs to another account. It is never moved; nothing changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "not_linkable: Apple knows no such transaction in either environment, or the subscription has no purchase token or a different one, belongs to another app, or is not one of this app's two products. Nothing was written",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server. verification_unavailable: the subscription could not be checked with Apple now (Apple unreachable or failing, the server's App Store keys missing, or a storage error); nothing was written. Try again later; do not treat this as a lapse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubscriptionError"
                 }
               }
             }

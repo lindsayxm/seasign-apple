@@ -169,12 +169,21 @@ function currentToken(config: ApnsConfig, now = Date.now()): CachedToken {
   return entry;
 }
 
-/** Signs a new provider token. WebCrypto's ECDSA signature is already the 64-byte r||s form a JWS needs. */
-async function signToken(config: ApnsConfig, now: number): Promise<string> {
-  const key = await signingKey(config.key);
-  const header = base64urlText(JSON.stringify({ alg: "ES256", kid: config.keyId }));
-  const claims = base64urlText(JSON.stringify({ iss: config.teamId, iat: Math.floor(now / 1000) }));
-  const input = `${header}.${claims}`;
+/** Signs a new provider token. */
+function signToken(config: ApnsConfig, now: number): Promise<string> {
+  return signEs256Jwt(config.key, { alg: "ES256", kid: config.keyId }, { iss: config.teamId, iat: Math.floor(now / 1000) });
+}
+
+/**
+ * A compact ES256 JWT over `header` and `claims`, signed with the PKCS#8 P-256
+ * key in `pem` (the imported key is cached per isolate). Also used for the App
+ * Store Server API (src/lib/appstore.ts, task 227). WebCrypto's ECDSA
+ * signature is already the 64-byte r||s form a JWS needs. Throws when the key
+ * cannot be read or used; the error carries no part of the key.
+ */
+export async function signEs256Jwt(pem: string, header: Record<string, unknown>, claims: Record<string, unknown>): Promise<string> {
+  const key = await signingKey(pem);
+  const input = `${base64urlText(JSON.stringify(header))}.${base64urlText(JSON.stringify(claims))}`;
   let signature: ArrayBuffer;
   try {
     signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(input));

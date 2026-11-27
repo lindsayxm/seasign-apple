@@ -162,7 +162,7 @@ export type Session = typeof session.$inferSelect;
  * One row per Apple auto-renewable subscription tied to an account (plan
  * plans/2026-11-24-account-and-subscription.md, phase B2). Written only by
  * `recordVerifiedSubscription` in src/lib/entitlements.ts, from facts that
- * the (not yet built) Apple verification has already checked; never from
+ * Apple's App Store Server API answered (the link route, task 227); never from
  * anything the phone sends directly. Read only by `activeEntitlement`,
  * scoped by the session's user ID.
  *
@@ -184,14 +184,14 @@ export const entitlements = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
-    /** Apple's `productId` (today only technology.artisan.seasign.monthly), kept so a later second product or an upgrade can be told apart. */
+    /** Apple's `productId`: technology.artisan.seasign.monthly (base tier) or technology.artisan.seasign.ai.monthly (AI tier, task 227). The tier is read from it; any other value is never active. */
     productId: text("product_id").notNull(),
     /**
      * Apple's `environment`, "Sandbox" or "Production", in Apple's casing.
-     * The check ignores it (App Review buys in the sandbox against the
-     * production server); notification handling needs it to call the right
-     * App Store Server API host. Whether a sandbox row may count on the
-     * production server is the user's call, not made yet.
+     * The check ignores it: a sandbox subscription counts the same as a real
+     * one (the user's decision of 2026-11-27; App Review buys in the sandbox
+     * against the production server). Kept so the two can be told apart and
+     * so a re-check asks the right App Store Server API host.
      */
     environment: text("environment").notNull(),
     /**

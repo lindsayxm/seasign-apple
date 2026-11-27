@@ -11,18 +11,41 @@
 // of row; `activeEntitlement` never throws and turns a read error into
 // "unreadable"; `requireEntitlement` lets a request through only on "active".
 //
-// How Apple's signed data is verified (X.509 chain of the JWS, or the App
-// Store Server API with a key the user sets) is not decided. The Apple work
-// will call `recordVerifiedSubscription` with facts it has already verified;
-// nothing in production calls it yet.
+// Apple's data is verified by asking Apple (App Store Server API, Get All
+// Subscription Statuses: src/lib/appstore.ts, task 227;
+// memory/decisions/2026-11-27-user-decisions.md). The link route
+// (src/routes/subscription.ts) calls `recordVerifiedSubscription` with the
+// facts from Apple's answer, never with anything the phone sent.
+//
+// Two products in one subscription group (plans/2026-11-27-two-tiers-and-own-
+// ai-key.md): the base tier (2.99) and the AI tier (5.99). The tier is read
+// from the stored product ID; AI search needs an active row of the AI tier
+// (`requireAiEntitlement`).
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { createMiddleware } from "hono/factory";
 import { entitlements, type Entitlement } from "../db/schema.ts";
 import { UNAUTHORIZED, type SessionVariables } from "./session.ts";
 
-/** The one subscription product (App Store Connect, not created yet). */
+/** The base product, 2.99 a month: Settings, own sites, calendars, sync. No AI search. */
 export const SUBSCRIPTION_PRODUCT_ID = "technology.artisan.seasign.monthly";
+/** The AI product, 5.99 a month: everything in the base tier plus AI search. Same subscription group. */
+export const AI_SUBSCRIPTION_PRODUCT_ID = "technology.artisan.seasign.ai.monthly";
+
+/** What a subscription gives: `base` (no AI search) or `ai`. */
+export type SubscriptionTier = "base" | "ai";
+
+/** The tier of each product this API knows. Any other product ID has no tier and grants nothing. */
+const PRODUCT_TIERS: Readonly<Record<string, SubscriptionTier>> = Object.freeze({
+  [SUBSCRIPTION_PRODUCT_ID]: "base",
+  [AI_SUBSCRIPTION_PRODUCT_ID]: "ai",
+});
+
+/** The tier of `productId`, or null for a product this API does not know (which is never active). */
+export function tierOf(productId: unknown): SubscriptionTier | null {
+  if (typeof productId !== "string" || !Object.hasOwn(PRODUCT_TIERS, productId)) return null;
+  return PRODUCT_TIERS[productId] ?? null;
+}
 
 /**
  * Our words for a subscription's state, from Apple's status values 1 to 5
@@ -50,8 +73,11 @@ export const SUBSCRIPTION_REQUIRED = { error: "subscription_required" as const, 
  */
 export const ENTITLEMENT_UNAVAILABLE = { error: "entitlement_unavailable" as const, message: "The subscription could not be checked. Try again" };
 
+/** What the AI gate answers (403) to an active subscription of the base tier. Fixed. */
+export const AI_PLAN_REQUIRED = { error: "ai_plan_required" as const, message: "AI search is part of the AI plan" };
+
 /** The columns the check reads. */
-export type EntitlementCheckFields = Pick<Entitlement, "state" | "expiresAt" | "revokedAt">;
+export type EntitlementCheckFields = Pick<Entitlement, "state" | "expiresAt" | "revokedAt" | "productId">;
 
 /**
  * Times are whole Unix milliseconds. Anything outside this range is a
@@ -75,31 +101,38 @@ const isMsTime = (value: unknown): value is number => typeof value === "number" 
 const isUsableClock = (now: unknown): now is number => isMsTime(now) && now >= MIN_CLOCK_MS;
 
 /**
- * True only when the state is exactly "active", the expiry is a whole
- * millisecond time later than `now`, and there is no revocation. No row, any
- * other state (including one this build does not know), a missing or odd
- * expiry, any revocation value (anything but null), or a clock that is not
- * milliseconds after MIN_CLOCK_MS is false.
+ * True only when the product is one of the two this API knows, the state is
+ * exactly "active", the expiry is a whole millisecond time later than `now`,
+ * and there is no revocation. No row, an unknown product, any other state
+ * (including one this build does not know), a missing or odd expiry, any
+ * revocation value (anything but null), or a clock that is not milliseconds
+ * after MIN_CLOCK_MS is false.
  */
 export function isActive(row: EntitlementCheckFields | undefined, now: number): boolean {
   if (!row) return false;
   if (!isUsableClock(now)) return false;
+  if (tierOf(row.productId) === null) return false;
   if (row.state !== SUBSCRIBED) return false;
   if (row.revokedAt !== null) return false;
   if (!isMsTime(row.expiresAt)) return false;
   return row.expiresAt > now;
 }
 
-/** The loader's answer: active (with the row that makes it so), inactive, or unreadable (a read error). */
-export type EntitlementCheck = { status: "active"; entitlement: Entitlement } | { status: "inactive" } | { status: "unreadable" };
+/**
+ * The loader's answer: active (with the row that makes it so and its tier),
+ * inactive, or unreadable (a read error).
+ */
+export type EntitlementCheck = { status: "active"; entitlement: Entitlement; tier: SubscriptionTier } | { status: "inactive" } | { status: "unreadable" };
 
 /**
  * Whether `userId` (the session's user ID, never client input) has an
- * active subscription at `now`. Active when any of the user's rows passes
- * `isActive` (a user who rebought under another Apple ID has two). Never
- * throws: a D1 error, or a clock that is not milliseconds after
- * MIN_CLOCK_MS, is "unreadable", logged as a fixed line with no user ID and
- * no error text.
+ * active subscription at `now`, and of which tier. Active when any of the
+ * user's rows passes `isActive` (a user who rebought under another Apple ID
+ * has two, and an upgrade may leave a base row beside the AI one); the tier
+ * is the highest among the rows that pass, so an expired AI row never lends
+ * its tier to an active base row. Never throws: a D1 error, or a clock that
+ * is not milliseconds after MIN_CLOCK_MS, is "unreadable", logged as a fixed
+ * line with no user ID and no error text.
  */
 export async function activeEntitlement(db: DrizzleD1Database, userId: string, now: number): Promise<EntitlementCheck> {
   // A clock that is not milliseconds means the state cannot be checked.
@@ -115,8 +148,10 @@ export async function activeEntitlement(db: DrizzleD1Database, userId: string, n
     return { status: "unreadable" };
   }
   // The query is already scoped; the second look keeps a wrong row from ever counting.
-  const found = rows.find((row) => row.userId === userId && isActive(row, now));
-  return found ? { status: "active", entitlement: found } : { status: "inactive" };
+  const active = rows.filter((row) => row.userId === userId && isActive(row, now));
+  const found = active.find((row) => tierOf(row.productId) === "ai") ?? active[0];
+  const tier = found ? tierOf(found.productId) : null;
+  return found && tier ? { status: "active", entitlement: found, tier } : { status: "inactive" };
 }
 
 /**
@@ -151,7 +186,7 @@ function wellFormed(facts: VerifiedSubscriptionFacts, now: number): boolean {
     typeof facts.originalTransactionId === "string" &&
     facts.originalTransactionId.length > 0 &&
     facts.originalTransactionId.length <= 64 &&
-    facts.productId === SUBSCRIPTION_PRODUCT_ID &&
+    tierOf(facts.productId) !== null &&
     (APPLE_ENVIRONMENTS as readonly unknown[]).includes(facts.environment) &&
     (ENTITLEMENT_STATES as readonly unknown[]).includes(facts.state) &&
     isOptionalMsTime(facts.expiresAt) &&
@@ -163,9 +198,9 @@ function wellFormed(facts: VerifiedSubscriptionFacts, now: number): boolean {
 }
 
 /**
- * THE INTERFACE FOR THE LATER APPLE WORK: record a subscription for
- * `userId` from facts that have already been verified against Apple. Not
- * called anywhere in production yet. One statement, so two accounts racing
+ * Record a subscription for `userId` from facts that have already been
+ * verified against Apple (the link route, from Apple's status answer). Either
+ * product is accepted. One statement, so two accounts racing
  * for one original transaction ID cannot both win:
  *
  * - a new original transaction ID is inserted for `userId`;
@@ -247,6 +282,24 @@ export async function recordVerifiedSubscription(db: DrizzleD1Database, userId: 
 }
 
 /**
+ * The stored row of one Apple subscription, read only when it belongs to
+ * `userId` (the session's user ID). Undefined when there is none or it is
+ * another account's. D1 errors are thrown as the fixed
+ * Error "entitlements: read failed" with no cause.
+ */
+export async function linkedSubscription(db: DrizzleD1Database, userId: string, originalTransactionId: string): Promise<Entitlement | undefined> {
+  try {
+    const rows = await db
+      .select()
+      .from(entitlements)
+      .where(and(eq(entitlements.originalTransactionId, originalTransactionId), eq(entitlements.userId, userId)));
+    return rows.find((row) => row.userId === userId);
+  } catch {
+    throw new Error("entitlements: read failed");
+  }
+}
+
+/**
  * The middleware with an injected clock (Unix milliseconds). Mount it after
  * `requireSession`. Answers:
  * - 401 `unauthorized` when no session user is on the context (mounted
@@ -254,10 +307,12 @@ export async function recordVerifiedSubscription(db: DrizzleD1Database, userId: 
  * - 403 `subscription_required` when the user's subscription is not active;
  * - 503 `entitlement_unavailable` when it could not be read (D1 error, or a
  *   clock that throws or is not milliseconds after MIN_CLOCK_MS).
- * The route runs only on "active". Every answer is fixed and `no-store`, and
- * the check reads only the session user's rows.
+ * The route runs only on "active", and with `tier: "ai"` only when the active
+ * subscription is of the AI tier (otherwise 403 `ai_plan_required`). Every
+ * answer is fixed and `no-store`, and the check reads only the session user's
+ * rows.
  */
-export function entitlementGate(clock: () => number) {
+export function entitlementGate(clock: () => number, tier: SubscriptionTier = "base") {
   return createMiddleware<{ Bindings: CloudflareBindings; Variables: SessionVariables }>(async (c, next) => {
     const userId = c.get("userId");
     if (typeof userId !== "string" || userId.length === 0) {
@@ -271,15 +326,24 @@ export function entitlementGate(clock: () => number) {
       console.error("entitlements: check failed");
       check = { status: "unreadable" };
     }
-    if (check.status === "active") {
+    if (check.status === "active" && (tier === "base" || check.tier === "ai")) {
       await next();
       return;
     }
     c.header("Cache-Control", "no-store");
     if (check.status === "unreadable") return c.json(ENTITLEMENT_UNAVAILABLE, 503);
+    if (check.status === "active") return c.json(AI_PLAN_REQUIRED, 403);
     return c.json(SUBSCRIPTION_REQUIRED, 403);
   });
 }
 
-/** The gate later paid routes use: `route.post(path, requireSession, requireEntitlement, handler)`. */
+/** The gate later paid routes use: `route.post(path, requireSession, requireEntitlement, handler)`. Either tier passes. */
 export const requireEntitlement = entitlementGate(() => Date.now());
+
+/**
+ * The gate for AI search (and anything else that costs the project money per
+ * use): an active subscription of the AI tier. The hard rule: a base, lapsed,
+ * unknown or unreadable subscription never passes.
+ * `route.post(path, requireSession, requireAiEntitlement, handler)`.
+ */
+export const requireAiEntitlement = entitlementGate(() => Date.now(), "ai");

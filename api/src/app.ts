@@ -11,6 +11,7 @@ import { NOTIFY_PATH, googlePush } from "./routes/google-push.ts";
 import { health } from "./routes/health.ts";
 import { sites } from "./routes/sites.ts";
 import { sky } from "./routes/sky.ts";
+import { subscription } from "./routes/subscription.ts";
 
 // The app is built here, free of runtime-only imports, so that
 // scripts/openapi.ts can load it in Node to write the spec.
@@ -26,6 +27,8 @@ const noStore: MiddlewareHandler = async (c, next) => {
 app.use("/v1/google/*", noStore);
 // The same for Better Auth's answers, which carry session tokens (task 13).
 app.use("/api/auth/*", noStore);
+// And for the subscription routes (task 227): per-account answers.
+app.use("/v1/subscription/*", noStore);
 
 // Per-client-IP limits on the open routes (src/lib/rate-limit.ts). They are
 // registered first so that a refused request costs no body read, no outbound
@@ -43,6 +46,8 @@ app.use("/v1/google/*", (c, next) => (c.req.path === NOTIFY_PATH ? notifyLimit(c
 // Better Auth's endpoints (task 13): sign-in costs a fetch of Apple's keys and
 // D1 writes, so it is limited per client like the open /v1 routes.
 app.use("/api/auth/*", rateLimit("auth"));
+// Linking a subscription costs a call to Apple and D1 writes (task 227).
+app.use("/v1/subscription/*", rateLimit("subscription"));
 
 /**
  * The largest request body any route reads. The biggest honest one is a
@@ -101,6 +106,7 @@ app.route("/", discover);
 app.route("/", google);
 app.route("/", googlePush);
 app.route("/", googleCreate);
+app.route("/", subscription);
 
 export const openAPIConfig = {
   openapi: "3.0.3",
