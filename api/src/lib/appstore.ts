@@ -223,6 +223,9 @@ function readStatusResponse(body: unknown, environment: AppleEnvironment): Extra
     if (!Array.isArray(items)) throw new Unreadable();
     for (const item of items) subscriptions.push(readItem(item, environment));
   }
+  // One subscription listed twice is an answer that may disagree with itself
+  // (task 228's review): unreadable, so nothing is confirmed or written.
+  if (new Set(subscriptions.map((s) => s.originalTransactionId)).size !== subscriptions.length) throw new Unreadable();
   return { outcome: "found", environment, bundleId: body.bundleId, subscriptions };
 }
 

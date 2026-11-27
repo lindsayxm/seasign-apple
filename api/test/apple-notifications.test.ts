@@ -1017,3 +1017,76 @@ describe("an older answer more closed than an active row does not confirm it", (
     expect(await recordVerifiedSubscription(db(), OTHER, older, now)).toEqual({ outcome: "other_account" });
   });
 });
+
+describe("task 228's review, second round: fail closed", () => {
+  for (const [name, expiresAt] of [
+    ["a past expiry", Date.now() - HOUR],
+    ["no expiry", null],
+  ] as const) {
+    it(`an older "active" answer with ${name} does not confirm an active row (the reviewer's case)`, async () => {
+      const now = Date.now();
+      const stored = await linkRow({ productId: AI_SUBSCRIPTION_PRODUCT_ID, expiresAt: now + 30 * DAY, signedAt: now - HOUR, confirmedAt: now - 2 * HOUR });
+      stubApple(() => appleJson(statusResponse([item({ productId: AI_SUBSCRIPTION_PRODUCT_ID, status: 1, expiresAt, signedAt: now - 2 * HOUR })])));
+      expect(await refreshFromApple(db(), config(), OWNER, now, { confirmedBefore: now - HOUR })).toEqual({ outcome: "unavailable" });
+      expect(await rows()).toEqual([stored]);
+      await expectUnavailable(await notify());
+      expect(await rows()).toEqual([stored]);
+    });
+  }
+
+  it("an older active answer that would itself grant access still confirms the active row", async () => {
+    const now = Date.now();
+    await linkRow({ productId: AI_SUBSCRIPTION_PRODUCT_ID, expiresAt: now + 30 * DAY, signedAt: now - HOUR, confirmedAt: now - 2 * HOUR });
+    stubApple(() => appleJson(statusResponse([item({ productId: AI_SUBSCRIPTION_PRODUCT_ID, expiresAt: now + DAY, signedAt: now - 2 * HOUR })])));
+    expect(await refreshFromApple(db(), config(), OWNER, now)).toEqual({ outcome: "refreshed" });
+    expect(await rowOf(ORIGINAL)).toMatchObject({ expiresAt: now + 30 * DAY, confirmedAt: now });
+  });
+
+  it("an answer listing one subscription twice (active signed later, then revoked signed earlier) is unreadable: nothing confirmed, nothing written", async () => {
+    const now = Date.now();
+    const stored = await linkRow({ productId: AI_SUBSCRIPTION_PRODUCT_ID, signedAt: now - 3 * HOUR, confirmedAt: now - 2 * HOUR });
+    const twice = statusResponse([
+      item({ productId: AI_SUBSCRIPTION_PRODUCT_ID, signedAt: now - 60_000 }),
+      item({ productId: AI_SUBSCRIPTION_PRODUCT_ID, status: 5, revokedAt: now - 2 * HOUR, signedAt: now - 2 * HOUR }),
+    ]);
+    stubApple(() => appleJson(twice));
+    expect(await refreshFromApple(db(), config(), OWNER, now)).toEqual({ outcome: "unavailable" });
+    expect(await rows()).toEqual([stored]);
+    await expectUnavailable(await notify());
+    expect(await rows()).toEqual([stored]);
+    // The link route refuses it the same way: nothing written.
+    const { bearer } = await signInAs("apple-sub-228-twice");
+    stubApple(() => appleJson(twice));
+    const linked = await app.request(
+      `${BASE}/v1/subscription/link`,
+      { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify({ transactionId: ORIGINAL, appAccountToken: TOKEN }) },
+      bindings(),
+    );
+    expect(linked.status).toBe(503);
+    expect(await rows()).toEqual([stored]);
+  });
+
+  it("a status-5 answer with no revocation date at an equal signedAt closes a non-active row, so a later renewal-only bump cannot reopen it", async () => {
+    const now = Date.now();
+    const signedAt = now - HOUR;
+    await linkRow({ state: "billing_retry", expiresAt: now + DAY, signedAt });
+    const revoked: VerifiedSubscriptionFacts = {
+      originalTransactionId: ORIGINAL,
+      productId: SUBSCRIPTION_PRODUCT_ID,
+      environment: "Production",
+      state: "revoked",
+      expiresAt: now + DAY,
+      revokedAt: null,
+      signedAt,
+    };
+    expect(await recordRecheckedSubscription(db(), OWNER, revoked, now)).toEqual({ outcome: "stored" });
+    expect(await rowOf(ORIGINAL)).toMatchObject({ state: "revoked" });
+    // An identical retry changes nothing.
+    expect(await recordRecheckedSubscription(db(), OWNER, revoked, now)).toEqual({ outcome: "stale" });
+    // Renewal info re-signed later over the same, older transaction does not reopen it.
+    const bump: VerifiedSubscriptionFacts = { ...revoked, state: "active", signedAt: now - 30 * 60_000, transactionSignedAt: signedAt };
+    await recordRecheckedSubscription(db(), OWNER, bump, now);
+    expect(await rowOf(ORIGINAL)).toMatchObject({ state: "revoked" });
+    expect(await activeEntitlement(db(), OWNER, now)).toEqual({ status: "inactive" });
+  });
+});

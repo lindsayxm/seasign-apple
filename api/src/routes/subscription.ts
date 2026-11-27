@@ -108,7 +108,7 @@ const postSubscriptionLink = createRoute({
     429: { ...errorResponse("rate_limited: too many requests from this network, or from this account"), headers: retryAfterHeader(true) },
     500: errorResponse("internal_error: something went wrong in the API"),
     503: errorResponse(
-      "auth_unavailable: accounts are not set up on this server. verification_unavailable: the subscription could not be checked with Apple now (Apple unreachable or failing, the server's App Store keys missing, or a storage error); nothing was written. Try again later; do not treat this as a lapse",
+      "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. verification_unavailable: the subscription could not be checked with Apple now (Apple unreachable or failing, the server's App Store keys missing, or a storage error); nothing was written. Try again later; do not treat this as a lapse",
     ),
   },
 });

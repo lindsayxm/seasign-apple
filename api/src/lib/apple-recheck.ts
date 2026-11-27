@@ -130,6 +130,10 @@ async function applyAnswer(
   now: number,
 ): Promise<Set<string>> {
   const confirmed = new Set<string>();
+  // An ID that any record in this answer did not confirm stays unconfirmed,
+  // whatever else the answer says about it (task 228's review; appstore.ts
+  // already refuses an answer listing one ID twice).
+  const refused = new Set<string>();
   if (lookup.bundleId !== config.bundleId) return confirmed;
   for (const subscription of lookup.subscriptions) {
     if (!own.has(subscription.originalTransactionId) || subscription.bundleId !== config.bundleId) continue;
@@ -151,7 +155,12 @@ async function applyAnswer(
     // "invalid" (an unknown product, a time out of range, a signedDate far
     // ahead of this clock) and "unconfirmed" (an older answer more closed
     // than the active row) are not confirmations; "gone" needs none.
-    if (recorded.outcome === "stored" || recorded.outcome === "stale" || recorded.outcome === "gone") confirmed.add(subscription.originalTransactionId);
+    if (!refused.has(subscription.originalTransactionId) && (recorded.outcome === "stored" || recorded.outcome === "stale" || recorded.outcome === "gone")) {
+      confirmed.add(subscription.originalTransactionId);
+    } else {
+      refused.add(subscription.originalTransactionId);
+      confirmed.delete(subscription.originalTransactionId);
+    }
   }
   return confirmed;
 }

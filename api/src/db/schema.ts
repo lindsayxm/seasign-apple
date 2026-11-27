@@ -57,7 +57,7 @@ export type CalendarChannel = typeof calendarChannels.$inferSelect;
 //   identity token, access and refresh token columns stay empty.
 // - session: the session token, expiry and the client's user agent. No IP
 //   address is recorded.
-// - verification: unused by the ID-token sign-in; Better Auth requires it.
+// - verification: holds only the marks of used Apple identity tokens (id `apple-id-token-used:<SHA-256>`, 65 minutes; task 226, src/routes/auth.ts).
 
 export const user = sqliteTable("user", {
   id: text("id").primaryKey(),

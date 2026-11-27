@@ -308,10 +308,21 @@ function supersedes(facts: VerifiedSubscriptionFacts) {
           lt(entitlements.signedAt, facts.signedAt),
           or(and(isNull(entitlements.revokedAt), ne(entitlements.state, "revoked")), lt(entitlements.signedAt, transactionSignedAt)),
         ),
-    closesAccess
-      ? and(eq(entitlements.signedAt, facts.signedAt), or(eq(entitlements.state, SUBSCRIBED), facts.revokedAt !== null ? isNull(entitlements.revokedAt) : sql`0`))
-      : sql`0`,
+    closesAccess ? and(eq(entitlements.signedAt, facts.signedAt), or(eq(entitlements.state, SUBSCRIBED), tieCloses(facts))) : sql`0`,
   );
+}
+
+/**
+ * At an equal signedAt, besides any active row: facts carrying a revocation
+ * replace a row that has none (task 228's review). A revocation date replaces
+ * a row without one; Apple's status 5 with no date replaces a row that is
+ * neither dated nor marked revoked, so a non-active row is closed too and a
+ * later renewal-only bump cannot reopen it.
+ */
+function tieCloses(facts: VerifiedSubscriptionFacts) {
+  if (facts.revokedAt !== null) return isNull(entitlements.revokedAt);
+  if (facts.state === "revoked") return and(isNull(entitlements.revokedAt), ne(entitlements.state, "revoked"));
+  return sql`0`;
 }
 
 /**
@@ -320,16 +331,22 @@ function supersedes(facts: VerifiedSubscriptionFacts) {
  * answer agrees with the row on state, product and revocation, or the row
  * already grants nothing. An older answer that is more closed than an active
  * row must not stand as Apple vouching for that row (task 228): the row
- * stays unconfirmed and the re-check reports it. "absent": the user has no
+ * stays unconfirmed and the re-check reports it. An answer saying "active"
+ * agrees only when its own facts would pass `isActive` at `now` (task 228's
+ * review): an older "active" with a past or missing expiry, or with a
+ * revocation, does not vouch for an active row. "absent": the user has no
  * such row.
  */
 async function confirm(db: DrizzleD1Database, userId: string, facts: VerifiedSubscriptionFacts, now: number): Promise<"confirmed" | "disagrees" | "absent"> {
   const scope = and(eq(entitlements.originalTransactionId, facts.originalTransactionId), eq(entitlements.userId, userId));
+  // Facts saying "active" vouch for a row only when they would grant access themselves.
+  const factsVouch = facts.state !== SUBSCRIBED || isActive({ state: facts.state, expiresAt: facts.expiresAt, revokedAt: facts.revokedAt, productId: facts.productId }, now);
   const agrees = or(
     and(
       eq(entitlements.state, facts.state),
       eq(entitlements.productId, facts.productId),
       facts.revokedAt === null ? isNull(entitlements.revokedAt) : isNotNull(entitlements.revokedAt),
+      factsVouch ? sql`1` : sql`0`,
     ),
     ne(entitlements.state, SUBSCRIBED),
     isNotNull(entitlements.revokedAt),
