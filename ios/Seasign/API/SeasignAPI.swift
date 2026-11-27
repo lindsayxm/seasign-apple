@@ -637,6 +637,122 @@ struct SeasignAPI: Sendable {
             throw DiscoverFailure.unavailable
         }
     }
+
+    // MARK: The account (task 14)
+
+    /// How `POST /v1/subscription/link` ended. Payload-free: the request
+    /// carries the session token and the purchase token.
+    enum LinkAnswer: Equatable, Sendable {
+        /// 200: the subscription belongs to this account. What the server
+        /// recorded (active, tier) is not used to turn anything on.
+        case linked
+        /// 409 `already_linked`: it belongs to another Seasign account.
+        case alreadyLinked
+        /// 422 `not_linkable`.
+        case notLinkable
+        /// 429: wait this many seconds.
+        case rateLimited(Int)
+        /// 401: the session has ended.
+        case sessionEnded
+        /// 503 (any code), 500, 400, an unreadable answer or no answer:
+        /// try again later. Never a lapse, never signed out.
+        case unavailable
+        /// No session token on this phone: nothing was sent.
+        case signedOut
+    }
+
+    /// `POST /v1/subscription/link` with the purchase's transaction ID and
+    /// its purchase token. Needs a session (`SessionBearer`).
+    func linkSubscription(transactionID: UInt64, appAccountToken: UUID) async -> LinkAnswer {
+        guard session.current() != nil else { return .signedOut }
+        guard secretMayBeSent else { return .unavailable }
+        let output: Operations.postSubscriptionLink.Output
+        do {
+            output = try await client.postSubscriptionLink(body: .json(.init(
+                transactionId: String(transactionID),
+                appAccountToken: appAccountToken.uuidString.lowercased()
+            )))
+        } catch {
+            // Dropped on purpose: a ClientError describes the request.
+            if (error as? ClientError)?.underlyingError is SessionBearer.SessionMissing { return .signedOut }
+            switch ServerRateLimit.status(of: error) {
+            case 200: return .linked
+            case 401: return .sessionEnded
+            case 409: return .alreadyLinked
+            case 422: return .notLinkable
+            case 429: return .rateLimited(ServerRateLimit.delay(ServerRateLimit.header(of: error).flatMap(ServerRateLimit.parse)))
+            default: return .unavailable
+            }
+        }
+        switch output {
+        case .ok: return .linked
+        case .unauthorized: return .sessionEnded
+        case .conflict: return .alreadyLinked
+        case .unprocessableContent: return .notLinkable
+        case .tooManyRequests(let response): return .rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After))
+        default: return .unavailable
+        }
+    }
+
+    /// How `DELETE /v1/account` ended. Payload-free.
+    enum DeleteAnswer: Equatable, Sendable {
+        /// 200: the account is gone.
+        case deleted(appleAccessRevoked: Bool, subscriptionMayRenew: Bool)
+        /// 401: no session (or the account is already gone).
+        case sessionEnded
+        /// 503 (any code): not confirmed; the deletion may have gone through
+        /// with only its answer lost. Try again with the same session.
+        case unconfirmed
+        /// No answer at all (the network): as unconfirmed, the request may
+        /// have reached the server.
+        case noAnswer
+        /// 429: wait this many seconds.
+        case rateLimited(Int)
+        /// 400, 500 or another status: not deleted as far as the phone can
+        /// tell; try again. (A 200 whose body cannot be read is `deleted`,
+        /// with revocation unknown and the subscription possibly renewing.)
+        case failed
+        /// No session token on this phone: nothing was sent.
+        case signedOut
+    }
+
+    /// `DELETE /v1/account` with the three optional headers: the fresh
+    /// Sign in with Apple authorization code (for revocation), this phone's
+    /// APNs device token (its Google watch channels go too) and the Google
+    /// token (to stop them at Google). Needs a session (`SessionBearer`).
+    func deleteAccount(appleCode: AppleSecret?, deviceToken: APNsDeviceToken?, googleToken: GoogleSecret?) async -> DeleteAnswer {
+        guard session.current() != nil else { return .signedOut }
+        guard secretMayBeSent else { return .failed }
+        let output: Operations.deleteAccount.Output
+        do {
+            output = try await client.deleteAccount(headers: .init(
+                x_hyphen_apple_hyphen_authorization_hyphen_code: appleCode?.text,
+                x_hyphen_device_hyphen_token: deviceToken?.hex,
+                x_hyphen_google_hyphen_token: googleToken?.secret
+            ))
+        } catch {
+            if (error as? ClientError)?.underlyingError is SessionBearer.SessionMissing { return .signedOut }
+            switch ServerRateLimit.status(of: error) {
+            case nil: return .noAnswer
+            // A 200 whose body could not be read: deleted, with neither fact
+            // known, so both hints are shown.
+            case 200: return .deleted(appleAccessRevoked: false, subscriptionMayRenew: true)
+            case 401: return .sessionEnded
+            case 503: return .unconfirmed
+            case 429: return .rateLimited(ServerRateLimit.delay(ServerRateLimit.header(of: error).flatMap(ServerRateLimit.parse)))
+            default: return .failed
+            }
+        }
+        switch output {
+        case .ok(let response):
+            guard let body = try? response.body.json else { return .deleted(appleAccessRevoked: false, subscriptionMayRenew: true) }
+            return .deleted(appleAccessRevoked: body.appleAccessRevoked, subscriptionMayRenew: body.subscriptionMayRenew)
+        case .unauthorized: return .sessionEnded
+        case .serviceUnavailable: return .unconfirmed
+        case .tooManyRequests(let response): return .rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After))
+        default: return .failed
+        }
+    }
 }
 
 /// The API's own per-network rate limit (429 `rate_limited` with
@@ -719,9 +835,13 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
 /// Google access token in `X-Google-Token`, which may hold `/`, `+` and `=`,
 /// would reach the server percent-encoded, that is, as a different token.
 /// This puts the token's own characters back before the request leaves.
-/// Percent-encoding is reversed exactly, and only this one header is touched.
+/// Percent-encoding is reversed exactly, and only these headers are touched:
+/// the Google token, and since task 14 the Sign in with Apple authorization
+/// code that account deletion sends (`appleCodeName`), so the server can
+/// revoke with the code Apple gave.
 struct RawGoogleTokenHeader: ClientMiddleware {
     static let name = HTTPField.Name("x-google-token")!
+    static let appleCodeName = HTTPField.Name("x-apple-authorization-code")!
 
     func intercept(
         _ request: HTTPRequest,
@@ -731,8 +851,10 @@ struct RawGoogleTokenHeader: ClientMiddleware {
         next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
         var request = request
-        if let encoded = request.headerFields[Self.name], let raw = encoded.removingPercentEncoding {
-            request.headerFields[Self.name] = raw
+        for name in [Self.name, Self.appleCodeName] {
+            if let encoded = request.headerFields[name], let raw = encoded.removingPercentEncoding {
+                request.headerFields[name] = raw
+            }
         }
         return try await next(request, body, baseURL)
     }

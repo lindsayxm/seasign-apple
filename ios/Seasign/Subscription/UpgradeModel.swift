@@ -38,11 +38,21 @@ final class UpgradeModel {
     private(set) var busy: Busy?
     /// TRY AGAIN re-reads still running, including ones whose wait has
     /// outlasted `patience` (`busy` is then cleared so TRY AGAIN can be
-    /// tapped again). Nothing is bought while any is running: the answer
-    /// on screen is the one being checked again (task 220's review).
+    /// tapped again).
     private(set) var rereadsInFlight = 0
+    /// The newest TRY AGAIN's re-read is still running. Nothing is bought
+    /// meanwhile: the answer on screen is the one being checked again (task
+    /// 220's review). Only the newest counts (task 14, from task 220's
+    /// re-review): an older read that never returns does not block buying
+    /// once a newer one has landed.
+    private(set) var newestRereadRunning = false
     /// A line about the last purchase or restore.
     private(set) var note: UpgradeNote?
+    /// Called after a purchase, an upgrade or a restore that a read has
+    /// confirmed Subscribed, once the buttons are free again (task 14: the
+    /// account offers Sign in with Apple, or links the purchase when signed
+    /// in). Never for a debug state: a debug purchase buys nothing.
+    @ObservationIgnored var afterPurchase: (@MainActor () async -> Void)?
 
     enum Busy: Equatable {
         case checking, restoring
@@ -175,8 +185,13 @@ final class UpgradeModel {
         offer = .loading
         tryAgainCount += 1
         rereadsInFlight += 1
-        defer { rereadsInFlight -= 1 }
+        newestRereadRunning = true
         let tap = tryAgainCount
+        defer {
+            rereadsInFlight -= 1
+            // A newer tap's read is still the one that counts.
+            if tryAgainCount == tap { newestRereadRunning = false }
+        }
         let watch = Task { [weak self, patience] in
             try? await Task.sleep(for: patience)
             guard !Task.isCancelled, let self, self.tryAgainCount == tap, self.busy == .checking else { return }
@@ -197,10 +212,10 @@ final class UpgradeModel {
     /// or Lapsed; the AI tier also for a 2.99 subscriber (an upgrade). Never
     /// for Unknown (it may be a subscriber), an AI subscriber, a subscriber
     /// whose tier is not known or in doubt (entries that disagree, task
-    /// 220), before any read has landed, or while a TRY AGAIN re-read is
-    /// still running.
+    /// 220), before any read has landed, or while the newest TRY AGAIN
+    /// re-read is still running.
     func mayBuy(_ tier: SubscriptionTier) -> Bool {
-        guard hasAnswered, !tierInDoubt, rereadsInFlight == 0 else { return false }
+        guard hasAnswered, !tierInDoubt, !newestRereadRunning else { return false }
         switch standing {
         case .free, .lapsed: return true
         case .base: return tier == .ai
@@ -218,13 +233,15 @@ final class UpgradeModel {
         guard busy == nil, mayBuy(tier), offer.offer(for: tier) != nil else { return }
         busy = .purchasing(tier)
         note = nil
+        var confirmed = false
         let outcome = await activeStorefront.purchase(tier, perform)
         switch outcome {
         case .purchased:
             #if DEBUG
             if debugState != nil { debugState = tier == .ai ? .ai : .base }
             #endif
-            note = await readUntil(bought: tier) ? nil : .purchaseNotConfirmed
+            confirmed = await readUntil(bought: tier)
+            note = confirmed ? nil : .purchaseNotConfirmed
         case .cancelled:
             break
         case .pending:
@@ -235,6 +252,16 @@ final class UpgradeModel {
             note = .purchaseFailed(nothingCharged: nothingCharged)
         }
         busy = nil
+        if confirmed { await purchaseConfirmed() }
+    }
+
+    /// Hands a confirmed purchase or restore to `afterPurchase`, unless the
+    /// gate is on a debug state.
+    private func purchaseConfirmed() async {
+        #if DEBUG
+        if debugState != nil { return }
+        #endif
+        await afterPurchase?()
     }
 
     /// RESTORE PURCHASES: `AppStore.sync()` (on this tap only), then reads
@@ -255,6 +282,7 @@ final class UpgradeModel {
             if state != .subscribed { note = .restoreFailed }
         }
         busy = nil
+        if state == .subscribed { await purchaseConfirmed() }
     }
 
     /// Reads until the state is Subscribed, at most `confirmReads` times.

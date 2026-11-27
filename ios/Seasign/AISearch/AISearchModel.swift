@@ -68,6 +68,9 @@ final class AISearchModel {
     /// success, in memory only. While set, AI is off on this phone.
     private(set) var serverRefusal: AISearchProblem?
 
+    /// Called after a 401 has removed the session token (task 14: the
+    /// account's `sessionDidEnd`).
+    @ObservationIgnored var sessionEnded: (@MainActor () -> Void)?
     @ObservationIgnored private let api: SeasignAPI
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let sessionStore: any SessionTokenStore
@@ -335,9 +338,12 @@ final class AISearchModel {
             // The token went between the check and the send: nothing was sent.
             readSession()
         case .sessionEnded:
-            // Treated as signed out: the token is no longer any good.
+            // Treated as signed out: the token is no longer any good. The
+            // account (task 14) is told, so it shows signed out and stops
+            // this phone's push channels.
             try? sessionStore.delete()
             readSession()
+            sessionEnded?()
         case .limitedByServer(let seconds), .dailyLimitReached(let seconds):
             nextSearchAt = now().addingTimeInterval(TimeInterval(seconds))
         case .timeout:

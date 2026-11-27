@@ -14,6 +14,7 @@ import SwiftUI
 /// the popup (`SettingsGate.leavesSettings`).
 struct SettingsCover: View {
     @Environment(UpgradeModel.self) private var gate
+    @Environment(AccountModel.self) private var account
     @State private var route: Route?
 
     enum Route: Equatable {
@@ -32,6 +33,10 @@ struct SettingsCover: View {
         }
         .onAppear {
             if route == nil { route = initialRoute }
+        }
+        // Straight after a purchase, Sign in with Apple is offered (task 14).
+        .sheet(isPresented: Bindable(account).showsSetup) {
+            AccountSetupSheet()
         }
         .onChange(of: gate.decision) { _, decision in
             if decision == .settings { route = .settings }
@@ -217,7 +222,8 @@ struct ZipCodeSheet: View {
 }
 
 /// The subscription's own part of Settings: Manage subscription (Apple's
-/// page) and Restore Purchases. Both stay usable when read-only.
+/// page) and Restore Purchases, and when signed in the account's rows
+/// (`AccountSubscriptionRows`). All stay usable when read-only.
 struct SubscriptionSettingsSection: View {
     @Environment(UpgradeModel.self) private var gate
     @State private var managing = false
@@ -243,6 +249,8 @@ struct SubscriptionSettingsSection: View {
             if let note = gate.note {
                 HUDNote(text: note.text, warning: note.isProblem)
             }
+            // Signed in: Sign out and Delete account (task 14).
+            AccountSubscriptionRows()
         }
         .manageSubscriptionsSheet(isPresented: $managing)
     }

@@ -371,39 +371,34 @@ private final class TestBundleMarker {}
         }
     }
 
-    /// The listener finishes what it is told about, as Apple asks.
-    /// Only on iOS 26 and later: on iOS 18.3 `Transaction.unfinished` was
-    /// empty straight after a session purchase that nothing had finished yet,
-    /// so it cannot show finishing there, and `SKTestTransaction` has no
-    /// finished flag (task 215's log).
-    @Test(.enabled(if: Self.unfinishedIsReliable))
-    func theListenerFinishesTransactions() async throws {
-        try await withSession { session, store in
+    /// The listener finishes what it is told about, as Apple asks. Seen
+    /// through the store's finish seam, on every runtime (task 14, from
+    /// task 220's re-review): StoreKit's own unfinished list was empty on
+    /// iOS 18.3 straight after a purchase nothing had finished, and kept
+    /// listing a finished one on the iPhone 17 (iOS 27.2), and
+    /// `SKTestTransaction` has no finished flag.
+    @Test func theListenerFinishesTransactions() async throws {
+        try await withSession { session, _ in
+            let log = ListenerFinishLog()
+            var store = StoreKitSubscriptionStore()
+            store.finish = { transaction in
+                await log.add(transaction.id)
+                await transaction.finish()
+            }
             let model = SubscriptionModel(store: store)
             model.start()
             // Its first read done, the listener is running before the purchase.
             #expect(await pollUntil { model.state == .free })
             let transaction = try await session.buyProduct(identifier: Self.productID)
-            #expect(await pollUntil { await Self.isUnfinished(transaction) == false })
+            #expect(await pollUntil { await log.contains(transaction.id) })
             await model.stop()
         }
     }
 
-    nonisolated static var unfinishedIsReliable: Bool {
-        if #available(iOS 26, *) { true } else { false }
-    }
-
-    /// Whether this purchase is still unfinished. Matched on ID and purchase
-    /// date: IDs start again at 0 after `clearTransactions`, and an earlier
-    /// test's transaction whose finishing failed (under a simulated error)
-    /// stays in this process's unfinished list.
-    static func isUnfinished(_ transaction: Transaction) async -> Bool {
-        for await result in Transaction.unfinished {
-            if let other = try? result.payloadValue,
-               other.id == transaction.id, other.purchaseDate == transaction.purchaseDate {
-                return true
-            }
-        }
-        return false
+    /// The transaction IDs the listener finished through its seam.
+    actor ListenerFinishLog {
+        private var ids: [UInt64] = []
+        func add(_ id: UInt64) { ids.append(id) }
+        func contains(_ id: UInt64) -> Bool { ids.contains(id) }
     }
 }

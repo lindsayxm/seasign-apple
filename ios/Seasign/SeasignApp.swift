@@ -6,7 +6,7 @@ struct SeasignApp: App {
     /// The local stores and the models that read them, or the fact that the
     /// user's store would not open (see `LocalStore`).
     private enum Session {
-        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, SubscriptionWiring)
+        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, SubscriptionWiring, AccountModel)
         case storeUnreadable
     }
 
@@ -21,7 +21,7 @@ struct SeasignApp: App {
     var body: some Scene {
         WindowGroup {
             switch session {
-            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let subscription):
+            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let subscription, let account):
                 // The HUD accent comes from the settings row (design v12);
                 // the four main pages switch in place (`MainTabsView`).
                 HUDAccentRoot { MainTabsView() }
@@ -34,6 +34,7 @@ struct SeasignApp: App {
                     .environment(ai)
                     .environment(subscription.real)
                     .environment(subscription.gate)
+                    .environment(account)
                     .modelContainer(container)
                     // The phone's 12- or 24-hour setting for every time shown,
                     // kept current while the app runs.
@@ -146,6 +147,7 @@ struct SeasignApp: App {
                 || defaults.bool(forKey: "debugFeed")
                 || defaults.bool(forKey: "debugGoogle")
                 || googleReadOnly
+                || defaults.string(forKey: "debugAccount") != nil
             let debugSubscription = SubscriptionRules.debugGateStanding(
                 named: defaults.string(forKey: SubscriptionDebug.key),
                 showsSettingsSample: showsSettingsSample
@@ -177,8 +179,23 @@ struct SeasignApp: App {
             let ai = sample.ai ?? (showAI
                 ? AISearchModel.debugFallback(feed: sample.feed, context: container.mainContext, subscription: aiSubscription)
                 : AISearchModel(context: container.mainContext, feed: sample.feed, subscription: aiSubscription, zone: zone))
+            // `-debugAccount signedIn|signedOut`: a frozen account sample (a
+            // fake session in memory, Subscribed on the AI tier, no Apple
+            // sheet, nothing sent); `-debugAccountDelete YES` with
+            // `signedIn` shows the deletion confirmation when the
+            // Subscription section appears. Never the real Keychain, never
+            // a real sign-in.
+            let account: AccountModel
+            if let named = defaults.string(forKey: "debugAccount") {
+                account = AccountModel.sample(
+                    signedIn: named == "signedIn",
+                    confirmingDeletion: defaults.bool(forKey: "debugAccountDelete")
+                )
+            } else {
+                account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
+            }
             RemotePushRelay.shared.attach(google)
-            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, subscription)
+            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, subscription, account)
             #else
             // Listens for StoreKit transactions from launch, as Apple asks,
             // so purchases made elsewhere and unfinished ones are finished.
@@ -190,12 +207,32 @@ struct SeasignApp: App {
                 subscription: subscription.ai,
                 zone: zone
             )
+            let account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
             RemotePushRelay.shared.attach(liveGoogle)
-            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription)
+            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account)
             #endif
         } catch {
             return .storeUnreadable
         }
+    }
+
+    /// The account (task 14) on the real Keychain, the real subscription and
+    /// Apple's sheet, wired to AI search (each change to the session makes
+    /// it read the Keychain again; its 401 ends the session here), to the
+    /// gate (a confirmed purchase offers Sign in with Apple or links the
+    /// purchase) and to Google (device token, deletion, unwatch).
+    @MainActor
+    static func liveAccount(subscription: SubscriptionWiring, google: GoogleCalendarModel, ai: AISearchModel) -> AccountModel {
+        let account = AccountModel(
+            apple: SystemAppleSignIn(),
+            subscription: subscription.real,
+            purchaseLink: { await StoreKitStorefront.currentPurchaseLink() }
+        )
+        account.google = google
+        account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
+        ai.sessionEnded = { [weak account] in account?.sessionDidEnd() }
+        subscription.gate.afterPurchase = { [weak account] in await account?.purchaseCompleted() }
+        return account
     }
 
     /// The subscription's parts: the real model (StoreKit in the app), the

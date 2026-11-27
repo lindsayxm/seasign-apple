@@ -351,6 +351,48 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(storefront.purchases == 1)
     }
 
+    /// Task 14 (from task 220's re-review): a TRY AGAIN read that never
+    /// returns does not block buying for the rest of the session. A newer
+    /// TRY AGAIN whose read lands (Free) frees it; nothing is bought while
+    /// the newest re-read is still in flight.
+    @Test func aHungReadDoesNotBlockBuyingOnceANewerOneLands() async {
+        let store = GatedSubscriptionStore()
+        let model = SubscriptionModel(store: store)
+        let launch = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(0) })
+        store.answer(0, with: FixedSubscriptionStore.reading(for: .free))
+        _ = await launch.value
+        let storefront = ScriptedStorefront()
+        storefront.purchaseOutcome = .cancelled
+        let gate = UpgradeModel(subscription: model, storefront: storefront, patience: .milliseconds(100))
+        await gate.loadOffer()
+        #expect(gate.mayBuy(.base))
+
+        // The first TRY AGAIN's read hangs; its patience frees the button.
+        let hung = Task { await gate.tryAgain() }
+        #expect(await pollUntil { store.isWaiting(1) })
+        #expect(await pollUntil { gate.busy == nil })
+        #expect(!gate.mayBuy(.base))
+
+        // A newer TRY AGAIN: blocked while its own read runs, free once it lands.
+        let newer = Task { await gate.tryAgain() }
+        #expect(await pollUntil { store.isWaiting(2) })
+        #expect(!gate.mayBuy(.base))
+        store.answer(2, with: FixedSubscriptionStore.reading(for: .free))
+        await newer.value
+        #expect(gate.rereadsInFlight == 1)
+        #expect(gate.popupKind == .free)
+        #expect(gate.mayBuy(.base) && gate.mayBuy(.ai))
+        await gate.upgrade(to: .base, Self.refused)
+        #expect(storefront.purchases == 1)
+
+        // The old read landing late changes nothing.
+        store.answer(1, with: FixedSubscriptionStore.reading(for: .free))
+        await hung.value
+        #expect(gate.rereadsInFlight == 0)
+        #expect(gate.mayBuy(.base))
+    }
+
     /// No product, no price: never a hard-coded one, and nothing to buy.
     @Test(arguments: [SettingsGate.PopupKind.free, .lapsed])
     func aProductThatWillNotLoadShowsNoPrice(_ kind: SettingsGate.PopupKind) {
@@ -648,6 +690,8 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         let usable: Set<SettingsAction> = [
             .changeZip, .changeHUDColour, .disconnectGoogle, .removeCalendarLink,
             .removeSite, .refreshHeadlines, .restorePurchases, .manageSubscription,
+            // Task 14: a lapsed person can always sign out and delete the account.
+            .signOut, .deleteAccount,
         ]
         let locked: Set<SettingsAction> = [
             .connectGoogle, .chooseGoogleCalendars, .chooseNewEventsCalendar,

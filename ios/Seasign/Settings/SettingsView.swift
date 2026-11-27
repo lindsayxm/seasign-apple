@@ -3,7 +3,9 @@ import SwiftUI
 /// Settings: the zip code the Today scene follows (`ZipCodeSection`), the HUD colour
 /// (`HUDColourSettingsSection`), Google Calendar (`GoogleSettingsSection`), the calendar links (`CalendarSettingsSection`), the followed sites (`SitesSettingsSection`)
 /// AI search (`AISettingsSection`), the read-aloud voice (`VoiceSettingsSection`)
-/// and the subscription (`SubscriptionSettingsSection`).
+/// and the subscription (`SubscriptionSettingsSection`, with the account's
+/// rows when signed in). A subscriber with no session sees "Finish setting
+/// up your account" first (`AccountSetupRow`, task 14).
 /// Drawn in the HUD's look (design v12): `SheetScaffold` and `HUDForm`.
 ///
 /// Opened only through the gate (`SettingsCover`, task 217), which sets
@@ -31,6 +33,9 @@ struct SettingsView: View {
                     .disabled(gate.busy != nil)
                 }
             }
+            // "Finish setting up your account": a subscriber with no
+            // session on this phone (task 14). Nothing for anyone else.
+            AccountSetupRow()
             ZipCodeSection()
             // Usable when read-only too (the user's exception, 2026-11-27).
             HUDColourSettingsSection()
@@ -48,6 +53,9 @@ struct SettingsView: View {
             VoiceSettingsSection()
                 .settingsAction(.chooseVoice)
             SubscriptionSettingsSection()
+                #if DEBUG
+                .debugScrollsIntoView(when: "subscription")
+                #endif
             #if DEBUG
             DebugSceneSection()
             DebugSubscriptionSection()

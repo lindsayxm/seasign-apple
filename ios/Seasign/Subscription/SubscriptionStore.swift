@@ -15,6 +15,11 @@ protocol SubscriptionStore: Sendable {
 /// base product's is asked first.
 struct StoreKitSubscriptionStore: SubscriptionStore {
     var productIDs = SubscriptionRules.productIDs
+    /// Finishes a verified transaction from `Transaction.updates`:
+    /// `Transaction.finish()`. A seam so tests on every runtime can see the
+    /// listener finish it (StoreKit's unfinished list is not reliable on
+    /// every runtime; the storefront has the same seam, task 220).
+    var finish: @Sendable (Transaction) async -> Void = { await $0.finish() }
 
     func read() async -> SubscriptionReading {
         do {
@@ -38,11 +43,11 @@ struct StoreKitSubscriptionStore: SubscriptionStore {
     /// environment expired a subscription (task 215); whether a real expiry
     /// reaches a running app is not verified.
     func changes() -> AsyncStream<Void> {
-        AsyncStream { continuation in
+        AsyncStream { [finish] continuation in
             let transactions = Task.detached {
                 for await result in Transaction.updates {
                     if case .verified(let transaction) = result {
-                        await transaction.finish()
+                        await finish(transaction)
                     }
                     continuation.yield()
                 }

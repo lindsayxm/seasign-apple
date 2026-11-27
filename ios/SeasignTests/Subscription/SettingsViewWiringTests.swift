@@ -146,6 +146,9 @@ final class HostedView {
             .environment(events)
             .environment(google)
             .environment(ai)
+            // Signed in (a frozen sample: nothing sent), so Sign out and
+            // Delete account are on screen (task 14).
+            .environment(AccountModel.sample(signedIn: true))
             .modelContext(context)
         let hosted = HostedView(view)
         await hosted.settle()
@@ -155,7 +158,7 @@ final class HostedView {
     /// Labels of controls that the read-only rule leaves usable, as
     /// VoiceOver finds them in the samples.
     private static func usableLabels(_ elements: [HostedElement]) -> [String] {
-        ["Default HUD color", "Disconnect Google", "Restore purchases", "Manage subscription", "Refresh headlines now"]
+        ["Default HUD color", "Disconnect Google", "Restore purchases", "Manage subscription", "Refresh headlines now", "Sign out", "Delete account"]
             + elements.map(\.label).filter { $0.hasPrefix("Remove ") }
     }
 

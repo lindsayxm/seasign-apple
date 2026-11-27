@@ -23,6 +23,7 @@ struct TodayView: View {
     @Environment(AISearchModel.self) private var ai
     /// The gate on Settings (task 217); read again on each return.
     @Environment(UpgradeModel.self) private var gate
+    @Environment(AccountModel.self) private var account
     @Environment(\.scenePhase) private var scenePhase
     /// The user's store, for the read-aloud voice (task 172).
     @Environment(\.modelContext) private var modelContext
@@ -180,6 +181,9 @@ struct TodayView: View {
                 // The subscription is read again (a renewal StoreKit had not
                 // reported yet, or a purchase made elsewhere).
                 Task { await gate.refreshSubscription() }
+                // The account: Apple is asked whether the sign-in still
+                // stands, and a purchase still to be linked is linked (task 14).
+                Task { await account.appBecameActive() }
             }
         }
         // Events are asked for in the zip's time zone; when that changes (a

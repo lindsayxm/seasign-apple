@@ -31,10 +31,11 @@ struct SessionToken: Sendable, Equatable, CustomStringConvertible, CustomDebugSt
 /// tests and the DEBUG samples use an in-memory one, so they never touch the
 /// real Keychain.
 ///
-/// Sign-in (task 14) is not built yet, so in the app this store is empty and
-/// the person counts as signed out: no request that needs a session is sent
-/// (`SessionBearer`, `SeasignAPI.discover`, `AISearchModel`). Task 14 saves
-/// the token here after Sign in with Apple.
+/// Empty until Sign in with Apple: `AccountModel` (task 14) saves the
+/// sign-in's bearer here and is the one that removes it (sign-out, a 401,
+/// account deletion). With no token the person counts as signed out: no
+/// request that needs a session is sent (`SessionBearer`,
+/// `SeasignAPI.discover`, `AISearchModel`).
 protocol SessionTokenStore: Sendable {
     /// The stored token, or nil when none is stored. Throws when the store
     /// cannot be read (for example before the phone's first unlock).

@@ -70,12 +70,15 @@ enum SettingsAction: CaseIterable, Sendable {
     case chooseVoice
     case restorePurchases
     case manageSubscription
+    /// Task 14: signing out and deleting the account.
+    case signOut
+    case deleteAccount
 }
 
 /// What Settings allows: everything while Subscribed; otherwise read-only,
 /// where everything stays visible and only the zip code, the HUD colour,
 /// removing, a free headline refresh and the subscription's own controls
-/// work. The HUD colour is the user's exception (2026-11-27, task 220): a
+/// work, and so do signing out and deleting the account. The HUD colour is the user's exception (2026-11-27, task 220): a
 /// lapsed subscriber may change it; it is stored on the phone and sends
 /// nothing. Removing costs nothing, and a lapsed person must never be
 /// trapped with data they want gone. Read-only Settings is what Lapsed and
@@ -106,6 +109,11 @@ struct SettingsAccess: Equatable, Sendable {
         .refreshHeadlines,
         .restorePurchases,
         .manageSubscription,
+        // A lapsed or unchecked person must always be able to leave (task
+        // 14; deleting needs only a session on the server, never a
+        // subscription).
+        .signOut,
+        .deleteAccount,
     ]
 
     func allows(_ action: SettingsAction) -> Bool {
