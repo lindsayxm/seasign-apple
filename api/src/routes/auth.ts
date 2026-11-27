@@ -136,16 +136,21 @@ export const USED_TOKEN_MEMORY_MS = 65 * 60 * 1000;
 /**
  * Marks a verified identity token as used (task 226): Apple's token is good
  * for an hour, and without this anyone holding a copy could make new
- * sessions with it until then. The row's primary key is the token's SHA-256,
- * so the insert either adds it (the first use) or changes nothing (a replay),
- * in one statement; two simultaneous uses of one token cannot both win.
+ * sessions with it until then. The row's primary key is the SHA-256 of the
+ * token's signed part (header.payload, everything before the last dot): the
+ * signature covers exactly those bytes, so they cannot be varied, while the
+ * signature's own spelling might be (base64url decoders can be lenient about
+ * padding and spare bits). The insert either adds the row (the first use) or
+ * changes nothing (a replay), in one statement; two simultaneous uses of one
+ * token cannot both win.
  * Rows go in Better Auth's `verification` table, which the ID-token sign-in
  * does not otherwise use; expired ones are cleared in the same batch.
  * Called only after a 200, so a sign-in that failed for another reason (a
  * race or a D1 error, which the phone retries once) leaves its token usable.
  */
 async function useIdentityToken(db: D1Database, token: string): Promise<"first" | "again" | "failed"> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+  const signedPart = token.slice(0, token.lastIndexOf("."));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signedPart)));
   const id = `${USED_TOKEN_IDENTIFIER}:${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
   const now = Date.now();
   try {

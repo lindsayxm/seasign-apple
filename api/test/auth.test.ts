@@ -1108,6 +1108,21 @@ describe("each identity token signs in once (task 226)", () => {
     expect((await signIn(await idToken())).status).toBe(200);
   });
 
+  it("another spelling of the same token's signature is a replay too: the mark is keyed on the signed part", async () => {
+    mockApple();
+    const token = await idToken();
+    expect((await signIn(token)).status).toBe(200);
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const last = token.at(-1)!;
+    const variants = [`${token.slice(0, -1)}${alphabet[(alphabet.indexOf(last) + 1) % 64]}`, `${token}=`, `${token}==`, `${token} `, `${token}.`];
+    for (const variant of variants) {
+      const answer = await signIn(variant);
+      expect(answer.status, JSON.stringify(variant.slice(-3))).not.toBe(200);
+      expect(answer.headers.get("set-auth-token")).toBeNull();
+    }
+    expect(await sessions()).toBe(1);
+  });
+
   it("a token used at the same moment by several requests wins once", async () => {
     mockApple();
     // A returning user, so the first-sign-in race (tested above) is not in play.
