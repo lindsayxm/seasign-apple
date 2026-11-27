@@ -1,11 +1,11 @@
 ---
 id: 230
 title: iOS: AI search on Seasign's key: remove the key screen, provider choice, Keychain key and cap slider; the Anthropic notice; the new discover call
-status: in-progress
+status: review
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T20:08:18Z
+updated: 2026-11-27T20:13:14Z
 ---
 
 ## Goal
@@ -46,3 +46,5 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 - 2026-11-27T20:08:18Z [implementer-2] tried: confirmationDialog for the one-time Anthropic confirmation: on iOS 27.2 it renders as a popover with no visible 'Not now' (tap outside only). Replaced with .alert, which shows both buttons.
 - 2026-11-27T20:08:18Z [implementer-2] tried: Pinning the AI section's lock in SettingsViewWiringTests with the interests field: a multi-line (axis: .vertical) TextField reports no .notEnabled trait to VoiceOver even when disabled. The 'AI search' pill is pinned instead.
 - 2026-11-27T20:08:18Z [implementer-2] tried: AISendRuleTests.swift was added after xcodegen generate and so was not compiled into the test target for the first full runs (1066/1067 tests). Found while trying a mutation run; regenerated the project, the suite now runs (8 tests) and the mutations fail it.
+- 2026-11-27T20:13:09Z [implementer-2] Spec: re-exported HEAD twice as other tasks committed; final openapi.json matches HEAD 40d0e47's api/ (commit 7b585a2): the earlier diff plus DELETE /v1/account (task 223, bearerAuth, its 503 text from task 234) and task 233's sync schema changes; SessionBearer.operations has the 13 bearerAuth operations (a test reads them from openapi.json). Confirmation is an alert (Turn on AI search / Not now). Mutations, each run against AISendRuleTests and each failing it: maySend without signedIn (theRuleNeedsAllFour), run() without the Keychain re-read (aSignOutSinceLaunchIsCaughtBeforeTheSend), confirmed removed from gate, maySend and run's guard (notConfirmedSendsNothing, theGateNeedsAllFour, theRuleNeedsAllFour). Full suites after xcodegen generate: iPhone 17 / iOS 27.2 'Test run with 1075 tests in 113 suites passed after 121.411 seconds.' ** TEST SUCCEEDED **; iPhone 16 / iOS 18.3.1 'Test run with 1075 tests in 113 suites passed after 100.593 seconds.' ** TEST SUCCEEDED **. Screenshots (iPhone 17, launch arguments only, sample data, -debugGoogle sample so no real names): t230-ai-section-ai-tier.png, t230-ai-confirmation.png, t230-ai-section-base-tier.png in the session scratchpad.
+- 2026-11-27T20:13:14Z [implementer-2] status: in-progress → review
