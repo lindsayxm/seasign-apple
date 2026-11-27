@@ -1,6 +1,7 @@
 import { OpenAPIHono } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";
 import { rateLimit } from "./lib/rate-limit.ts";
+import { account } from "./routes/account.ts";
 import { APPLE_NOTIFICATIONS_PATH, appleNotifications } from "./routes/apple-notifications.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { calendar } from "./routes/calendar.ts";
@@ -33,6 +34,8 @@ app.use("/api/auth/*", noStore);
 app.use("/v1/subscription/*", noStore);
 // And for the sync routes (task 222): one account's data, calendar links included.
 app.use("/v1/sync/*", noStore);
+// And for account deletion (task 223).
+app.use("/v1/account", noStore);
 
 // Per-client-IP limits on the open routes (src/lib/rate-limit.ts). They are
 // registered first so that a refused request costs no body read, no outbound
@@ -54,6 +57,8 @@ app.use("/api/auth/*", rateLimit("auth"));
 app.use("/v1/subscription/*", rateLimit("subscription"));
 // Sync (task 222): D1 reads and writes for one account per request.
 app.use("/v1/sync/*", rateLimit("sync"));
+// Account deletion (task 223): a D1 batch and up to two calls to Apple.
+app.use("/v1/account", rateLimit("account"));
 // App Store Server Notifications (task 228): Apple's servers, shared by every
 // subscription, so a much higher per-address limit (see RATE_LIMITS.appleNotify).
 app.use(APPLE_NOTIFICATIONS_PATH, rateLimit("appleNotify"));
@@ -117,6 +122,7 @@ app.route("/", googlePush);
 app.route("/", googleCreate);
 app.route("/", subscription);
 app.route("/", sync);
+app.route("/", account);
 // Not in the OpenAPI spec: only Apple calls it.
 app.route("/", appleNotifications);
 

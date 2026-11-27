@@ -410,3 +410,26 @@ export const syncListItems = sqliteTable(
   },
   (table) => [primaryKey({ columns: [table.userId, table.id] }), index("sync_list_items_revision").on(table.userId, table.revision)],
 );
+
+// ───────────────────────── Account deletion (task 223) ─────────────────────────
+
+/**
+ * The one thing kept after an account is deleted, for two days at most: that
+ * a subscription's AI search of a UTC day was used (task 223, decision 4 of
+ * the lead's note of 2026-11-27). Without it, deleting the account (whose
+ * `ai_searches` rows go with it) and linking the same Apple subscription to a
+ * new account would give a second search the same day.
+ *
+ * The row names no person: its ID is an HMAC-SHA-256, keyed from the
+ * server's auth secret, of the subscription's original transaction ID and the
+ * day (src/lib/ai-use-marks.ts), so the transaction ID cannot be recovered or
+ * guessed from it, and nothing else is stored. Written only in the deletion's
+ * batch (src/routes/account.ts); read only by POST /v1/discover before it
+ * reserves the day; rows past `expires_at` are cleared by each deletion.
+ */
+export const aiSearchMarks = sqliteTable("ai_search_marks", {
+  /** Lowercase hex HMAC-SHA-256 of `<original transaction ID>:<UTC day>`. */
+  id: text("id").primaryKey(),
+  /** Unix ms: the start of the second UTC day after the marked day; the row means nothing after it. */
+  expiresAt: integer("expires_at").notNull(),
+});

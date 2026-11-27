@@ -48,6 +48,8 @@ const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; of
   appleNotify: { path: "/v1/apple/notifications", init: () => json({ signedPayload: "x.y.z" }), offline: true, answer: 503 },
   // Sync (task 222): without a session it is answered 401 before anything is read.
   sync: { path: "/v1/sync/list-items", init: () => json({ rows: [] }), offline: true, answer: 401 },
+  // Account deletion (task 223): without a session it is answered 401 before anything is read.
+  account: { path: "/v1/account", init: () => ({ method: "DELETE" }), offline: true, answer: 401 },
 };
 
 /** The same routes with a request each one refuses with a 400 before any fetch: cheap to send in bulk. */
@@ -69,6 +71,8 @@ const INVALID: Record<RateLimitGroup, { path: string; init: () => RequestInit; s
   appleNotify: { path: "/v1/apple/notifications", init: () => json({}), status: 503 },
   // The session is checked first: no bearer token is the 401.
   sync: { path: "/v1/sync/list-items", init: () => json({}), status: 401 },
+  // The session is checked first: no bearer token is the 401.
+  account: { path: "/v1/account", init: () => ({ method: "DELETE" }), status: 401 },
 };
 
 /** A call as Google makes it to the webhook: the first message on a channel. */

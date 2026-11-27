@@ -44,6 +44,8 @@ const MAX_EXPIRY_MS = 31 * 24 * 60 * 60 * 1000;
 const MIN_DEVICE_TOKEN_HEX = 32;
 const MAX_DEVICE_TOKEN_HEX = 400;
 const DEVICE_TOKEN_PATTERN = /^(?:[0-9a-fA-F]{2})+$/;
+/** Whether `value` is an APNs device token in the shape the watch route accepts (task 223 reuses it). */
+export const isDeviceToken = (value: string) => value.length >= MIN_DEVICE_TOKEN_HEX && value.length <= MAX_DEVICE_TOKEN_HEX && DEVICE_TOKEN_PATTERN.test(value);
 /** Our channel ids are lowercase UUIDs; anything else at the webhook is not ours and costs no database read. */
 const CHANNEL_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The longest channel token header looked at; ours are 43 characters. */
@@ -256,7 +258,7 @@ function openChannel(calendarId: string, token: string, address: string, now: nu
 }
 
 /** channels.stop for each channel, all at once; failures are ignored (the channel ends by itself). Returns how many Google confirmed. */
-async function stopChannels(channels: Pick<CalendarChannel, "id" | "resourceId">[], token: string): Promise<number> {
+export async function stopChannels(channels: Pick<CalendarChannel, "id" | "resourceId">[], token: string): Promise<number> {
   const results = await Promise.all(
     channels.map((channel) =>
       withGoogleDeadline((signal) => postGoogleJson("/calendar/v3/channels/stop", new URLSearchParams(), { id: channel.id, resourceId: channel.resourceId }, token, signal)).then(

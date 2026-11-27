@@ -86,6 +86,14 @@ export const RATE_LIMITS = {
    * and a brake on scripts; the row limits bound what an account can store.
    */
   sync: { binding: "RATE_LIMIT_SYNC", namespaceId: "19014", limit: 120, period: 60 },
+  /**
+   * DELETE /v1/account (task 223): deletes one account in a D1 batch and may
+   * call Apple twice (exchange and revoke) and Google once per channel. A
+   * person deletes once; a retry after a lost answer finds the session gone.
+   * 5 a minute per address is ample and keeps a script from using the Worker
+   * to call Apple's token endpoint.
+   */
+  account: { binding: "RATE_LIMIT_ACCOUNT", namespaceId: "19015", limit: 5, period: 60 },
 } as const satisfies Record<string, { binding: keyof CloudflareBindings; namespaceId: string; limit: number; period: 10 | 60 }>;
 
 export type RateLimitGroup = keyof typeof RATE_LIMITS;

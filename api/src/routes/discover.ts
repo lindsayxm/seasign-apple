@@ -2,6 +2,7 @@ import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { HTTPException } from "hono/http-exception";
 import { aiSearchAllowed } from "../lib/ai-gate.ts";
+import { carriedUseToday } from "../lib/ai-use-marks.ts";
 import { keepDailySearch, releaseDailySearch, reserveDailySearch, secondsToNextUtcDay, type KeptSearch } from "../lib/ai-searches.ts";
 import { isTimeZone } from "../lib/calendar.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
@@ -251,6 +252,16 @@ discover.openapi(postDiscover, async (c) => {
 
   const gate = await aiSearchAllowed(c.env, userId, now);
   if (!gate.allowed) return c.json(gate.refusal.body, gate.refusal.status);
+
+  // A subscription whose search of today was used by an account since
+  // deleted keeps today used (task 223, src/lib/ai-use-marks.ts). A read
+  // error refuses, never lets the search through.
+  const carried = await carriedUseToday(c.env.DB, c.env.BETTER_AUTH_SECRET ?? "", userId, now);
+  if (carried === "unavailable") return c.json(SEARCH_UNAVAILABLE, 503);
+  if (carried === "carried") {
+    c.header("Retry-After", String(secondsToNextUtcDay(now)));
+    return c.json(DAILY_LIMIT, 429);
+  }
 
   const db = drizzle(c.env.DB);
   const reservation = await reserveDailySearch(db, userId, now);

@@ -57,4 +57,19 @@ interface CloudflareBindings {
    * value in vitest.config.ts.
    */
   SYNC_ENCRYPTION_KEY?: string;
+  /**
+   * The Sign in with Apple private key (task 223): the PKCS#8 PEM text of the
+   * key made in the Apple developer account (Certificates, Identifiers &
+   * Profiles, Keys, with Sign in with Apple enabled for the app's App ID),
+   * BEGIN and END lines included. Signs the client secret with which
+   * DELETE /v1/account exchanges the phone's authorization code and revokes
+   * the person's Sign in with Apple tokens (src/lib/apple-revoke.ts). Never
+   * logged. Without it, or without the two below, accounts are still
+   * deleted and the answer says appleAccessRevoked: false.
+   */
+  APPLE_SIGN_IN_KEY?: string;
+  /** The Sign in with Apple key's 10-character Key ID. */
+  APPLE_SIGN_IN_KEY_ID?: string;
+  /** The 10-character Apple Team ID that owns the key and the app (the client secret's `iss`). */
+  APPLE_SIGN_IN_TEAM_ID?: string;
 }
