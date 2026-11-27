@@ -189,7 +189,8 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(OfferStatus(StoreOffers(base: nil, ai: nil)) == .unavailable)
     }
 
-    /// Unknown never claims there is no subscription and never offers to buy.
+    /// Unknown never claims there is no subscription and never offers to
+    /// buy; it offers VIEW SETTINGS (task 220, the user's decision).
     @Test(arguments: [OfferStatus.loading, .unavailable, SettingsGateTests.bothOffers])
     func theUnknownPopup(_ offer: OfferStatus) {
         let content = UpgradePopupContent.make(kind: .unknown, offer: offer)
@@ -197,7 +198,113 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(!content.showsDescription)
         #expect(content.renewalLine == nil)
         #expect(!content.buttons.contains { $0.isPurchase })
-        #expect(content.buttons == [.tryAgain, .restorePurchases, .changeZip])
+        #expect(content.buttons == [.tryAgain, .restorePurchases, .viewSettings, .changeZip])
+    }
+
+    /// Free stays popup-only, and the checking line has no VIEW SETTINGS.
+    @Test(arguments: [OfferStatus.loading, .unavailable, SettingsGateTests.bothOffers])
+    func onlyLapsedAndUnknownOfferViewSettings(_ offer: OfferStatus) {
+        #expect(!UpgradePopupContent.make(kind: .free, offer: offer).buttons.contains(.viewSettings))
+        #expect(!UpgradePopupContent.make(kind: nil, offer: offer).buttons.contains(.viewSettings))
+        #expect(UpgradePopupContent.make(kind: .lapsed, offer: offer).buttons.contains(.viewSettings))
+        #expect(UpgradePopupContent.make(kind: .unknown, offer: offer).buttons.contains(.viewSettings))
+    }
+
+    /// The hard rule on Unknown's read-only Settings (task 220): VIEW
+    /// SETTINGS unlocks nothing that sends or costs money. AI search stays
+    /// locked and off, there is no AI plan line or purchase, and only the
+    /// read-only rule's usable controls work.
+    @Test func unknownsReadOnlySettingsOpensNoAIPath() async {
+        let (gate, _, storefront) = await gate(.unknown)
+        await gate.loadOffer()
+        #expect(gate.content.buttons.contains(.viewSettings))
+        #expect(gate.settingsAccess == .readOnly)
+        #expect(!gate.settingsAccess.allows(.aiSearch))
+        #expect(!gate.settingsAccess.allows(.followSite))
+        #expect(!gate.settingsAccess.allows(.connectGoogle))
+        #expect(gate.settingsAccess.allows(.changeHUDColour))
+        #expect(gate.aiPlanUpsell == nil)
+        #expect(!AIRule.mayRun(gate.subscription.access))
+        for tier in SubscriptionTier.allCases {
+            #expect(!gate.mayBuy(tier))
+            await gate.upgrade(to: tier, Self.refused)
+        }
+        #expect(storefront.purchases == 0)
+    }
+
+    /// Free never sees Settings, even read-only: Settings on screen goes
+    /// back to the popup when a read says Free; Lapsed and Unknown keep it.
+    @Test func onlyFreeLeavesSettings() {
+        #expect(SettingsGate.leavesSettings(for: .free))
+        #expect(!SettingsGate.leavesSettings(for: .lapsed))
+        #expect(!SettingsGate.leavesSettings(for: .unknown))
+        #expect(!SettingsGate.leavesSettings(for: .subscribed))
+    }
+
+    /// A first read that never lands (StoreKit has no deadline) does not
+    /// leave the popup on "Checking" for ever: after the patience it shows
+    /// the Unknown popup, with TRY AGAIN and VIEW SETTINGS and nothing to buy.
+    @Test func aFirstReadThatNeverLandsShowsUnknown() async {
+        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
+        store.hangs = true
+        let model = SubscriptionModel(store: store)
+        let gate = UpgradeModel(subscription: model, storefront: ScriptedStorefront(), patience: .milliseconds(50))
+        #expect(gate.popupKind == nil)
+        #expect(gate.content.headline == UpgradeWords.checkingHeadline)
+        let opening = Task { await gate.opened() }
+        #expect(await pollUntil { gate.popupKind == .unknown })
+        #expect(!gate.hasAnswered)
+        #expect(gate.content.buttons == [.tryAgain, .restorePurchases, .viewSettings, .changeZip])
+        #expect(gate.settingsAccess == .readOnly)
+        #expect(!gate.mayBuy(.base) && !gate.mayBuy(.ai))
+        opening.cancel()
+        await opening.value
+        // A read that lands later is used as usual.
+        store.hangs = false
+        await gate.tryAgain()
+        #expect(gate.decision == .settings)
+    }
+
+    /// A first read that lands in time never shows Unknown.
+    @Test func aQuickFirstReadNeverShowsUnknown() async throws {
+        let (gate, _, _) = await gate(.free, read: false)
+        await gate.opened()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(!gate.checkTookTooLong)
+        #expect(gate.popupKind == .free)
+    }
+
+    /// TRY AGAIN whose read never returns frees its button after the
+    /// patience, so it can be tapped again; the older tap's end does not
+    /// free the newer one's wait.
+    @Test func tryAgainDoesNotStayBusyForEver() async {
+        // Each read waits for its own answer or its own cancellation.
+        let store = GatedSubscriptionStore()
+        let model = SubscriptionModel(store: store)
+        let launch = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(0) })
+        store.answer(0, with: .failed)
+        _ = await launch.value
+        // Long enough for the polls (50 ms apart) to see the button busy.
+        let gate = UpgradeModel(subscription: model, storefront: ScriptedStorefront(), patience: .milliseconds(500))
+        #expect(gate.popupKind == .unknown)
+        let first = Task { await gate.tryAgain() }
+        #expect(await pollUntil { gate.busy == .checking })
+        #expect(store.isWaiting(1))
+        #expect(await pollUntil { gate.busy == nil })
+        #expect(store.isWaiting(1))
+        // A second tap starts another read.
+        let second = Task { await gate.tryAgain() }
+        #expect(await pollUntil { store.isWaiting(2) })
+        #expect(gate.busy == .checking)
+        // The first tap ending does not free the second one's wait.
+        first.cancel()
+        await first.value
+        #expect(gate.busy == .checking)
+        store.answer(2, with: .failed)
+        await second.value
+        #expect(gate.busy == nil)
+        #expect(gate.popupKind == .unknown)
     }
 
     /// No product, no price: never a hard-coded one, and nothing to buy.
@@ -282,6 +389,38 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(gate.standing == .ai)
         #expect(gate.note == nil)
         #expect(gate.aiPlanUpsell == nil)
+    }
+
+    /// Status entries that disagree on the tier (task 220, from task 229's
+    /// review): `base` for AI search, and nothing is sold, since the person
+    /// may hold an active AI subscription. Settings is still open.
+    @Test func entriesThatDisagreeOnTheTierSellNothing() async {
+        let reading = SubscriptionReading.statuses([
+            RenewalFact(renewalState: .subscribed, isVerified: true, expirationDate: .distantFuture, productID: SubscriptionRules.aiProductID),
+            RenewalFact(renewalState: .subscribed, isVerified: true, expirationDate: .distantFuture, productID: SubscriptionRules.productID),
+        ])
+        let store = ScriptedSubscriptionStore(reading)
+        let model = SubscriptionModel(store: store)
+        await model.refresh()
+        let storefront = ScriptedStorefront()
+        let gate = UpgradeModel(subscription: model, storefront: storefront)
+        await gate.loadOffer()
+        #expect(gate.standing == .base)
+        #expect(gate.tierInDoubt)
+        #expect(gate.decision == .settings)
+        #expect(!AIRule.mayRun(model.access))
+        #expect(gate.aiPlanUpsell == nil)
+        for tier in SubscriptionTier.allCases {
+            #expect(!gate.mayBuy(tier))
+            await gate.upgrade(to: tier, Self.refused)
+        }
+        #expect(storefront.purchases == 0)
+        // A later read that agrees clears the doubt.
+        store.reading = FixedSubscriptionStore.reading(for: .base)
+        await gate.refreshSubscription()
+        #expect(!gate.tierInDoubt)
+        #expect(gate.mayBuy(.ai))
+        #expect(gate.aiPlanUpsell?.showsAddAISearch == true)
     }
 
     @Test func anUpgradeTheStoreNeverConfirmsSaysSo() async {
@@ -460,14 +599,14 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
     /// The read-only rule as a table: what stays usable without a
     /// subscription, and that everything works when Subscribed.
     @Test func theReadOnlyRule() {
+        // The HUD colour is usable: the user's exception of 2026-11-27
+        // (task 220) to "only the zip code changes without a subscription".
         let usable: Set<SettingsAction> = [
-            .changeZip, .disconnectGoogle, .removeCalendarLink,
+            .changeZip, .changeHUDColour, .disconnectGoogle, .removeCalendarLink,
             .removeSite, .refreshHeadlines, .restorePurchases, .manageSubscription,
         ]
-        // The HUD colour is locked too: only the zip code changes without
-        // a subscription (the user's rule; lead, after the #217 review).
         let locked: Set<SettingsAction> = [
-            .changeHUDColour, .connectGoogle, .chooseGoogleCalendars, .chooseNewEventsCalendar,
+            .connectGoogle, .chooseGoogleCalendars, .chooseNewEventsCalendar,
             .addCalendarLink, .followSite, .aiSearch, .chooseVoice,
         ]
         #expect(usable.union(locked) == Set(SettingsAction.allCases))
@@ -483,6 +622,13 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
 
     /// Settings opened while Subscribed turns read-only when a later read
     /// says Lapsed, and editable again on renewal.
+    /// The accent line under a field turns grey with the field (task 220).
+    @Test func aDisabledFieldsRuleIsGrey() {
+        #expect(HUDRule.usesAccent(accent: true, isEnabled: true))
+        #expect(!HUDRule.usesAccent(accent: true, isEnabled: false))
+        #expect(!HUDRule.usesAccent(accent: false, isEnabled: true))
+    }
+
     @Test func settingsAccessFollowsTheState() async {
         let (gate, store, _) = await gate(.ai)
         #expect(gate.settingsAccess == .full)
@@ -492,8 +638,8 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(gate.settingsAccess.allows(.removeSite))
         #expect(!gate.settingsAccess.allows(.followSite))
         #expect(UpgradeWords.readOnlyNote(gate.state).hasPrefix("Your subscription isn't active"))
-        #expect(!UpgradeWords.readOnlyNote(gate.state).contains("HUD"))
-        #expect(!gate.settingsAccess.allows(.changeHUDColour))
+        #expect(gate.settingsAccess.allows(.changeHUDColour))
+        #expect(!gate.settingsAccess.allows(.aiSearch))
         store.reading = FixedSubscriptionStore.reading(for: .base)
         await gate.refreshSubscription()
         #expect(gate.settingsAccess == .full)
@@ -585,6 +731,28 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(gate.decision == .settings)
         gate.setDebugState(nil)
         #expect(gate.decision == .popup(.lapsed))
+    }
+
+    /// The launch's debug standing for the gate (task 220): a flag that
+    /// shows sample content in Settings gives `ai` unless a state is named;
+    /// `live` keeps the real state. It is the gate's only: the wiring keeps
+    /// AI search on the real model (`SubscriptionWiringTests`).
+    @Test func sampleFlagsGiveTheGateASubscriptionUnlessOneIsNamed() {
+        #expect(SubscriptionRules.debugGateStanding(named: nil, showsSettingsSample: true) == .ai)
+        #expect(SubscriptionRules.debugGateStanding(named: nil, showsSettingsSample: false) == nil)
+        #expect(SubscriptionRules.debugGateStanding(named: "live", showsSettingsSample: true) == nil)
+        #expect(SubscriptionRules.debugGateStanding(named: "lapsed", showsSettingsSample: true) == .lapsed)
+        #expect(SubscriptionRules.debugGateStanding(named: "unknown", showsSettingsSample: false) == .unknown)
+        #expect(SubscriptionRules.debugGateStanding(named: "subscribed", showsSettingsSample: false) == .ai)
+        let store = ScriptedSubscriptionStore(.failed)
+        let wiring = SeasignApp.subscriptionWiring(
+            debugState: SubscriptionRules.debugGateStanding(named: nil, showsSettingsSample: true),
+            showAI: false,
+            realStore: store
+        )
+        #expect(wiring.gate.decision == .settings)
+        #expect(wiring.ai === wiring.real)
+        #expect(!AIRule.mayRun(wiring.ai.access))
     }
 
     /// The persisted key, in a suite of its own (never the user's defaults).

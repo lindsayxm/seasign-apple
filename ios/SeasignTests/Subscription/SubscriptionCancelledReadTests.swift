@@ -60,6 +60,52 @@ final class CancellableSubscriptionStore: SubscriptionStore, @unchecked Sendable
     }
 }
 
+/// A store whose every read waits until the test answers that read by its
+/// number (0 for the first), or until its task is cancelled, which answers
+/// `.failed` as `StoreKitSubscriptionStore` does. Reads can be answered in
+/// any order (task 220: a cancelled newest read beside an older one).
+final class GatedSubscriptionStore: SubscriptionStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [Int: CheckedContinuation<SubscriptionReading, Never>] = [:]
+    private var started = 0
+
+    /// How many reads have started.
+    var reads: Int { lock.withLock { started } }
+
+    /// Whether read `number` is still waiting.
+    func isWaiting(_ number: Int) -> Bool { lock.withLock { waiting[number] != nil } }
+
+    /// Answers read `number` with `reading`.
+    func answer(_ number: Int, with reading: SubscriptionReading) {
+        let continuation = lock.withLock { waiting.removeValue(forKey: number) }
+        continuation?.resume(returning: reading)
+    }
+
+    func read() async -> SubscriptionReading {
+        let number = lock.withLock {
+            defer { started += 1 }
+            return started
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let cancelled: Bool = lock.withLock {
+                    if Task.isCancelled { return true }
+                    waiting[number] = continuation
+                    return false
+                }
+                if cancelled { continuation.resume(returning: .failed) }
+            }
+        } onCancel: {
+            let continuation = lock.withLock { waiting.removeValue(forKey: number) }
+            continuation?.resume(returning: .failed)
+        }
+    }
+
+    func changes() -> AsyncStream<Void> {
+        AsyncStream { $0.finish() }
+    }
+}
+
 /// A read whose task is cancelled (the popup closed while its `.task` was
 /// reading) must not replace the state already held, and must never be
 /// taken as an answer that allows anything (task 217 review).
@@ -132,5 +178,61 @@ final class CancellableSubscriptionStore: SubscriptionStore, @unchecked Sendable
         store.reading = FixedSubscriptionStore.reading(for: .lapsed)
         #expect(await model.refresh().state == .lapsed)
         #expect(model.state == .lapsed)
+    }
+
+    /// A cancelled newest read with an older one still in flight (task
+    /// 220): the cancelled one is no answer and changes nothing; the older
+    /// one, when it lands, is used, since no read that started after it
+    /// was used.
+    @Test func aCancelledNewestReadLetsTheOlderOneLand() async {
+        let store = GatedSubscriptionStore()
+        let model = SubscriptionModel(store: store)
+        let launch = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(0) })
+        store.answer(0, with: FixedSubscriptionStore.reading(for: .ai))
+        _ = await launch.value
+        #expect(model.standing == .ai)
+
+        let older = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(1) })
+        let newest = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(2) })
+        newest.cancel()
+        let cancelled = await newest.value
+        #expect(cancelled.state == .unknown)
+        #expect(cancelled.tier == nil)
+        #expect(!AIRule.mayRun(cancelled))
+        #expect(model.standing == .ai)
+
+        store.answer(1, with: FixedSubscriptionStore.reading(for: .lapsed))
+        let landed = await older.value
+        #expect(landed.state == .lapsed)
+        #expect(model.state == .lapsed)
+        #expect(!AIRule.mayRun(model.access))
+    }
+
+    /// The same, with a third read that lands before the older one: the
+    /// older answer, now staler than one already used, is not taken.
+    @Test func anOlderReadThatLandsAfterANewerOneIsIgnoredAfterACancel() async {
+        let store = GatedSubscriptionStore()
+        let model = SubscriptionModel(store: store)
+        let older = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(0) })
+        let cancelledRead = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(1) })
+        cancelledRead.cancel()
+        #expect(await cancelledRead.value.state == .unknown)
+        #expect(!model.hasAnswered)
+
+        let newest = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(2) })
+        store.answer(2, with: FixedSubscriptionStore.reading(for: .base))
+        #expect(await newest.value.tier == .base)
+
+        store.answer(0, with: FixedSubscriptionStore.reading(for: .ai))
+        // The older read's caller is told the state judged by the newer read.
+        #expect(await older.value == SubscriptionAccess(standing: .base, isSignedIn: false))
+        #expect(model.standing == .base)
+        #expect(!AIRule.mayRun(model.access))
     }
 }

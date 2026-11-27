@@ -26,6 +26,29 @@ enum SettingsGate {
         case .unknown: .popup(.unknown)
         }
     }
+
+    /// Where the zip prompt on Today goes (task 220).
+    enum ZipPromptRoute: Equatable, Sendable {
+        /// Settings, through the gate: a subscriber.
+        case settings
+        /// The zip code sheet alone: the zip is free, so anyone who is not
+        /// Subscribed (before the first read too) changes it without
+        /// passing the upgrade popup.
+        case zipSheet
+    }
+
+    static func zipPromptRoute(for state: SubscriptionState) -> ZipPromptRoute {
+        state == .subscribed ? .settings : .zipSheet
+    }
+
+    /// Whether Settings that is on screen (opened while Subscribed, or by
+    /// VIEW SETTINGS) goes back to the popup when the state changes to
+    /// `state` (task 220). Only Free does: Free never sees Settings, even
+    /// read-only (the user's decision of 2026-11-27); Lapsed and Unknown
+    /// keep the read-only Settings they are in.
+    static func leavesSettings(for state: SubscriptionState) -> Bool {
+        state == .free
+    }
 }
 
 // MARK: Read-only Settings
@@ -50,11 +73,13 @@ enum SettingsAction: CaseIterable, Sendable {
 }
 
 /// What Settings allows: everything while Subscribed; otherwise read-only,
-/// where everything stays visible and only the zip code, removing, a free
-/// headline refresh and the subscription's own controls work. The HUD
-/// colour is locked too: only the zip code changes without a subscription
-/// (the user's rule; lead, after the task 217 review). Removing costs nothing,
-/// and a lapsed person must never be trapped with data they want gone.
+/// where everything stays visible and only the zip code, the HUD colour,
+/// removing, a free headline refresh and the subscription's own controls
+/// work. The HUD colour is the user's exception (2026-11-27, task 220): a
+/// lapsed subscriber may change it; it is stored on the phone and sends
+/// nothing. Removing costs nothing, and a lapsed person must never be
+/// trapped with data they want gone. Read-only Settings is what Lapsed and
+/// Unknown see (VIEW SETTINGS); Free never sees Settings.
 /// Fails closed: the environment's default is read-only.
 struct SettingsAccess: Equatable, Sendable {
     var isReadOnly: Bool
@@ -74,6 +99,7 @@ struct SettingsAccess: Equatable, Sendable {
     /// What stays usable when read-only.
     static let usableWhenReadOnly: Set<SettingsAction> = [
         .changeZip,
+        .changeHUDColour,
         .disconnectGoogle,
         .removeCalendarLink,
         .removeSite,
@@ -171,7 +197,9 @@ enum OfferStatus: Equatable, Sendable {
 }
 
 /// What the popup shows, from its kind and the offers. Pure. `kind` nil is
-/// "no read has landed yet": only the checking line and the zip code.
+/// "no read has landed yet": only the checking line and the zip code. A
+/// first read that takes longer than `UpgradeModel`'s patience is shown as
+/// `.unknown` (with TRY AGAIN), not as checking for ever (task 220).
 struct UpgradePopupContent: Equatable {
     var headline: String
     var showsDescription = false
@@ -189,8 +217,11 @@ struct UpgradePopupContent: Equatable {
         switch kind {
         case .unknown:
             // No claim that the person has no subscription, and nothing to
-            // buy: a paying customer must not be pushed to buy twice.
-            return UpgradePopupContent(headline: UpgradeWords.unknownHeadline, buttons: [.tryAgain, .restorePurchases, .changeZip])
+            // buy: a paying customer must not be pushed to buy twice. VIEW
+            // SETTINGS opens the read-only Settings a lapsed subscriber sees,
+            // so someone offline can still remove a calendar link or
+            // disconnect Google (the user's decision, 2026-11-27).
+            return UpgradePopupContent(headline: UpgradeWords.unknownHeadline, buttons: [.tryAgain, .restorePurchases, .viewSettings, .changeZip])
         case .free, .lapsed:
             var content = UpgradePopupContent(
                 headline: kind == .free ? UpgradeWords.freeHeadline : UpgradeWords.lapsedHeadline,
@@ -230,8 +261,10 @@ struct AIPlanUpsell: Equatable {
     var storeUnreachable: Bool
     var showsAddAISearch: Bool
 
-    static func make(standing: SubscriptionStanding, offer: OfferStatus) -> AIPlanUpsell? {
-        guard standing == .base else { return nil }
+    /// `tierInDoubt`: entries that disagree on the tier (judged `base`);
+    /// the person may hold the AI product already, so nothing is offered.
+    static func make(standing: SubscriptionStanding, offer: OfferStatus, tierInDoubt: Bool = false) -> AIPlanUpsell? {
+        guard standing == .base, !tierInDoubt else { return nil }
         switch offer.offer(for: .ai) {
         case .some(let ai):
             return AIPlanUpsell(line: UpgradeWords.aiPlanLine(ai.displayPrice), storeUnreachable: false, showsAddAISearch: true)
@@ -330,6 +363,9 @@ enum UpgradeWords {
 
     // Settings
     static let settingsSection = "Subscription"
+    /// Approved by the user as drafted (2026-11-27), so left as it is: the
+    /// Lapsed line does not list the HUD colour, which the user unlocked
+    /// the same day (task 220).
     static func readOnlyNote(_ state: SubscriptionState) -> String {
         switch state {
         case .lapsed:

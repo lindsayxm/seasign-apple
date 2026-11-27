@@ -122,8 +122,12 @@ private final class TestBundleMarker {}
             #expect(facts.count == 1)
             #expect(facts.first?.productID == Self.aiProductID)
             #expect(ai.originalID == base.originalID)
-            let upgraded = try #require(await Transaction.latest(for: Self.productID)).payloadValue
-            #expect(upgraded.isUpgraded)
+            // On iOS 18.3 the 2.99 transaction is marked upgraded a moment
+            // after the AI one is reported (failed once without the wait,
+            // task 220).
+            #expect(await pollUntil {
+                (try? await Transaction.latest(for: Self.productID)?.payloadValue)?.isUpgraded == true
+            })
         }
     }
 
@@ -171,9 +175,11 @@ private final class TestBundleMarker {}
             await ai.finish()
             #expect(await becomesStanding(.ai, store))
             try session.refundTransaction(identifier: UInt(ai.id))
-            #expect(await pollUntil { await standing(store) != .ai })
+            // Lapsed, not a step back to the 2.99 tier (task 229 review).
+            #expect(await becomesStanding(.lapsed, store))
             let model = SubscriptionModel(store: store)
             await model.refresh()
+            #expect(model.standing == .lapsed)
             #expect(!AIRule.mayRun(model.access))
         }
     }
@@ -209,12 +215,19 @@ private final class TestBundleMarker {}
         }
     }
 
-    /// The case the clock check is for. Once this process has read the
-    /// subscription as active, StoreKit goes on answering "subscribed" after
-    /// `expireSubscription` (experiment 1). Judged at a time after that
-    /// transaction's own expiry (the model's clock moved past it), the
-    /// stale answer is Lapsed. What is real here is StoreKit's stale answer;
-    /// the passing of time is the injected clock.
+    /// The case the clock check is for: StoreKit answering "subscribed"
+    /// for a transaction whose expiry has passed. First StoreKit's own,
+    /// current "subscribed" answer, judged at a time after that
+    /// transaction's expiry (the model's clock moved past it): Lapsed. Then
+    /// after `expireSubscription`, which StoreKit often goes on answering as
+    /// "subscribed" in a process that read it as active (experiment 1), and
+    /// sometimes reports at once: Lapsed either way.
+    ///
+    /// Task 220: this test used to require the stale answer after
+    /// `expireSubscription`; on iOS 18.3 StoreKit reported the expiry
+    /// straight away in 1 of 2 runs (Lapsed before the clock moved), which
+    /// is StoreKit's timing, not the rule's. The first part now pins the
+    /// clock check on a real "subscribed" answer every run.
     @Test func aStaleSubscribedAnswerPastItsExpiryIsLapsed() async throws {
         try await withSession { session, store in
             let clock = SubscriptionTestClock(Date())
@@ -225,12 +238,28 @@ private final class TestBundleMarker {}
                 await model.refresh()
                 return model.state == .subscribed
             })
-            try session.expireSubscription(productIdentifier: Self.productID)
+            let expiry = try #require(transaction.expirationDate)
+
+            // StoreKit says subscribed; the clock says its expiry is past.
+            clock.now = expiry.addingTimeInterval(1)
             await model.refresh()
-            // The stale answer this test is about: before the clock moves,
-            // the model still says subscribed.
+            guard case .statuses(let facts) = await store.read() else {
+                Issue.record("no status list")
+                return
+            }
+            #expect(facts.map(\.renewalState) == [.subscribed])
+            #expect(model.state == .lapsed)
+            #expect(!model.allowsPaidFeatures)
+            #expect(!AIRule.mayRun(model.access))
+
+            // Back before the expiry it is Subscribed again: the clock decided.
+            clock.now = expiry.addingTimeInterval(-60)
+            await model.refresh()
             #expect(model.state == .subscribed)
-            clock.now = try #require(transaction.expirationDate).addingTimeInterval(1)
+
+            // After `expireSubscription`, stale or not, past the expiry: Lapsed.
+            try session.expireSubscription(productIdentifier: Self.productID)
+            clock.now = expiry.addingTimeInterval(1)
             await model.refresh()
             #expect(model.state == .lapsed)
             #expect(model.allowsPaidFeatures == false)

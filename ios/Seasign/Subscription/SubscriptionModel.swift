@@ -34,11 +34,14 @@ final class SubscriptionModel: SubscriptionSource {
     var tier: SubscriptionTier? { standing.tier }
     /// A read has landed (`state` is an answer, not the starting value).
     private(set) var hasAnswered = false
+    /// The last judged read had Subscribed entries that disagree on the
+    /// tier (`SubscriptionRules.tiersDisagree`, task 220).
+    private(set) var tierInDoubt = false
     /// Sign in with Apple arrives in phase C; false until then.
     var isSignedIn = false
 
     var access: SubscriptionAccess {
-        SubscriptionAccess(standing: standing, isSignedIn: isSignedIn)
+        SubscriptionAccess(standing: standing, isSignedIn: isSignedIn, tierInDoubt: tierInDoubt)
     }
 
     /// True only for `subscribed`, either tier (see `SubscriptionState`).
@@ -89,7 +92,9 @@ final class SubscriptionModel: SubscriptionSource {
         }
         guard number > latestUsed else { return access }
         latestUsed = number
-        standing = SubscriptionRules.standing(from: reading, now: now())
+        let judgedAt = now()
+        standing = SubscriptionRules.standing(from: reading, now: judgedAt)
+        tierInDoubt = SubscriptionRules.tiersDisagree(in: reading, now: judgedAt)
         hasAnswered = true
         let judged = access
         for handler in judgedHandlers { handler(judged) }

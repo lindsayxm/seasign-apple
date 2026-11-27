@@ -68,13 +68,19 @@ final class StoreKitStorefront: SubscriptionStorefront {
     private let sync: @MainActor () async throws -> Void
     /// Makes each purchase's token: a new random UUID every time.
     private let makeToken: @MainActor () -> UUID
+    /// Finishes a verified transaction: `Transaction.finish()`. A seam so
+    /// tests on every runtime can see the purchase code finish it (task
+    /// 220: StoreKit's unfinished list is not reliable before iOS 26).
+    private let finish: @MainActor (Transaction) async -> Void
 
     init(
         sync: @escaping @MainActor () async throws -> Void = { try await AppStore.sync() },
-        makeToken: @escaping @MainActor () -> UUID = { UUID() }
+        makeToken: @escaping @MainActor () -> UUID = { UUID() },
+        finish: @escaping @MainActor (Transaction) async -> Void = { await $0.finish() }
     ) {
         self.sync = sync
         self.makeToken = makeToken
+        self.finish = finish
     }
 
     func loadOffers() async -> StoreOffers {
@@ -101,7 +107,7 @@ final class StoreKitStorefront: SubscriptionStorefront {
         // server links a purchase only with the token in Apple's answer.
         let options: Set<Product.PurchaseOption> = [.appAccountToken(makeToken())]
         do {
-            return await Self.outcome(of: try await perform(product, options))
+            return await Self.outcome(of: try await perform(product, options), finish: finish)
         } catch {
             return Self.outcome(of: error)
         }
@@ -120,14 +126,17 @@ final class StoreKitStorefront: SubscriptionStorefront {
     /// call: from `Transaction.currentEntitlements` (active subscriptions
     /// only; an upgraded, refunded or revoked transaction is not there), the
     /// AI product first. Nil when there is none. Unverified transactions are
-    /// never used.
-    static func currentPurchaseLink() async -> PurchaseLink? {
+    /// never used, nor one whose expiry is not later than `now` or that has
+    /// none (task 220, from task 229's review: StoreKit can go on listing an
+    /// expired subscription in a running process, task 215).
+    static func currentPurchaseLink(now: Date = Date()) async -> PurchaseLink? {
         var found: [SubscriptionTier: Transaction] = [:]
         for await result in Transaction.currentEntitlements {
             guard case .verified(let transaction) = result,
                   let tier = SubscriptionTier(productID: transaction.productID),
                   !transaction.isUpgraded,
-                  transaction.revocationDate == nil
+                  transaction.revocationDate == nil,
+                  let expiry = transaction.expirationDate, expiry > now
             else { continue }
             found[tier] = transaction
         }
@@ -142,10 +151,13 @@ final class StoreKitStorefront: SubscriptionStorefront {
 
     /// Verifies the result and finishes a verified transaction. An
     /// unverified one is neither trusted nor finished.
-    static func outcome(of result: Product.PurchaseResult) async -> PurchaseOutcome {
+    static func outcome(
+        of result: Product.PurchaseResult,
+        finish: @MainActor (Transaction) async -> Void = { await $0.finish() }
+    ) async -> PurchaseOutcome {
         switch result {
         case .success(.verified(let transaction)):
-            await transaction.finish()
+            await finish(transaction)
             return .purchased
         case .success(.unverified):
             return .unverified

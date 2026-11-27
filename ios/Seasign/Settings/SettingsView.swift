@@ -18,8 +18,21 @@ struct SettingsView: View {
         SheetScaffold(title: "Settings") {
             if access.isReadOnly {
                 HUDNote(text: UpgradeWords.readOnlyNote(gate.state), warning: true)
+                if gate.state == .unknown {
+                    // Unknown is not an answer: read again from here (task
+                    // 220). A read that says Subscribed unlocks Settings in
+                    // place. Not covered by any `.settingsAction`.
+                    Button {
+                        Task { await gate.tryAgain() }
+                    } label: {
+                        Text(caps: gate.busy == .checking ? UpgradeWords.checking : UpgradeWords.tryAgain)
+                    }
+                    .buttonStyle(.hudLink)
+                    .disabled(gate.busy != nil)
+                }
             }
             ZipCodeSection()
+            // Usable when read-only too (the user's exception, 2026-11-27).
             HUDColourSettingsSection()
                 .settingsAction(.changeHUDColour)
             GoogleSettingsSection()

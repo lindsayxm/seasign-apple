@@ -28,10 +28,24 @@ extension StoreKitSubscriptionTests {
         }
     }
 
-    private func storeKitGate() -> UpgradeModel {
+    /// The transactions the storefront finished, through its seam, each
+    /// then finished for real (task 220: seen on every runtime, where
+    /// `Transaction.unfinished` is reliable only from iOS 26).
+    @MainActor
+    private final class FinishLog {
+        var ids: [UInt64] = []
+        var finish: @MainActor (Transaction) async -> Void {
+            { [self] transaction in
+                ids.append(transaction.id)
+                await transaction.finish()
+            }
+        }
+    }
+
+    private func storeKitGate(finishing log: FinishLog? = nil) -> UpgradeModel {
         UpgradeModel(
             subscription: SubscriptionModel(store: StoreKitSubscriptionStore()),
-            storefront: StoreKitStorefront(),
+            storefront: log.map { StoreKitStorefront(finish: $0.finish) } ?? StoreKitStorefront(),
             // StoreKit can take a moment to report a purchase (iOS 18.3).
             confirmReads: 20,
             confirmDelay: .milliseconds(250)
@@ -48,7 +62,8 @@ extension StoreKitSubscriptionTests {
 
     @Test func storeKitPurchaseUnlocksSettingsAndFinishesTheTransaction() async throws {
         try await withSession { _, _ in
-            let gate = storeKitGate()
+            let log = FinishLog()
+            let gate = storeKitGate(finishing: log)
             await gate.opened()
             #expect(gate.state == .free)
             #expect(gate.offer == .available(StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: StoreOffer(displayPrice: "$5.99"))))
@@ -58,6 +73,9 @@ extension StoreKitSubscriptionTests {
             #expect(gate.decision == .settings)
             #expect(gate.standing == .base)
             #expect(gate.note == nil)
+            // On every runtime: the purchase code finished this purchase.
+            let latest = try #require(await Transaction.latest(for: Self.productID)).payloadValue
+            #expect(log.ids == [latest.id])
             if Self.unfinishedIsReliable {
                 // Finished by the purchase code itself, not by a listener
                 // (none runs here). Matched on this purchase's ID and date:
@@ -118,19 +136,22 @@ extension StoreKitSubscriptionTests {
         }
     }
 
-    /// A transaction that does not verify unlocks nothing. That it is left
-    /// unfinished is not checked here: with a simulated verification error,
-    /// the transaction stayed in `Transaction.unfinished` even when the code
-    /// was changed to finish it (task 217 rework, iOS 27.2), so the check
-    /// could not tell the two apart.
+    /// A transaction that does not verify unlocks nothing and is not
+    /// finished. StoreKit's unfinished list cannot show that here (with a
+    /// simulated verification error the transaction stayed in
+    /// `Transaction.unfinished` even when the code was changed to finish it,
+    /// task 217 rework, iOS 27.2); the storefront's finish seam can (task
+    /// 220): it is never called.
     @Test func storeKitPurchaseUnverifiedUnlocksNothing() async throws {
         try await withSession { session, _ in
-            let gate = storeKitGate()
+            let log = FinishLog()
+            let gate = storeKitGate(finishing: log)
             await gate.opened()
             try await session.setSimulatedError(.verification(.invalidSignature), forAPI: .verification)
             await gate.upgrade(to: .base, Self.buy)
             #expect(gate.note == .purchaseUnverified)
             #expect(gate.decision != .settings)
+            #expect(log.ids.isEmpty)
         }
     }
 
@@ -237,6 +258,31 @@ extension StoreKitSubscriptionTests {
             #expect(log.all.last == [.appAccountToken(secondToken)])
             #expect(second.originalTransactionID == first.originalTransactionID)
             #expect(second.transactionID != first.transactionID)
+        }
+    }
+
+    /// An expired subscription has no current transaction to link, even
+    /// if StoreKit still lists it (task 220, from task 229's review): a
+    /// purchase dated 40 days ago and not renewed gives none; an active
+    /// one gives none once the time passed is after its expiry, which is
+    /// the function's own check, whatever StoreKit lists.
+    @Test func anExpiredPurchaseHasNoLink() async throws {
+        try await withSession { session, _ in
+            let old = try await session.buyProduct(
+                identifier: Self.aiProductID,
+                options: [.purchaseDate(Date().addingTimeInterval(-40 * 86_400), renewalBehavior: .cancelImmediately)]
+            )
+            await old.finish()
+            #expect(try #require(old.expirationDate) < Date())
+            #expect(await StoreKitStorefront.currentPurchaseLink() == nil)
+
+            let current = try await session.buyProduct(identifier: Self.aiProductID)
+            await current.finish()
+            let expiry = try #require(current.expirationDate)
+            #expect(await pollUntil { await StoreKitStorefront.currentPurchaseLink()?.transactionID == current.id })
+            #expect(await StoreKitStorefront.currentPurchaseLink(now: expiry.addingTimeInterval(-1))?.transactionID == current.id)
+            #expect(await StoreKitStorefront.currentPurchaseLink(now: expiry) == nil)
+            #expect(await StoreKitStorefront.currentPurchaseLink(now: expiry.addingTimeInterval(1)) == nil)
         }
     }
 

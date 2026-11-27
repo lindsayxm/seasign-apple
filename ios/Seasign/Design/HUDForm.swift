@@ -180,14 +180,22 @@ struct HUDWarning: View {
 }
 
 /// A one-point hairline: grey between rows, or the accent under a field.
+/// Under a field that cannot be used (read-only Settings) the accent line
+/// turns grey too, like a disabled button (task 220).
 struct HUDRule: View {
     var accent = false
 
     @Environment(\.hudAccent) private var hudAccent
+    @Environment(\.isEnabled) private var isEnabled
+
+    /// Whether the line is drawn in the accent.
+    static func usesAccent(accent: Bool, isEnabled: Bool) -> Bool {
+        accent && isEnabled
+    }
 
     var body: some View {
         Rectangle()
-            .fill(accent ? hudAccent : Palette.rule)
+            .fill(Self.usesAccent(accent: accent, isEnabled: isEnabled) ? hudAccent : Palette.rule)
             .frame(height: 1)
             .accessibilityHidden(true)
     }
@@ -257,7 +265,9 @@ struct HUDLinkButtonStyle: ButtonStyle {
 }
 
 /// One choice among several (a provider, a category): filled with the
-/// accent when chosen, outlined in it otherwise. The face is 36 points
+/// accent when chosen, outlined in it otherwise; grey while it cannot be
+/// used, like the other buttons (task 220): outlined in the rule's grey
+/// with grey words, a chosen one filled with that grey. The face is 36 points
 /// tall; with `touchAlignment` the button's touch area is at least 44 by 44
 /// round it, the face placed in it by that alignment (History's save chip,
 /// task 198).
@@ -277,16 +287,24 @@ struct HUDChipButtonStyle: ButtonStyle {
         let selected: Bool
         let touchAlignment: Alignment?
         @Environment(\.hudAccent) private var accent
+        @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
+            let line = isEnabled ? accent : Palette.rule
+            let words: Color = switch (selected, isEnabled) {
+            case (true, true): Palette.onAccent
+            case (false, true): Palette.white
+            case (true, false): Palette.white
+            case (false, false): Palette.dimText
+            }
             let face = configuration.label
                 .hudText(.chip)
                 .fontWeight(selected ? .semibold : .regular)
-                .foregroundStyle(selected ? Palette.onAccent : Palette.white)
+                .foregroundStyle(words)
                 .padding(.horizontal, 12)
                 .frame(minHeight: 36)
-                .background(HUDShape.rect.fill(selected ? accent : Color.clear))
-                .overlay(HUDShape.rect.strokeBorder(accent, lineWidth: HUDShape.line))
+                .background(HUDShape.rect.fill(selected ? line : Color.clear))
+                .overlay(HUDShape.rect.strokeBorder(line, lineWidth: HUDShape.line))
                 .opacity(configuration.isPressed ? 0.7 : 1)
             if let touchAlignment {
                 face

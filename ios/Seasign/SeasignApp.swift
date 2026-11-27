@@ -128,11 +128,23 @@ struct SeasignApp: App {
             // is `ai`; or the persistent Debug subscription control, same
             // key) sets the gate's state and tier, with no StoreKit calls for
             // the popup; it reaches AI search only in the `-debugAI` sample,
-            // which is frozen and in memory. `-debugAI` and
-            // `-debugOpenSettings` without it give the gate Subscribed on the
-            // AI tier, said here, never by a default in the app.
-            let debugSubscription = SubscriptionRules.debugNamed(defaults.string(forKey: SubscriptionDebug.key))
-                ?? (showAI || defaults.bool(forKey: "debugOpenSettings") ? .ai : nil)
+            // which is frozen and in memory. Without it, a flag that shows
+            // sample content in Settings (`-debugAI`, `-debugOpenSettings`,
+            // `-debugEvents`, `-debugSeedLink`, `-debugFeed`, `-debugGoogle`,
+            // `-debugGoogleReadOnly`) gives the gate Subscribed on the AI
+            // tier (task 220), said here, never by a default in the app;
+            // `-debugSubscription live` keeps the real state with them.
+            let showsSettingsSample = showAI
+                || defaults.bool(forKey: "debugOpenSettings")
+                || defaults.bool(forKey: "debugEvents")
+                || defaults.string(forKey: "debugSeedLink") != nil
+                || defaults.bool(forKey: "debugFeed")
+                || defaults.bool(forKey: "debugGoogle")
+                || googleReadOnly
+            let debugSubscription = SubscriptionRules.debugGateStanding(
+                named: defaults.string(forKey: SubscriptionDebug.key),
+                showsSettingsSample: showsSettingsSample
+            )
             let subscription = subscriptionWiring(
                 debugState: debugSubscription,
                 showAI: showAI,

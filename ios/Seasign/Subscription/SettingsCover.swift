@@ -3,12 +3,15 @@ import SwiftUI
 
 /// What every way into Settings opens (task 217): the settings button and
 /// the zip prompt on Today, the headlines' "Follow sites", the day screen's
-/// Open Settings and `-debugOpenSettings`. The gate decides when it opens:
-/// Subscribed shows Settings; Free, Lapsed and Unknown show the upgrade
-/// popup. A purchase or restore that makes the state Subscribed switches the
-/// popup to Settings in place. Settings is read-only whenever the state is
-/// not Subscribed (`UpgradeModel.settingsAccess`), so a state that changes
-/// while it is open locks editing without closing it.
+/// Open Settings, the calendar prompt and `-debugOpenSettings`. The gate
+/// decides when it opens: Subscribed shows Settings; Free, Lapsed and
+/// Unknown show the upgrade popup, and Lapsed's and Unknown's VIEW SETTINGS
+/// open Settings read-only. A purchase or restore that makes the state
+/// Subscribed switches the popup to Settings in place. Settings is
+/// read-only whenever the state is not Subscribed
+/// (`UpgradeModel.settingsAccess`), so a state that changes while it is open
+/// locks editing without closing it; a state that becomes Free goes back to
+/// the popup (`SettingsGate.leavesSettings`).
 struct SettingsCover: View {
     @Environment(UpgradeModel.self) private var gate
     @State private var route: Route?
@@ -32,6 +35,9 @@ struct SettingsCover: View {
         }
         .onChange(of: gate.decision) { _, decision in
             if decision == .settings { route = .settings }
+            // Free never sees Settings, even read-only (task 220): Unknown's
+            // VIEW SETTINGS followed by a read that says Free goes back.
+            if SettingsGate.leavesSettings(for: gate.state) { route = .popup }
         }
     }
 
@@ -43,7 +49,7 @@ struct SettingsCover: View {
 /// The upgrade popup (task 217), in the HUD's look. Its content comes from
 /// `UpgradePopupContent`; every string is in `UpgradeWords`.
 struct UpgradePopupView: View {
-    /// VIEW SETTINGS (Lapsed): Settings, read-only.
+    /// VIEW SETTINGS (Lapsed and Unknown): Settings, read-only.
     var openSettings: () -> Void
 
     @Environment(UpgradeModel.self) private var gate

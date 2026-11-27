@@ -20,8 +20,20 @@ final class UpgradeModel {
     /// read straight after a purchase was still empty, task 215).
     @ObservationIgnored private let confirmReads: Int
     @ObservationIgnored private let confirmDelay: Duration
+    /// How long a read may take before the popup stops saying "Checking"
+    /// (task 220): a first read that has not landed by then shows the
+    /// Unknown popup, and TRY AGAIN that has not finished by then can be
+    /// tapped again. StoreKit's calls have no deadline of their own.
+    @ObservationIgnored private let patience: Duration
 
     private(set) var offer: OfferStatus = .loading
+    /// A read the popup started has taken longer than `patience` with no
+    /// read landed yet: the popup shows Unknown (fail closed) instead of
+    /// the checking line.
+    private(set) var checkTookTooLong = false
+    /// Numbers TRY AGAIN taps, so the patience timer of an older tap does
+    /// not end a newer one's wait.
+    @ObservationIgnored private var tryAgainCount = 0
     /// What is running: the popup's buttons wait while it is set.
     private(set) var busy: Busy?
     /// A line about the last purchase or restore.
@@ -44,12 +56,14 @@ final class UpgradeModel {
         subscription: any SubscriptionSource,
         storefront: any SubscriptionStorefront,
         confirmReads: Int = 6,
-        confirmDelay: Duration = .milliseconds(500)
+        confirmDelay: Duration = .milliseconds(500),
+        patience: Duration = .seconds(5)
     ) {
         self.subscription = subscription
         self.storefront = storefront
         self.confirmReads = max(1, confirmReads)
         self.confirmDelay = confirmDelay
+        self.patience = patience
         #if DEBUG
         debugStorefront = DebugStorefront()
         #endif
@@ -72,6 +86,16 @@ final class UpgradeModel {
     /// The subscriber's tier, nil unless Subscribed.
     var tier: SubscriptionTier? { standing.tier }
 
+    /// The real read's Subscribed entries disagree on the tier (task 220):
+    /// judged `base`, but the person may hold the AI product, so nothing is
+    /// sold. A debug standing is never in doubt.
+    var tierInDoubt: Bool {
+        #if DEBUG
+        if debugState != nil { return false }
+        #endif
+        return subscription.access.tierInDoubt
+    }
+
     /// Whether the state is an answer (a read has landed, or a debug state is set).
     var hasAnswered: Bool {
         #if DEBUG
@@ -89,9 +113,12 @@ final class UpgradeModel {
         SettingsAccess(state: state)
     }
 
-    /// The popup's kind, or nil while no read has landed.
+    /// The popup's kind, or nil while no read has landed (the checking
+    /// line). A first read slower than `patience` gives the starting
+    /// Unknown's popup: TRY AGAIN, VIEW SETTINGS (read-only) and nothing to
+    /// buy (`mayBuy` still waits for an answer).
     var popupKind: SettingsGate.PopupKind? {
-        guard hasAnswered else { return nil }
+        guard hasAnswered || checkTookTooLong else { return nil }
         switch decision {
         case .settings: return nil
         case .popup(let kind): return kind
@@ -106,7 +133,7 @@ final class UpgradeModel {
 
     /// The AI section's 5.99 line and ADD AI SEARCH, for a 2.99 subscriber.
     var aiPlanUpsell: AIPlanUpsell? {
-        AIPlanUpsell.make(standing: standing, offer: offer)
+        AIPlanUpsell.make(standing: standing, offer: offer, tierInDoubt: tierInDoubt)
     }
 
     // MARK: Reading
@@ -117,21 +144,40 @@ final class UpgradeModel {
     }
 
     /// The popup opened: read the subscription again and load the product.
+    /// If no read has landed after `patience`, the popup shows Unknown.
     func opened() async {
         note = nil
+        let watch = Task { [weak self, patience] in
+            try? await Task.sleep(for: patience)
+            guard !Task.isCancelled, let self, !self.hasAnswered else { return }
+            self.checkTookTooLong = true
+        }
+        defer { watch.cancel() }
         async let read: Void = refreshSubscription()
         async let load: Void = loadOffer()
         _ = await (read, load)
     }
 
-    /// TRY AGAIN: reads the subscription again and reloads the product.
+    /// TRY AGAIN (the popup, and read-only Settings on Unknown): reads the
+    /// subscription again and reloads the product. The button waits while
+    /// it runs, but no longer than `patience`: a read that never returns
+    /// does not leave it disabled for good (task 220). A later tap starts
+    /// another read; the subscription model keeps the newest answer.
     func tryAgain() async {
         guard busy == nil else { return }
         busy = .checking
         note = nil
         offer = .loading
+        tryAgainCount += 1
+        let tap = tryAgainCount
+        let watch = Task { [weak self, patience] in
+            try? await Task.sleep(for: patience)
+            guard !Task.isCancelled, let self, self.tryAgainCount == tap, self.busy == .checking else { return }
+            self.busy = nil
+        }
+        defer { watch.cancel() }
         await opened()
-        busy = nil
+        if tryAgainCount == tap, busy == .checking { busy = nil }
     }
 
     func loadOffer() async {
@@ -143,9 +189,10 @@ final class UpgradeModel {
     /// Whether buying `tier` is allowed now (task 229): either tier for Free
     /// or Lapsed; the AI tier also for a 2.99 subscriber (an upgrade). Never
     /// for Unknown (it may be a subscriber), an AI subscriber, a subscriber
-    /// whose tier is not known, or before any read has landed.
+    /// whose tier is not known or in doubt (entries that disagree, task
+    /// 220), or before any read has landed.
     func mayBuy(_ tier: SubscriptionTier) -> Bool {
-        guard hasAnswered else { return false }
+        guard hasAnswered, !tierInDoubt else { return false }
         switch standing {
         case .free, .lapsed: return true
         case .base: return tier == .ai

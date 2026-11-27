@@ -129,19 +129,7 @@ struct GoogleSettingsSection: View {
                 }
                 .pickerStyle(.inline)
             } label: {
-                HStack(spacing: 8) {
-                    Text(caps: current?.displayName ?? "Choose a calendar")
-                        .hudText(.rowName)
-                        .foregroundStyle(Palette.white)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(accent)
-                        .accessibilityHidden(true)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+                NewEventsMenuLabel(name: current?.displayName ?? "Choose a calendar")
             }
             .accessibilityLabel("New events go to")
             .accessibilityValue(current?.displayName ?? "None")
@@ -210,5 +198,31 @@ struct GoogleSettingsSection: View {
 
     private func note(_ text: String, warning: Bool = false) -> some View {
         HUDNote(text: text, warning: warning)
+    }
+}
+
+/// The "New events go to" menu's face: the chosen calendar and a chevron in
+/// the accent; both grey while the menu cannot be used (read-only Settings,
+/// task 220). A view of its own so it reads `isEnabled` inside the menu,
+/// where `.settingsAction` disables it.
+private struct NewEventsMenuLabel: View {
+    let name: String
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.hudAccent) private var accent
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(caps: name)
+                .hudText(.rowName)
+                .foregroundStyle(isEnabled ? Palette.white : Palette.dimText)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(isEnabled ? accent : Palette.dimText)
+                .accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }

@@ -154,6 +154,9 @@ struct TodayOverlayLayout {
     let eventRows: [EventRow]
     /// The zip prompt's row index in `eventRows`, if shown.
     let promptIndex: Int?
+    /// The calendar prompt's row index in `eventRows`, if shown (task 220:
+    /// a tap on it opens Settings through the gate, not the day screen).
+    let calendarPromptIndex: Int?
 
     // The frame round the view.
     let frame: CGRect
@@ -246,9 +249,11 @@ struct TodayOverlayLayout {
         }
         if showsZipPrompt {
             promptIndex = texts.count
+            calendarPromptIndex = nil
             texts.append((EventRowText.message(Self.zipPrompt(columns: columns), columns: columns, maxWidth: maxWidth, measure: measure), nil))
         } else {
             promptIndex = nil
+            calendarPromptIndex = showsCalendarPrompt && texts.isEmpty ? 0 : nil
             if showsCalendarPrompt, texts.isEmpty {
                 // Right-aligned like the zip prompt, so the arrow ends up
                 // under the settings button.

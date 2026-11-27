@@ -185,6 +185,24 @@ import Testing
         #expect(Self.standing([ai, Self.fact(.subscribed, product: "x")]) == .unknown)
     }
 
+    /// Disagreeing entries are marked as such (task 220), and only those.
+    @Test func entriesThatDisagreeOnTheTierAreMarked() {
+        let ai = Self.fact(.subscribed, product: SubscriptionRules.aiProductID)
+        let base = Self.fact(.subscribed, product: SubscriptionRules.productID)
+        #expect(SubscriptionRules.tiersDisagree(in: .statuses([ai, base]), now: Self.now))
+        #expect(!SubscriptionRules.tiersDisagree(in: .statuses([ai, ai]), now: Self.now))
+        #expect(!SubscriptionRules.tiersDisagree(in: .statuses([base]), now: Self.now))
+        // An expired AI entry beside an active base one is not "in doubt":
+        // the states disagree, which is Unknown.
+        let oldAI = Self.fact(.subscribed, expires: Self.earlier, product: SubscriptionRules.aiProductID)
+        #expect(!SubscriptionRules.tiersDisagree(in: .statuses([oldAI, base]), now: Self.now))
+        #expect(!SubscriptionRules.tiersDisagree(in: .failed, now: Self.now))
+        // The access drops the mark for anything but Subscribed on base.
+        #expect(SubscriptionAccess(standing: .base, isSignedIn: false, tierInDoubt: true).tierInDoubt)
+        #expect(!SubscriptionAccess(standing: .ai, isSignedIn: false, tierInDoubt: true).tierInDoubt)
+        #expect(!SubscriptionAccess(standing: .lapsed, isSignedIn: false, tierInDoubt: true).tierInDoubt)
+    }
+
     @Test func aStandingIsBuiltFromAStateAndATier() {
         #expect(SubscriptionStanding(state: .subscribed, tier: .base) == .base)
         #expect(SubscriptionStanding(state: .subscribed, tier: .ai) == .ai)
