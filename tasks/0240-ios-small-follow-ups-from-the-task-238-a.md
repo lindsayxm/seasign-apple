@@ -1,0 +1,30 @@
+---
+id: 240
+title: iOS: small follow-ups from the task 238 and 239 reviews
+status: backlog
+owner: 
+depends_on: []
+created: 2026-11-27T23:48:40Z
+updated: 2026-11-27T23:48:40Z
+---
+
+## Goal
+
+Collects low findings left after reviews; none breaks the hard rule. (1) From task 238's re-review: parseRefusal and expireRefusalIfDue in AISearchModel.swift believe a stored refusal day however far ahead it is (a 403 that arrives while the phone's clock runs a year ahead keeps automatic AI off until that date; Search now recovers). Keep the stored day only when it is no more than a day plus a margin ahead of now, as the stored wait already does with its 90,000 s cap; test with inf, 1e300 and a far-future day.
+
+## Acceptance criteria
+
+- [ ] Each item fixed with a test that fails without the fix
+- [ ] xcodebuild test passes on iPhone 17 / iOS 27.2 and iPhone 16 / iOS 18.3.1
+
+## Relevant files
+
+- ios/Seasign/AISearch
+- ios/SeasignTests
+
+## What's been tried
+
+
+## Log
+
+- 2026-11-27T23:48:40Z [lead] created (backlog)
