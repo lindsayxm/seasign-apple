@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-2
 depends_on: []
 created: 2026-11-25T01:03:30Z
-updated: 2026-11-27T17:15:52Z
+updated: 2026-11-27T17:46:58Z
 ---
 
 ## Goal
@@ -25,6 +25,7 @@ Left from task 217's two reviews; none breaks the hard rule. (1) A lapsed person
 
 ## What's been tried
 
+- CancellableSubscriptionStore for a per-read cancel test: its onCancel resumes every waiting read, so cancelling one tap also ended the other (test failed); replaced by GatedSubscriptionStore with per-read answer/cancel.
 
 ## Log
 
@@ -34,3 +35,6 @@ Left from task 217's two reviews; none breaks the hard rule. (1) A lapsed person
 - 2026-11-27T16:41:20Z [lead] Lead, 2026-11-27, the user's decisions for the items here: (a) a lapsed subscriber MAY change the HUD color (unlock the color block in read-only Settings). (b) The 'can't check' (Unknown) popup gets VIEW SETTINGS, opening the same read-only Settings a lapsed subscriber sees; Free stays popup-only. (c) Item 1 is void: the AI key screen is being removed (task 230); leave the AI section alone here. (d) A tap on 'Add your calendar... ↑' opens Settings for a subscriber and the upgrade popup for anyone else, not the day screen; VoiceOver's label then matches. (e) Starter categories stay. Run after task 229, which works in the same folders.
 - 2026-11-27T17:15:51Z [lead] status: backlog → todo
 - 2026-11-27T17:15:52Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-27T17:46:58Z [implementer-2] Items (a)-(e): HUD colour usable read-only (usableWhenReadOnly); Unknown popup gets VIEW SETTINGS -> same read-only Settings, Free stays popup-only and Settings goes back to the popup if a read says Free (SettingsGate.leavesSettings); item 1 left alone (AI section untouched); calendar prompt is a button opening SettingsCover (Settings for a subscriber, popup otherwise), VoiceOver label 'Add your calendar in Settings' + hint 'Opens Settings'; starter categories unchanged. Item 3: UpgradeModel patience (5 s): a first read not landed by then shows the Unknown popup (fail closed, no purchase), TRY AGAIN releases busy after patience; read-only Settings on Unknown has its own TRY AGAIN. Item 4: chips, accent field rules and the New events go to face read isEnabled. Item 6: zip prompt -> Settings for a subscriber, ZipCodeSheet for anyone else (SettingsGate.zipPromptRoute). Item 7 (my choice, no user decision): SubscriptionRules.debugGateStanding: settings-sample flags (-debugEvents/-debugSeedLink/-debugFeed/-debugGoogle/-debugGoogleReadOnly plus -debugAI/-debugOpenSettings) give the gate ai unless -debugSubscription names a state; 'live' keeps the real state; gate only, AI search keeps the real model.
+- 2026-11-27T17:46:58Z [implementer-2] Item 5: view-wiring tests now read SwiftUI's accessibility tree from a hosted UIWindow (SettingsViewWiringTests, TodayPromptRoutingTests). Without turning AX automation on, the tree is empty in a unit test (tried: zero elements); with _AXSSetAutomationEnabled via dlopen(libAccessibility.dylib) in the test bundle only it works. Colour block isEnabled pass-through: overtaken by (a) (block never disabled in Settings now); VoiceOver write on Lapsed tested through the view instead. New GatedSubscriptionStore tests a cancelled newest read with an older one in flight. Finish check on iOS 18: StoreKitStorefront(finish:) seam, the purchase test records the finished transaction id on every runtime and that an unverified one is never finished.
+- 2026-11-27T17:46:58Z [implementer-2] tried: CancellableSubscriptionStore for a per-read cancel test: its onCancel resumes every waiting read, so cancelling one tap also ended the other (test failed); replaced by GatedSubscriptionStore with per-read answer/cancel.

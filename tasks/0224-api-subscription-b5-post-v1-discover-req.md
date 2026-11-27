@@ -1,11 +1,11 @@
 ---
 id: 224
 title: API subscription B5: POST /v1/discover requires an active entitlement (hard rule)
-status: backlog
-owner: 
-depends_on: [228]
+status: in-progress
+owner: implementer-1
+depends_on: []
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T16:41:19Z
+updated: 2026-11-27T17:37:53Z
 ---
 
 ## Goal
@@ -32,3 +32,7 @@ npm test and npx tsc --noEmit pass; npm run openapi run and the Swift client reg
 - 2026-11-27T16:41:19Z [lead] edited section: Goal
 - 2026-11-27T16:41:19Z [lead] edited section: Acceptance criteria
 - 2026-11-27T16:41:19Z [lead] depends on: #221 → #228
+- 2026-11-27T17:37:53Z [lead] depends on: #228 → none
+- 2026-11-27T17:37:53Z [lead] Lead: (1) Wire task 228's refreshFromApple into the AI gate: confirmedBefore = now - 1 h, limiter = env.RATE_LIMIT_APPLE_USER, 503 on 'unavailable' with nothing sent to Anthropic; also re-check before refusing a row that looks expired, so a lost renewal notification does not lock out a payer. (2) CHANGE to the brief: do NOT write openapi/openapi.json and do not regenerate the Swift client. The iOS build generates its client from that file, and two iOS tasks are running; writing the new spec now would break their builds. Task 230 (iOS) will run npm run openapi as its first step. If a test in npm test requires the committed spec to match the routes, stop and tell the lead. Criterion 3 is therefore: npm test and tsc pass, and your notes list exactly how the spec will change. (3) Task 228 is in review in entitlements.ts, appstore.ts, apple-recheck.ts; its findings may be sent to you.
+- 2026-11-27T17:37:53Z [lead] status: backlog → todo
+- 2026-11-27T17:37:53Z [implementer-1] status: todo → in-progress — claimed by implementer-1

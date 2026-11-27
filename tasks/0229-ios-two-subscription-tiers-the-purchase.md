@@ -5,7 +5,7 @@ status: review
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T17:15:51Z
+updated: 2026-11-27T17:49:14Z
 ---
 
 ## Goal
@@ -14,9 +14,9 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 
 ## Acceptance criteria
 
-- [ ] Tests (SKTestSession, serialized): buy base, buy ai, upgrade base to ai, lapse of each, refund; the AI rule is no for base and for every not-Subscribed state and no request is sent; the purchase carries a token and it is read back
-- [ ] Simulator screenshots of the Free popup with both prices and of the AI section for a base subscriber
-- [ ] xcodebuild test passes on iPhone 17 / iOS 27.2 and iPhone 16 / iOS 18.3.1
+- [x] Tests (SKTestSession, serialized): buy base, buy ai, upgrade base to ai, lapse of each, refund; the AI rule is no for base and for every not-Subscribed state and no request is sent; the purchase carries a token and it is read back
+- [x] Simulator screenshots of the Free popup with both prices and of the AI section for a base subscriber
+- [x] xcodebuild test passes on iPhone 17 / iOS 27.2 and iPhone 16 / iOS 18.3.1
 
 ## Relevant files
 
@@ -37,3 +37,7 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 - 2026-11-27T17:14:50Z [implementer-2] Done in 014af44. Tests: iPhone 17 / iOS 27.2: 'Test run with 1050 tests in 110 suites passed', '** TEST SUCCEEDED **', 0 '✘ Test'. iPhone 16 / iOS 18.3.1: 'Test run with 1050 tests in 110 suites passed', '** TEST SUCCEEDED **', 0 '✘ Test'. The only discover sender is AISearchModel.run (grep '.discover(' in ios/Seasign), gated by AIRule.mayRun on the fresh read. Screenshots (iPhone 17, Debug): free popup with both prices (-debugSubscription free -debugOpenSettings YES) and the AI section for a base subscriber (-debugSubscription base -debugAI YES -debugOpenSettings YES), in the implementer's scratchpad. Implementer's choices the brief did not settle: a Subscribed entry for an unknown product (or none) is Unknown for everything, not just no-AI; subscribed entries that disagree on tier are base; -debugSubscription subscribed, and -debugAI/-debugOpenSettings without a named state, mean ai; the price-less AI section line 'AI search is part of the plan with AI search.' and its TRY AGAIN are unapproved wording; the old price line became 'Renews monthly until you cancel.' beside the two priced buttons; a product that does not load gets no button (no hard-coded price); gate.note shows in both the AI section and the Subscription section; architecture.md got a task 229 bullet. Not verified: real App Store and sandbox behaviour; whether an upgrade made from Apple's Manage Subscription sheet (outside the app) carries a token; a Release build was not compiled. Follow-ups: AGENTS.md STACK row still says one monthly product; architecture.md bullets for 215 to 217 still describe the one-product rule and UPGRADE NOW.
 - 2026-11-27T17:14:50Z [implementer-2] status: in-progress → review
 - 2026-11-27T17:15:51Z [lead] Lead: both screenshots viewed (Free popup with both priced buttons; AI section for a base subscriber with the approved line and ADD AI SEARCH). They match the approved wording. Unapproved wording to show the user: 'AI search is part of the plan with AI search.' when the price does not load; the price line is now 'Renews monthly until you cancel.'
+- 2026-11-27T17:49:14Z [implementer-2] criterion 1 met: Tests (SKTestSession, serialized): buy base, buy ai, upgrade base to ai, lapse of each, refund; the AI rule is no for base and for every not-Subscribed state and no request is sent; the purchase carries a token and it is read back
+- 2026-11-27T17:49:14Z [implementer-2] criterion 2 met: Simulator screenshots of the Free popup with both prices and of the AI section for a base subscriber
+- 2026-11-27T17:49:14Z [implementer-2] criterion 3 met: xcodebuild test passes on iPhone 17 / iOS 27.2 and iPhone 16 / iOS 18.3.1
+- 2026-11-27T17:49:14Z [implementer-2] review: PASS. Ran on an export of 014af44 in the reviewer's scratchpad (not the shared tree, where #220 has uncommitted work). iPhone 17 / iOS 27.2: 'Test run with 1050 tests in 110 suites passed', TEST SUCCEEDED, 0 failures. iPhone 16 / iOS 18.3.1: the first run failed on 1 issue in aStaleSubscribedAnswerPastItsExpiryIsLapsed (task 215 test, StoreKitSubscriptionTests.swift:232; this commit does not touch it; StoreKit reported Lapsed early, so it erred on the fail-closed side); the rerun gave 1050 passed, TEST SUCCEEDED. Release simulator build succeeds, and the binary has no debugSubscription, DebugStorefront or 'Debug builds only' strings. Mutations, each restored and checked byte-identical: mayRun without the tier check (about 20 tests fail, 82 issues); disagreeing tiers made ai; an unknown product made ai; purchase options without the token (each killed: entriesThatDisagreeOnTheTierAreBase/RunNoAI, aProductThisBuildDoesNotKnowIsUnknown/RunsNoAI, everyPurchaseCarriesATokenThatIsReadBack). The hard rule holds: the only discover sender is AISearchModel.run, which is gated by AIRule.mayRun on a fresh read; standing is replaced whole on every read; a failed or cancelled read is Unknown; a lapse, refund or upgrade refund, or a downgrade at renewal all give no AI. Both screenshots viewed. Low findings: currentPurchaseLink (SubscriptionStorefront.swift:124) has no expiry check of its own and no expired-purchase test (it relies on currentEntitlements; the server re-asks Apple); disagreeing tiers give base (SubscriptionState.swift:256), which feeds mayBuy(.ai) and the ADD AI SEARCH upsell, so a holder of an ai entry could be offered to buy again (theoretical with Family Sharing off); refundingTheUpgradeEndsAI asserts only != .ai; two wordings are unapproved: 'AI search is part of the plan with AI search.' (SettingsGate.swift:325) and 'Renews monthly until you cancel.' (:287).

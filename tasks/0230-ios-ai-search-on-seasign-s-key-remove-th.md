@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: [14, 224]
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T16:40:41Z
+updated: 2026-11-27T17:37:53Z
 ---
 
 ## Goal
@@ -29,3 +29,4 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 ## Log
 
 - 2026-11-27T16:40:41Z [lead] created (backlog)
+- 2026-11-27T17:37:53Z [lead] Lead: first step here is npm run openapi in api/ (task 224 deliberately left the spec unwritten so the iOS lane kept building), then the Swift client regenerates at build.
