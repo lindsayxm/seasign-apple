@@ -24,7 +24,8 @@ private func accountAndAI(
     row.aiModeRaw = AIMode.aiSearch.rawValue
     row.aiInterestsText = "tide pools"
     row.aiSharingConfirmed = true
-    row.aiServerRefusalRaw = refusal?.rawValue
+    // Kept until tomorrow (the model runs on the real clock here).
+    row.aiServerRefusalRaw = AISearchModel.refusalRaw(refusal, until: Date().addingTimeInterval(86_400))
     try context.save()
     let ai = AISearchModel(
         api: stubbedDiscoverAPI(discover, session: h.store),

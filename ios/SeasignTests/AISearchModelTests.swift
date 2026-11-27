@@ -375,7 +375,9 @@ private final class AIClock: @unchecked Sendable {
         #expect(!s.ai.isActive)
         #expect(!s.feed.showsAI)
         #expect(!s.feed.entries.contains { $0.isAI })
-        clock.advance(2 * 86_400)
+        // The same UTC day (since the task 238 rework the refusal lapses at
+        // the next one: `AISearchWaitTests`).
+        clock.advance(30 * 60)
         await s.ai.refreshIfDue()
         #expect(stub.count == 2)
         // The person's choice is kept.

@@ -47,8 +47,11 @@ import SwiftData
 ///   on every trigger.
 ///   403: the server refused AI for this account; AI-found items are hidden
 ///   and automatic searches stop. Kept in the store
-///   (`Settings.aiServerRefusalRaw`), so a relaunch does not show AI as on;
-///   cleared by a search that succeeds (Search now may always try) or by
+///   (`Settings.aiServerRefusalRaw`), so a relaunch does not show AI as on,
+///   but only until the next UTC day after the refused request (task 238
+///   rework; one automatic attempt then asks the server again); also
+///   cleared, with its problem line, by a search that succeeds (Search now
+///   may always try) or by
 ///   a subscription read that answers anything but Subscribed on the AI
 ///   tier (free, lapsed, the 2.99 tier; the hard rule stops AI then
 ///   anyway), so a renewal or an upgrade that follows, in this run or a
@@ -97,6 +100,9 @@ final class AISearchModel {
     /// cleared it since (kept in the store). While set, AI is off on this
     /// phone.
     private(set) var serverRefusal: AISearchProblem?
+    /// When the refusal lapses: the next UTC day after the refused request
+    /// (kept with it). Nil: not known (an earlier build's), so it lapses now.
+    @ObservationIgnored private(set) var serverRefusalUntil: Date?
     /// A 400 came back: no automatic search until the interests change or a
     /// search succeeds (kept in the store).
     private(set) var invalidRequestHold = false
@@ -154,10 +160,13 @@ final class AISearchModel {
         confirmed = settings.aiSharingConfirmed ?? false
         problem = settings.aiLastProblemRaw.flatMap(AISearchProblem.init(rawValue:))
         nextSearchAt = Self.restoredWait(settings.aiNextSearchAt, now: now())
-        serverRefusal = settings.aiServerRefusalRaw
-            .flatMap(AISearchProblem.init(rawValue:))
-            .flatMap { $0.turnsAIOff ? $0 : nil }
+        if let kept = Self.parseRefusal(settings.aiServerRefusalRaw) {
+            serverRefusal = kept.0
+            serverRefusalUntil = kept.1
+        }
         invalidRequestHold = settings.aiInvalidRequestHold ?? false
+        // A refusal whose day has passed is not kept (`expireRefusalIfDue`).
+        expireRefusalIfDue()
         if mode == .aiSearch, interests.isEmpty {
             mode = .myList
             write { $0.aiModeRaw = AIMode.myList.rawValue }
@@ -382,15 +391,35 @@ final class AISearchModel {
     /// the refusal goes; nothing is turned on and nothing is sent here.
     func forgetServerRefusal() {
         guard !isFrozen else { return }
-        setServerRefusal(nil)
+        clearRefusal()
         updateVisibility()
     }
 
     private func judged(_ access: SubscriptionAccess) {
         if serverRefusal != nil, access.state != .unknown, !AIRule.mayRun(access) {
-            setServerRefusal(nil)
+            clearRefusal()
         }
         updateVisibility()
+    }
+
+    /// The refusal goes, and with it a problem line that says AI is off
+    /// for it (task 238 rework: "AI search is off because your
+    /// subscription isn't active." no longer shows beside AI that is on).
+    private func clearRefusal() {
+        setServerRefusal(nil)
+        if problem?.turnsAIOff == true { setProblem(nil) }
+    }
+
+    /// A stored 403 lasts only until the next UTC day after the refused
+    /// request (`serverRefusalUntil`). Then one automatic attempt asks the
+    /// server again and the server decides (task 238 rework: a phone that
+    /// reads the AI tier the whole time is not locked out for good). It
+    /// only removes a reason not to send; the four checks still decide
+    /// every search.
+    private func expireRefusalIfDue() {
+        guard serverRefusal != nil else { return }
+        if let serverRefusalUntil, now() < serverRefusalUntil { return }
+        clearRefusal()
     }
 
     // MARK: Searching
@@ -444,6 +473,8 @@ final class AISearchModel {
         // call that arrives meanwhile sees them and is dropped. No `await`
         // may be added before `isSearching = true`.
         let current = now()
+        // A stored 403 whose day has passed asks the server again.
+        expireRefusalIfDue()
         // The Keychain is asked now, so the gate sees what it says now: a
         // token removed (signed out) since launch sends nothing.
         readSession()
@@ -461,8 +492,10 @@ final class AISearchModel {
             let answeredAt = now()
             lastSearch = LastSearch(at: answeredAt, found: answer.items.count, kept: answer.kept)
             // The day's search is used (or was already): nothing new until
-            // the next UTC day. Kept, so a relaunch today sends nothing.
-            extendWait(to: SearchDay.nextUTCDay(after: answeredAt))
+            // the next UTC day after the request was SENT (task 238 rework:
+            // one sent before UTC midnight and answered after it does not
+            // skip a day). Kept, so a relaunch today sends nothing.
+            extendWait(to: SearchDay.nextUTCDay(after: current))
             retryAt = nil
             failuresInARow = 0
             setServerRefusal(nil)
@@ -471,11 +504,11 @@ final class AISearchModel {
             updateVisibility()
         } catch {
             let failure = (error as? SeasignAPI.DiscoverFailure) ?? .unavailable
-            handle(failure)
+            handle(failure, sentAt: current)
         }
     }
 
-    private func handle(_ failure: SeasignAPI.DiscoverFailure) {
+    private func handle(_ failure: SeasignAPI.DiscoverFailure, sentAt: Date) {
         switch failure {
         case .signedOut:
             // The token went between the check and the send: nothing was sent.
@@ -493,8 +526,9 @@ final class AISearchModel {
         case .limitedByServer(let seconds), .dailyLimitReached(let seconds):
             extendWait(to: now().addingTimeInterval(TimeInterval(seconds)))
         case .timeout:
-            // The server counts a timed-out search as the day's.
-            extendWait(to: SearchDay.nextUTCDay(after: now()))
+            // The server counts a timed-out search as the day's: the day it
+            // was sent.
+            extendWait(to: SearchDay.nextUTCDay(after: sentAt))
         case .invalidRequest:
             // The same interests would be refused again.
             setInvalidRequestHold(true)
@@ -507,7 +541,9 @@ final class AISearchModel {
         }
         let shown = AISearchProblem(failure)
         if let shown, shown.turnsAIOff {
-            setServerRefusal(shown)
+            // Kept until the next UTC day after this request
+            // (`expireRefusalIfDue`): then one automatic attempt asks again.
+            setServerRefusal(shown, until: SearchDay.nextUTCDay(after: sentAt))
         }
         if failure != .signedOut { setProblem(shown) }
         updateVisibility()
@@ -521,11 +557,32 @@ final class AISearchModel {
         write { $0.aiNextSearchAt = value }
     }
 
-    private func setServerRefusal(_ value: AISearchProblem?) {
-        guard value != serverRefusal else { return }
+    private func setServerRefusal(_ value: AISearchProblem?, until: Date? = nil) {
+        let until = value == nil ? nil : until
+        guard value != serverRefusal || until != serverRefusalUntil else { return }
         serverRefusal = value
-        write { $0.aiServerRefusalRaw = value?.rawValue }
+        serverRefusalUntil = until
+        write { $0.aiServerRefusalRaw = Self.refusalRaw(value, until: until) }
         updateVisibility()
+    }
+
+    /// How a refusal is kept in `Settings.aiServerRefusalRaw`: the
+    /// problem's raw value, then `|` and the end of its day in whole Unix
+    /// seconds (task 238 rework; no schema change). A value without the
+    /// day (written by an earlier build) has no known day, so it is not
+    /// kept past the launch that reads it.
+    static func refusalRaw(_ value: AISearchProblem?, until: Date?) -> String? {
+        guard let value else { return nil }
+        guard let until else { return value.rawValue }
+        return value.rawValue + "|" + String(Int(until.timeIntervalSince1970.rounded()))
+    }
+
+    static func parseRefusal(_ raw: String?) -> (AISearchProblem, Date?)? {
+        guard let raw else { return nil }
+        let parts = raw.split(separator: "|", maxSplits: 1).map(String.init)
+        guard let problem = parts.first.flatMap(AISearchProblem.init(rawValue:)), problem.turnsAIOff else { return nil }
+        let until = parts.count == 2 ? Double(parts[1]).map(Date.init(timeIntervalSince1970:)) : nil
+        return (problem, until)
     }
 
     private func setInvalidRequestHold(_ value: Bool) {

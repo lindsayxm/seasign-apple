@@ -25,6 +25,9 @@ import Testing
             zone: { TimeZone(identifier: "America/New_York")! }
         )
         ai.setInterests("tide pools")
+        // Active, so `refreshIfDue` really asks (task 238 review: on a model
+        // never made active it returned at once and tested nothing).
+        ai.setAppActive(true)
         return ai
     }
 

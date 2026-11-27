@@ -74,7 +74,10 @@ private final class SplitSubscription: SubscriptionSource {
 
 /// Task 238: the phone asks for AI search at most once per UTC day by
 /// itself and remembers that across relaunches; it keeps the server's 403
-/// across relaunches until a 200 or a change to Subscribed on the AI tier;
+/// across relaunches until the next UTC day after the refused request, a
+/// 200, an answered read that is not Subscribed on the AI tier (free,
+/// lapsed, the 2.99 tier), a new sign-in or a link answered active on the
+/// AI tier (task 239), and its problem line goes with it;
 /// it waits, growing, after "try later" failures and stops after a 400
 /// until the interests change; it never searches by itself while the scene
 /// is not active (a background launch for a push); and a 401 whose token
@@ -226,20 +229,24 @@ private final class SplitSubscription: SubscriptionSource {
 
     // MARK: The 403, across relaunches
 
-    /// After a 403 a relaunch sends nothing by itself and AI does not show
-    /// as on (the reviewer saw a relaunch send again), even days later; the
-    /// person's Search now may try, and a 200 clears it for good.
+    /// After a 403 a relaunch the same UTC day sends nothing by itself and
+    /// AI does not show as on (the reviewer saw a relaunch send again). The
+    /// refusal lasts until the next UTC day after the refused request (task
+    /// 238 rework: a 30-day probe stayed locked out): then one automatic
+    /// attempt a day asks the server again, and the server decides. The
+    /// person's Search now may always try, and a 200 clears it.
     @Test(arguments: [("subscription_required", AISearchProblem.subscriptionRequired), ("ai_plan_required", .aiPlanRequired)])
-    func a403SurvivesARelaunch(code: String, problem: AISearchProblem) async throws {
+    func a403SurvivesARelaunchUntilTheNextUTCDay(code: String, problem: AISearchProblem) async throws {
         let launch = try firstLaunch()
         let (first, _) = open(launch)
         await trigger(first)
         stub.answer(.init(code: 403), discoverErrorJSON(code))
         await first.searchNow()
         #expect(first.serverRefusal == problem)
-        #expect(try settings(launch.context).aiServerRefusalRaw == problem.rawValue)
+        #expect(first.serverRefusalUntil == instant("2026-11-16T00:00:00Z"))
+        #expect(try settings(launch.context).aiServerRefusalRaw == problem.rawValue + "|1794787200")
 
-        clock.advance(3 * 86_400)
+        clock.advance(10 * 60)
         let (second, feed) = open(launch)
         #expect(second.serverRefusal == problem)
         #expect(!second.isActive)
@@ -248,16 +255,86 @@ private final class SplitSubscription: SubscriptionSource {
         await trigger(second, times: 3)
         #expect(stub.count == 2)
 
-        stub.answer(.ok, discoverJSONThreeItems)
-        await second.searchNow()
-        #expect(stub.count == 3)
-        #expect(second.serverRefusal == nil)
-        #expect(second.isActive)
-        #expect(feed.showsAI)
-        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
+        // The next UTC day: the refusal and its line are gone, and one
+        // automatic attempt asks again; refused again, it waits a day more.
+        clock.now = instant("2026-11-16T00:00:05Z")
         let (third, _) = open(launch)
         #expect(third.serverRefusal == nil)
+        #expect(third.problem == nil)
+        await trigger(third, times: 3)
+        #expect(stub.count == 3)
+        #expect(third.serverRefusal == problem)
+        #expect(third.serverRefusalUntil == instant("2026-11-17T00:00:00Z"))
+        // In the same run, the day after: one more attempt.
+        clock.now = instant("2026-11-17T00:00:05Z")
+        await trigger(third, times: 3)
+        #expect(stub.count == 4)
+
+        stub.answer(.ok, discoverJSONThreeItems)
+        await third.searchNow()
+        #expect(stub.count == 5)
+        #expect(third.serverRefusal == nil)
         #expect(third.isActive)
+        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
+        let (fourth, _) = open(launch)
+        #expect(fourth.serverRefusal == nil)
+        #expect(fourth.isActive)
+    }
+
+    /// The expiry only removes a reason not to send: on the 2.99 tier, or
+    /// signed out, the next day's attempt still sends nothing.
+    @Test func theExpiryNeverSendsByItself() async throws {
+        let base = TestSubscription(.ai)
+        let launch = try firstLaunch(subscription: base)
+        let (first, _) = open(launch)
+        stub.answer(.init(code: 403), discoverErrorJSON("ai_plan_required"))
+        await first.searchNow()
+        #expect(stub.count == 1)
+        base.set(.base)
+        clock.now = instant("2026-11-16T00:00:05Z")
+        let (second, _) = open(launch)
+        #expect(second.serverRefusal == nil)
+        await trigger(second, times: 3)
+        #expect(stub.count == 1)
+    }
+
+    /// A refusal kept by an earlier build (no day with it) is not kept past
+    /// the launch that reads it.
+    @Test func aRefusalWithoutItsDayLapsesAtLaunch() async throws {
+        let launch = try firstLaunch()
+        try settings(launch.context).aiServerRefusalRaw = AISearchProblem.subscriptionRequired.rawValue
+        try launch.context.save()
+        let (ai, _) = open(launch)
+        #expect(ai.serverRefusal == nil)
+        await trigger(ai)
+        #expect(stub.count == 1)
+    }
+
+    /// A request sent before UTC midnight and answered after it counts for
+    /// the day it was sent (task 238 rework): the new day's search is not
+    /// skipped. A 504 counts the same way.
+    @Test(arguments: [false, true])
+    func theDayIsTheDayTheRequestWasSent(timeout: Bool) async throws {
+        let launch = try firstLaunch()
+        let (ai, _) = open(launch)
+        if timeout { stub.answer(.init(code: 504), discoverErrorJSON("timeout")) }
+        clock.now = instant("2026-11-15T23:59:58Z")
+        stub.hold(true)
+        let search = Task { await ai.refreshIfDue() }
+        var turns = 0
+        while stub.waitingCount == 0, turns < 400 {
+            try await Task.sleep(for: .milliseconds(5))
+            turns += 1
+        }
+        #expect(stub.waitingCount == 1)
+        clock.now = instant("2026-11-16T00:00:03Z")
+        stub.hold(false)
+        stub.release()
+        await search.value
+        #expect(ai.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+        stub.answer(.ok, discoverJSONThreeItems)
+        await trigger(ai)
+        #expect(stub.count == 2)
     }
 
     /// A renewal is not locked out by an old refusal: a read that says
@@ -316,15 +393,20 @@ private final class SplitSubscription: SubscriptionSource {
         let (first, _) = open(launch)
         stub.answer(.init(code: 403), discoverErrorJSON("subscription_required"))
         await first.searchNow()
+        #expect(first.problem == .subscriptionRequired)
         store.reading = FixedSubscriptionStore.reading(for: .lapsed)
         await subscription.refresh()
         #expect(first.serverRefusal == nil)
+        // The line goes with the refusal (task 238 rework).
+        #expect(first.problem == nil)
 
         store.reading = FixedSubscriptionStore.reading(for: .ai)
         let relaunched = SubscriptionModel(store: store)
         let (second, feed) = open(Launch(context: launch.context, tokens: launch.tokens, subscription: relaunched))
         await relaunched.refresh()
         #expect(second.serverRefusal == nil)
+        #expect(second.problem == nil)
+        #expect(try settings(launch.context).aiLastProblemRaw == nil)
         #expect(second.isActive)
         #expect(feed.showsAI)
         stub.answer(.ok, discoverJSONThreeItems)

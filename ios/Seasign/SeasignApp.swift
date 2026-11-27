@@ -246,8 +246,11 @@ struct SeasignApp: App {
     /// debug state) and the account's session (task 238, plan
     /// `plans/2026-11-24-account-and-subscription.md`): allowed while
     /// Subscribed (either tier) and signed in, paused (channels stopped)
-    /// while free, lapsed or signed out, held (nothing sent) while either is
-    /// not known. The first permit is only noted (this runs inside
+    /// while free or lapsed, or signed out whatever the subscription
+    /// (Unknown included), held (nothing sent) otherwise: the subscription
+    /// Unknown with a session stored or unreadable, or the Keychain
+    /// unreadable while Subscribed (`GooglePushPermit.from`). The first
+    /// permit is only noted (this runs inside
     /// `App.init`, before the app has finished launching, so nothing is
     /// asked of the system here): the relay's launch acts on it. Set again,
     /// acting, after every subscription read that lands and every change to

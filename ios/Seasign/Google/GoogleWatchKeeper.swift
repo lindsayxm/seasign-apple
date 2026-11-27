@@ -63,12 +63,17 @@ final class GoogleWatchRecord {
 enum GooglePushPermit: Equatable, Sendable {
     /// Subscribed (either tier) and signed in: channels are kept as usual.
     case allowed
-    /// Not known yet (the subscription has not answered, or the Keychain
-    /// cannot be read, as before the first unlock after a restart, when a
-    /// push can launch the app): nothing is sent, neither a watch nor an
-    /// unwatch; channels already made are left as they are.
+    /// Not known, and nothing known says pause: the subscription has not
+    /// answered (Unknown) while a session is stored or unreadable, or the
+    /// Keychain cannot be read (as before the first unlock after a restart,
+    /// when a push can launch the app) while the subscription is
+    /// Subscribed or Unknown. Nothing is sent, neither a watch nor an
+    /// unwatch; channels already made are left as they are. (No session at
+    /// all is paused, whatever the subscription: Unknown and signed out is
+    /// paused, not held.)
     case held
-    /// Free or lapsed, or no session: this phone's channels are stopped
+    /// Free or lapsed (any session), or no session (any subscription,
+    /// Unknown included): this phone's channels are stopped
     /// once (`POST /v1/google/unwatch`) and none are made until it is
     /// allowed again, when they are set up the normal way.
     case paused
