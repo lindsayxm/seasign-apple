@@ -1,11 +1,11 @@
 ---
 id: 229
 title: iOS: two subscription tiers, the purchase token, and the popup with both prices
-status: review
+status: done
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T17:49:14Z
+updated: 2026-11-27T17:51:28Z
 ---
 
 ## Goal
@@ -41,3 +41,5 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 - 2026-11-27T17:49:14Z [implementer-2] criterion 2 met: Simulator screenshots of the Free popup with both prices and of the AI section for a base subscriber
 - 2026-11-27T17:49:14Z [implementer-2] criterion 3 met: xcodebuild test passes on iPhone 17 / iOS 27.2 and iPhone 16 / iOS 18.3.1
 - 2026-11-27T17:49:14Z [implementer-2] review: PASS. Ran on an export of 014af44 in the reviewer's scratchpad (not the shared tree, where #220 has uncommitted work). iPhone 17 / iOS 27.2: 'Test run with 1050 tests in 110 suites passed', TEST SUCCEEDED, 0 failures. iPhone 16 / iOS 18.3.1: the first run failed on 1 issue in aStaleSubscribedAnswerPastItsExpiryIsLapsed (task 215 test, StoreKitSubscriptionTests.swift:232; this commit does not touch it; StoreKit reported Lapsed early, so it erred on the fail-closed side); the rerun gave 1050 passed, TEST SUCCEEDED. Release simulator build succeeds, and the binary has no debugSubscription, DebugStorefront or 'Debug builds only' strings. Mutations, each restored and checked byte-identical: mayRun without the tier check (about 20 tests fail, 82 issues); disagreeing tiers made ai; an unknown product made ai; purchase options without the token (each killed: entriesThatDisagreeOnTheTierAreBase/RunNoAI, aProductThisBuildDoesNotKnowIsUnknown/RunsNoAI, everyPurchaseCarriesATokenThatIsReadBack). The hard rule holds: the only discover sender is AISearchModel.run, which is gated by AIRule.mayRun on a fresh read; standing is replaced whole on every read; a failed or cancelled read is Unknown; a lapse, refund or upgrade refund, or a downgrade at renewal all give no AI. Both screenshots viewed. Low findings: currentPurchaseLink (SubscriptionStorefront.swift:124) has no expiry check of its own and no expired-purchase test (it relies on currentEntitlements; the server re-asks Apple); disagreeing tiers give base (SubscriptionState.swift:256), which feeds mayBuy(.ai) and the ADD AI SEARCH upsell, so a holder of an ai entry could be offered to buy again (theoretical with Family Sharing off); refundingTheUpgradeEndsAI asserts only != .ai; two wordings are unapproved: 'AI search is part of the plan with AI search.' (SettingsGate.swift:325) and 'Renews monthly until you cancel.' (:287).
+- 2026-11-27T17:50:40Z [implementer-2] review addendum: the iOS 18.3.1 failure of aStaleSubscribedAnswerPastItsExpiryIsLapsed happened in 1 of 2 runs, and its cause is not established. The test body is unchanged, but read() now loads both products and the .storekit levels moved, and no earlier failure of it is recorded in tasks/ or memory/. It failed in the fail-closed direction: Lapsed came early, never Subscribed late. Suggest a follow-up to make that test robust. Checked by reading: AISettingsSection's new @Environment(UpgradeModel) is satisfied, since SettingsView already reads it and SeasignApp.swift:36 injects it at the root; there are no previews.
+- 2026-11-27T17:51:28Z [lead] status: review → done
