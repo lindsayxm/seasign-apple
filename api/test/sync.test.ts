@@ -16,7 +16,8 @@ import {
 } from "../src/db/schema.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, ENTITLEMENT_UNAVAILABLE, SUBSCRIPTION_REQUIRED } from "../src/lib/entitlements.ts";
 import { SYNC_ID_NAMESPACE, STARTER_LIST_ITEM_IDS, STARTER_SITE_IDS, STARTER_UPDATED_AT, uuidV5 } from "../src/lib/sync-ids.ts";
-import { SYNC_TABLES, TOMBSTONE_MAX_AGE_MS } from "../src/lib/sync-store.ts";
+import { MAX_PULL_PAGE_BYTES, SYNC_TABLES, TOMBSTONE_MAX_AGE_MS } from "../src/lib/sync-store.ts";
+import { rowsWithinBudget } from "../src/routes/sync.ts";
 import { startWorker } from "./start-worker.ts";
 import { DAY, HOUR, MINUTE, account, appleAnswer, bindings, call, db, insertRow, perUser, resetLimiter, setUpWorld, stubApple } from "./sync-world.ts";
 
@@ -584,7 +585,7 @@ describe("bounds", () => {
       ["/v1/sync/sites", { rows: [{ ...(await site("https://news.example.com/", T0)), id }] }],
       ["/v1/sync/sites", { rows: [await site("http ://bad", T0)] }],
       ["/v1/sync/saved-items", { rows: [{ ...(await saved("https://news.example.com/a", T0)), id }] }],
-      ["/v1/sync/saved-items", { rows: [await saved("https://news.example.com/a", T0, { notes: "n".repeat(8001) })] }],
+      ["/v1/sync/saved-items", { rows: [await saved("https://news.example.com/a", T0, { notes: "n".repeat(4001) })] }],
       ["/v1/sync/settings", {}],
       ["/v1/sync/settings", { zip: { value: "1234", updatedAt: T0 } }],
       ["/v1/sync/settings", { voiceIdentifier: { value: "x", updatedAt: T0 } }],
@@ -606,12 +607,125 @@ describe("bounds", () => {
     for (const table of [syncListItems, syncCalendarLinks, syncSites, syncSavedItems, syncSettings]) expect(await db().select().from(table)).toEqual([]);
   });
 
-  it("keeps the whole push inside the 64 KB body cap", async () => {
+  it("keeps the whole push inside the 64 KB body cap, though each row is within its own caps", async () => {
     const { bearer } = await account();
-    const rows = await Promise.all(Array.from({ length: 10 }, (_, i) => saved(`https://news.example.com/${i}`, T0, { notes: "n".repeat(8000) })));
+    const rows = await Promise.all(Array.from({ length: 20 }, (_, i) => saved(`https://news.example.com/${i}`, T0, { notes: "n".repeat(4000) })));
+    // Each row alone is accepted...
+    expect((await push("/v1/sync/saved-items", bearer, [rows[0]!])).status).toBe(200);
+    await db().delete(syncSavedItems);
+    // ...but twenty at the notes cap pass 64 KB.
     const response = await call("POST", "/v1/sync/saved-items", bearer, { rows });
     expect(response.status).toBe(400);
     expect(await db().select().from(syncSavedItems)).toEqual([]);
+  });
+
+  it("caps text near the phone's own limits, counted in UTF-16 units (task 233)", async () => {
+    const { bearer } = await account();
+    let clock = T0;
+    const at = async (extra: Record<string, unknown>) => (await push("/v1/sync/saved-items", bearer, [await saved("https://news.example.com/caps", ++clock, extra)])).status;
+    // Notes: the phone keeps 2000 characters; 4000 units pass (also 2000 emoji of two units each), 4001 do not.
+    expect(await at({ notes: "n".repeat(4000) })).toBe(200);
+    expect(await at({ notes: "\u{1F30A}".repeat(2000) })).toBe(200);
+    expect(await at({ notes: "n".repeat(4001) })).toBe(400);
+    // Title 300 characters on the phone: 600 units; source 120: 240; excerpt 600: 1200; category and interest: 200.
+    expect(await at({ title: "t".repeat(600), source: "s".repeat(240), excerpt: "e".repeat(1200), category: "c".repeat(200), interest: "i".repeat(200), origin: "ai" })).toBe(200);
+    for (const extra of [{ title: "t".repeat(601) }, { source: "s".repeat(241) }, { excerpt: "e".repeat(1201) }, { category: "c".repeat(201) }, { interest: "i".repeat(201) }]) {
+      expect(await at(extra), Object.keys(extra)[0]).toBe(400);
+    }
+    // A site's title: 120 characters on the phone, 240 units.
+    expect((await push("/v1/sync/sites", bearer, [await site("https://caps.example.com/", T0, { title: "t".repeat(240) })])).status).toBe(200);
+    expect((await push("/v1/sync/sites", bearer, [await site("https://caps.example.com/", T0 + 1, { title: "t".repeat(241) })])).status).toBe(400);
+  });
+
+  it("refuses hidden characters in text and addresses: C1 controls, line and paragraph separators, bidi controls, zero-width characters, lone surrogates (task 233)", async () => {
+    const { bearer } = await account();
+    const id = uuid();
+    const hidden = ["\u0085", "\u009b", "\u2028", "\u2029", "\u202e", "\u2066", "\u200e", "\u200b", "\u2060", "\ufeff", "\u00ad", "\u061c", "\ud800", "\udc00", "\u{E0041}", "\u200d", "\u200c"];
+    for (const character of hidden) {
+      const label = `U+${character.codePointAt(0)!.toString(16)}`;
+      expect((await push("/v1/sync/list-items", bearer, [item(id, T0, { title: `go ${character} outside` })])).status, label).toBe(400);
+      expect((await push("/v1/sync/saved-items", bearer, [await saved("https://news.example.com/h", T0, { notes: `note ${character}` })])).status, label).toBe(400);
+      expect((await push("/v1/sync/calendar-links", bearer, [link(id, T0, { name: `Fam ${character} ily` })])).status, label).toBe(400);
+      expect((await push("/v1/sync/sites", bearer, [await site("https://news.example.com/", T0, { title: `${character}News` })])).status, label).toBe(400);
+    }
+    // Addresses: no control, format, surrogate or separator character at all, joiners included.
+    for (const character of ["\u0085", "\u200b", "\u200d", "\u202e", "\u2028", "\ufeff", "\ud800", "\u00a0", "\u3000"]) {
+      const label = `U+${character.codePointAt(0)!.toString(16)}`;
+      const url = `https://news.example.com/a${character}b`;
+      expect((await push("/v1/sync/sites", bearer, [await site("https://news.example.com/", T0, { feedUrl: url })])).status, label).toBe(400);
+      expect((await push("/v1/sync/sites", bearer, [await site(url, T0)])).status, label).toBe(400);
+      expect((await push("/v1/sync/saved-items", bearer, [await saved(url, T0)])).status, label).toBe(400);
+      expect((await push("/v1/sync/calendar-links", bearer, [link(id, T0, { url })])).status, label).toBe(400);
+    }
+    for (const table of [syncListItems, syncSavedItems, syncCalendarLinks, syncSites]) expect(await db().select().from(table)).toEqual([]);
+    // Ordinary text passes: tab and line breaks, emoji ZWJ sequences, a subdivision flag, a joiner in Persian spelling, accents, CJK, nothing.
+    const kept = [
+      "line one\nline two\r\n\tindented",
+      "family \u{1F469}\u200d\u{1F469}\u200d\u{1F467} and a heart on fire \u2764\ufe0f\u200d\u{1F525}",
+      "England \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+      "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
+      "Cr\u00e8me br\u00fbl\u00e9e, \u6f22\u5b57",
+      "",
+    ];
+    for (const [i, notes] of kept.entries()) {
+      expect((await push("/v1/sync/saved-items", bearer, [await saved(`https://news.example.com/ok${i}`, T0, { notes })])).status, JSON.stringify(notes)).toBe(200);
+    }
+    expect((await pull("/v1/sync/saved-items", bearer)).body.rows.map((row) => row.notes)).toEqual(kept);
+  });
+
+  it("reports stale, not limit_reached, for a row that lost to a tombstone the same push then drops (task 233)", async () => {
+    const { bearer, userId } = await account();
+    const cap = SYNC_TABLES.calendarLinks.cap;
+    const x = uuid();
+    // X was deleted (the oldest tombstone).
+    await push("/v1/sync/calendar-links", bearer, [tombstone(x, T0 + 100)]);
+    // An older live X arrives with `cap` new deletions: X loses to its tombstone, which this push then drops (past the limit on kept tombstones).
+    const others = Array.from({ length: cap }, () => uuid());
+    const answer = await push("/v1/sync/calendar-links", bearer, [link(x, T0), ...others.map((id, i) => tombstone(id, T0 + 200 + i))]);
+    expect(answer.status).toBe(200);
+    expect(answer.body.results[0]).toEqual({ id: x, outcome: "stale" });
+    expect(answer.body.results.slice(1).every((result) => result.outcome === "applied")).toBe(true);
+    const stored = await db().select().from(syncCalendarLinks).where(eq(syncCalendarLinks.userId, userId));
+    expect(stored.map((row) => row.id)).not.toContain(x);
+    // A push over the live limit still says limit_reached, from the same in-batch read.
+    const live = Array.from({ length: cap + 1 }, () => uuid());
+    const over = await push("/v1/sync/calendar-links", bearer, live.map((id) => link(id, T0 + 500)));
+    expect(over.body.results.map((result) => result.outcome)).toEqual([...Array(cap).fill("applied"), "limit_reached"]);
+  });
+
+  it("cuts a pull page at its byte budget, keeps at least one row, and the cursor carries on (task 233)", async () => {
+    const { bearer } = await account();
+    // 208 list lines of 1000 CJK characters (3000 bytes each in JSON), 16 to a push to stay under 64 KB.
+    const ids: string[] = [];
+    for (let batch = 0; batch < 13; batch++) {
+      const rows = Array.from({ length: 16 }, (_, i) => item(uuid(), T0 + batch * 16 + i, { title: "\u6f22".repeat(1000) }));
+      ids.push(...rows.map((row) => row.id));
+      expect((await push("/v1/sync/list-items", bearer, rows)).status).toBe(200);
+    }
+    const seen: string[] = [];
+    let cursor = "0";
+    let pages = 0;
+    for (let guard = 0; guard < 10; guard++) {
+      const page = await pull("/v1/sync/list-items", bearer, cursor, 200);
+      pages += 1;
+      const size = new TextEncoder().encode(JSON.stringify(page.body.rows)).length;
+      expect(size).toBeLessThanOrEqual(MAX_PULL_PAGE_BYTES);
+      expect(page.body.rows.length).toBeGreaterThan(0);
+      seen.push(...page.body.rows.map((row) => String(row.id)));
+      cursor = page.body.cursor;
+      if (!page.body.more) break;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(seen).toEqual(ids);
+    expect((await pull("/v1/sync/list-items", bearer, cursor)).body).toEqual({ rows: [], cursor, more: false, reset: false });
+  });
+
+  it("rowsWithinBudget keeps whole rows up to the budget, and always the first", () => {
+    const row = { title: "x".repeat(98) }; // 110 bytes of JSON, plus one counted per row
+    expect(rowsWithinBudget([row, row, row], 222)).toBe(2);
+    expect(rowsWithinBudget([row, row, row], 221)).toBe(1);
+    expect(rowsWithinBudget([row, row], 10)).toBe(1);
+    expect(rowsWithinBudget([], 10)).toBe(0);
   });
 });
 

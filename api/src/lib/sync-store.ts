@@ -44,11 +44,18 @@
 //   `sync_state` rises to the highest revision dropped. A phone's cursor
 //   carries the floor it was given; when the floor has risen past the
 //   phone's revision since (it has been away longer than the tombstones
-//   last), the phone is told `reset` and pulls the table again from "0", then
-//   removes every synced row it holds that the full pull did not return.
+//   last), the phone is told `reset` and pulls the table again from "0". After
+//   EVERY full pull from "0" (a first pull, one after a reset, or any other),
+//   the phone removes every synced row it holds that the pull did not return:
+//   dropped tombstones are not in it, so a row deleted elsewhere would stay.
 // - At most 100 rows per push (and the 64 KB body cap in app.ts), at most 200
-//   rows per pull page. Field sizes are checked by the route (src/routes/
+//   rows and MAX_PULL_PAGE_BYTES of row JSON per pull page (the route cuts a
+//   page at the budget). Field sizes are checked by the route (src/routes/
 //   sync.ts).
+// - One push is one D1 batch: one query against D1's per-invocation limit
+//   whatever its length (Cloudflare's D1 limits page: "a db.batch() call
+//   counts as a single query against it, not one query per statement"), and
+//   one transaction, so a push is stored whole or not at all.
 //
 // D1 errors are rethrown as a fixed SyncStoreError with no cause: Drizzle's and
 // D1's messages carry the statement's values, and a calendar link's
@@ -87,6 +94,14 @@ export const MAX_PUSH_ROWS = 100;
 /** The most rows one pull page returns, and its default. */
 export const MAX_PULL_ROWS = 200;
 export const DEFAULT_PULL_ROWS = 100;
+/**
+ * The most bytes of row JSON one pull page carries (task 233): a page stops
+ * before the row that would pass it, and always carries at least one row (a
+ * single row is at most about 23 KB, see src/routes/sync.ts).
+ */
+export const MAX_PULL_PAGE_BYTES = 512 * 1024;
+/** Row IDs per in-batch lookup statement: with the user ID, 91 bound parameters (D1 allows 100 per statement). */
+const ID_LOOKUP_CHUNK = 90;
 
 export class SyncStoreError extends Error {
   constructor() {
@@ -148,6 +163,20 @@ export async function pushRows(d1: D1Database, name: SyncTableName, userId: stri
     statements.push(bump.bind(userId));
     statements.push(upsert.bind(userId, row.id, row.updatedAt, row.deleted ? row.updatedAt : null, now, row.deleted ? 1 : 0, ...values));
   }
+  // The stored rows as the upserts left them, read inside the batch BEFORE the
+  // purge (task 233): a row that lost to a tombstone this same batch then
+  // drops is still seen, so it is reported stale, not limit_reached. Inside
+  // the batch, so there is no read after the commit that could fail and leave
+  // a written push answered with an error. Chunks keep each statement under
+  // D1's 100 bound parameters.
+  const lookups: number[] = [];
+  for (let start = 0; start < rows.length; start += ID_LOOKUP_CHUNK) {
+    const ids = rows.slice(start, start + ID_LOOKUP_CHUNK).map((row) => row.id);
+    lookups.push(statements.length);
+    statements.push(
+      d1.prepare(`SELECT id, updated_at, deleted_at FROM ${table} WHERE user_id = ?1 AND id IN (${ids.map((_, i) => `?${i + 2}`).join(", ")})`).bind(userId, ...ids),
+    );
+  }
   statements.push(
     d1.prepare(`UPDATE sync_state SET ${spec.floor} = max(${spec.floor}, coalesce((SELECT max(revision) FROM ${table} WHERE ${doomed}), 0)) WHERE user_id = ?1`).bind(userId, cutoff),
   );
@@ -161,24 +190,17 @@ export async function pushRows(d1: D1Database, name: SyncTableName, userId: stri
   }
   const applied = new Set<number>();
   rows.forEach((_, i) => {
+    // Statement 0 is the state row; each row then has its bump and its upsert.
     const result = results[2 + 2 * i];
     if (result && Array.isArray(result.results) && result.results.length > 0) applied.add(i);
   });
 
-  // What was not applied is stale or over the limit; read the stored rows to tell which.
-  const notApplied = rows.filter((_, i) => !applied.has(i));
+  // What was not applied is stale or over the limit; the in-batch read tells which.
   const stored = new Map<string, { updatedAt: number; deletedAt: number | null }>();
-  try {
-    for (let start = 0; start < notApplied.length; start += 90) {
-      const ids = notApplied.slice(start, start + 90).map((row) => row.id);
-      const found = await d1
-        .prepare(`SELECT id, updated_at, deleted_at FROM ${table} WHERE user_id = ?1 AND id IN (${ids.map((_, i) => `?${i + 2}`).join(", ")})`)
-        .bind(userId, ...ids)
-        .all<{ id: string; updated_at: number; deleted_at: number | null }>();
-      for (const row of found.results) stored.set(row.id, { updatedAt: row.updated_at, deletedAt: row.deleted_at });
-    }
-  } catch {
-    throw new SyncStoreError();
+  for (const index of lookups) {
+    const found = results[index] as D1Result<{ id: string; updated_at: number; deleted_at: number | null }> | undefined;
+    if (!found || !Array.isArray(found.results)) throw new SyncStoreError();
+    for (const row of found.results) stored.set(row.id, { updatedAt: row.updated_at, deletedAt: row.deleted_at });
   }
   return rows.map((row, i) => {
     if (applied.has(i)) return { id: row.id, outcome: "applied" as const };

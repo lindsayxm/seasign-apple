@@ -10,6 +10,7 @@ import { SyncCryptoError, calendarLinkKey, decryptCalendarLink, encryptCalendarL
 import { STARTER_UPDATED_AT, UUID_PATTERN, uuidV5 } from "../lib/sync-ids.ts";
 import {
   DEFAULT_PULL_ROWS,
+  MAX_PULL_PAGE_BYTES,
   MAX_PULL_ROWS,
   MAX_PUSH_ROWS,
   SYNCED_SETTING_KEYS,
@@ -104,21 +105,70 @@ const commonResponses = (calendar: boolean) => ({
   429: { ...errorResponse("rate_limited: too many requests from this network"), headers: retryAfterHeader(true) },
   500: errorResponse("internal_error: something went wrong in the API"),
   503: errorResponse(
-    `auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written${calendar ? ", or calendar links cannot be encrypted or read on this server now" : ""}; nothing was changed. Try again later`,
+    `auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written${calendar ? ", or calendar links cannot be encrypted or read on this server now" : ""}. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later`,
   ),
 });
 
 // ───────────────────────── field rules ─────────────────────────
 
-/** No control characters except tab, line feed and carriage return. */
-const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/;
-/** An absolute http(s) address with no white space or controls. */
-const WEB_ADDRESS = /^https?:\/\/[^\s\u0000-\u001f\u007f]+$/i;
+/**
+ * No control characters (C0 and C1) except tab, line feed and carriage
+ * return, and no U+2028/U+2029. No `u` flag, so the spec carries the pattern
+ * as written; the full rule is `hasNoHiddenCharacters`.
+ */
+const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]*$/;
+/** An absolute http(s) address with no white space or controls (C0, DEL, C1). The full rule is `isCleanAddress`. */
+const WEB_ADDRESS = /^https?:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/i;
 /** A calendar link as pasted: https, http or webcal, no white space or controls. */
-const CALENDAR_ADDRESS = /^(?:https?|webcal):\/\/[^\s\u0000-\u001f\u007f]+$/i;
+const CALENDAR_ADDRESS = /^(?:https?|webcal):\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/i;
 
-/** Text of `min` to `max` UTF-16 code units (the phone's limits count characters; these leave room for wide ones). */
-const text = (min: number, max: number) => z.string().min(min).max(max).regex(PLAIN);
+/**
+ * The hidden-character rule (task 233), by Unicode general category: the same
+ * rule as the Google create route's title (src/routes/google-create.ts,
+ * task 176), copied here rather than shared so that route is left as it is.
+ * Refused anywhere in synced text:
+ * - Cc, control characters (C0, DEL, C1), except tab, line feed and carriage
+ *   return, which notes and list lines keep;
+ * - Zl and Zp, U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR;
+ * - Cs, a lone surrogate (half of an emoji, or broken text);
+ * - Cf, format characters, which are invisible and can hide or reorder text:
+ *   zero-width space, word joiner, soft hyphen, BOM, the bidi marks and
+ *   overrides (U+200E/F, U+202A-E, U+2066-9, U+061C), tag characters, and the
+ *   rest of the category. Two exceptions, which ordinary text needs: U+200C
+ *   ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER directly between two
+ *   characters that are neither Cc, Cf, Cs nor space (emoji ZWJ sequences,
+ *   Persian and Indic spelling), and tag characters inside a subdivision flag
+ *   (U+1F3F4, 1 to 6 tag digits or lower-case letters, U+E007F).
+ * Unlike a calendar event's title, synced text may be empty or only spaces
+ * (an article's notes, a site with no title), so there is no "visible
+ * character" half. Checked with `.refine`: a `u`-flag regex in `.regex`
+ * reaches the spec as a broken pattern.
+ */
+const SUBDIVISION_FLAG = /\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,6}\u{E007F}/gu;
+const JOINER_IN_TEXT = /(?<=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])[\u200c\u200d](?=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])/gu;
+const KEPT_CONTROLS = /[\t\n\r]/g;
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+
+/** True when `value` has no hidden character by the rule above. */
+export function hasNoHiddenCharacters(value: string): boolean {
+  return !HIDDEN.test(value.replace(SUBDIVISION_FLAG, "\u{1F3F4}").replace(JOINER_IN_TEXT, "").replace(KEPT_CONTROLS, ""));
+}
+
+/** An address has no exceptions: no control, format, surrogate or separator character at all (white space is refused by its pattern). */
+const HIDDEN_IN_ADDRESS = /[\p{Cc}\p{Cf}\p{Cs}\p{Z}]/u;
+export const isCleanAddress = (value: string) => !HIDDEN_IN_ADDRESS.test(value);
+
+/**
+ * Text of `min` to `max` UTF-16 code units, with no hidden characters. The
+ * phone's limits count characters (Swift `Character`s); each cap here is
+ * twice the phone's limit where it has one, so text of the phone's length
+ * passes unless most of its characters take more than two units (emoji
+ * sequences, some Indic clusters). The phone must still clip what it pushes to
+ * these caps (counted in UTF-16, `String.utf16.count`), or that push is a 400.
+ */
+const text = (min: number, max: number) => z.string().min(min).max(max).regex(PLAIN).refine(hasNoHiddenCharacters);
+/** An address of at most 2048 UTF-16 units: `pattern` and the hidden-character rule. */
+const address = (pattern: RegExp) => z.string().min(1).max(2048).regex(pattern).refine(isCleanAddress);
 const time = () => z.number().int().min(MIN_TIME).max(MAX_TIME);
 const rowId = () =>
   z.string().regex(UUID_PATTERN).openapi({ description: "The row's UUID, either case (answers use lower case)", example: "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974" });
@@ -143,11 +193,11 @@ type FieldSpec = { name: string; column: string; schema: z.ZodType; pull: z.ZodT
 const field = (name: string, column: string, schema: z.ZodType, pull: z.ZodType, required = true): FieldSpec => ({ name, column, schema, pull, required });
 
 const CALENDAR_FIELDS: FieldSpec[] = [
-  field("name", "name", text(1, 200).openapi({ description: "What the person calls the calendar, 1 to 200 UTF-16 units" }), z.string().nullable().openapi({ description: "Null on a deletion" })),
+  field("name", "name", text(1, 200).openapi({ description: "What the person calls the calendar, 1 to 200 UTF-16 units (the phone has no limit of its own yet)" }), z.string().nullable().openapi({ description: "Null on a deletion" })),
   field(
     "url",
     "url_ciphertext",
-    z.string().min(1).max(2048).regex(CALENDAR_ADDRESS).openapi({ description: "The link as pasted (https, http or webcal), at most 2048 characters. A credential: stored encrypted, never logged" }),
+    address(CALENDAR_ADDRESS).openapi({ description: "The link as pasted (https, http or webcal), at most 2048 UTF-16 units, no white space, control or invisible format characters. A credential: stored encrypted, never logged" }),
     z.string().nullable().openapi({ description: "The link; null on a deletion" }),
   ),
   field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
@@ -157,13 +207,13 @@ const SITE_FIELDS: FieldSpec[] = [
   field(
     "url",
     "url",
-    z.string().min(1).max(2048).regex(WEB_ADDRESS).openapi({ description: "The page address in resolve's normal form, exactly as the phone stores it. The row's id must be its UUIDv5 (see the description)" }),
+    address(WEB_ADDRESS).openapi({ description: "The page address in resolve's normal form, exactly as the phone stores it, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)" }),
     z.string().nullable(),
   ),
-  field("title", "title", text(0, 500).openapi({ description: "The site's name, at most 500 UTF-16 units" }), z.string().nullable()),
-  field("category", "category", text(0, 100).openapi({ description: "The person's category, at most 100 UTF-16 units" }), z.string().nullable()),
+  field("title", "title", text(0, 240).openapi({ description: "The site's name, at most 240 UTF-16 units (the phone keeps 120 characters)" }), z.string().nullable()),
+  field("category", "category", text(0, 100).openapi({ description: "The person's category, at most 100 UTF-16 units (the phone keeps 24 characters)" }), z.string().nullable()),
   field("mode", "mode", z.enum(["feed", "links"]).openapi({ description: "feed: read feedUrl; links: read the page's article links" }), nullableWord("feed or links")),
-  field("feedUrl", "feed_url", z.string().min(1).max(2048).regex(WEB_ADDRESS).nullable().openapi({ description: "The feed address in feed mode, else null" }), z.string().nullable()),
+  field("feedUrl", "feed_url", address(WEB_ADDRESS).nullable().openapi({ description: "The feed address in feed mode, else null" }), z.string().nullable()),
   field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
 ];
 
@@ -171,24 +221,24 @@ const SAVED_FIELDS: FieldSpec[] = [
   field(
     "link",
     "link",
-    z.string().min(1).max(2048).regex(WEB_ADDRESS).openapi({ description: "The article's address, exactly as the phone stores it. The row's id must be its UUIDv5 (see the description)" }),
+    address(WEB_ADDRESS).openapi({ description: "The article's address, exactly as the phone stores it, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)" }),
     z.string().nullable(),
   ),
-  field("title", "title", text(0, 1200).openapi({ description: "Headline, at most 1200 UTF-16 units" }), z.string().nullable()),
-  field("source", "source", text(0, 500).openapi({ description: "Publication name, at most 500 UTF-16 units" }), z.string().nullable()),
+  field("title", "title", text(0, 600).openapi({ description: "Headline, at most 600 UTF-16 units (the phone keeps 300 characters)" }), z.string().nullable()),
+  field("source", "source", text(0, 240).openapi({ description: "Publication name, at most 240 UTF-16 units (the phone keeps 120 characters)" }), z.string().nullable()),
   field("published", "published", z.number().int().min(0).max(MAX_TIME).openapi({ description: "Publication time (or first seen), Unix ms" }), z.number().int().nullable()),
   field("dateSource", "date_source", z.enum(["published", "first_seen"]), nullableWord("published or first_seen")),
-  field("excerpt", "excerpt", text(0, 2400).nullable().openapi({ description: "At most 2400 UTF-16 units, or null" }), z.string().nullable(), false),
-  field("category", "category", text(0, 400).openapi({ description: "The category when saved, at most 400 UTF-16 units" }), z.string().nullable()),
-  field("notes", "notes", text(0, 8000).openapi({ description: "The person's notes, at most 8000 UTF-16 units (the phone allows 2000 characters)" }), z.string().nullable()),
+  field("excerpt", "excerpt", text(0, 1200).nullable().openapi({ description: "At most 1200 UTF-16 units (the phone keeps 600 characters), or null" }), z.string().nullable(), false),
+  field("category", "category", text(0, 200).openapi({ description: "The category when saved, at most 200 UTF-16 units (the phone keeps a category of 24 characters, or for an AI-found article its interest of 80 code points)" }), z.string().nullable()),
+  field("notes", "notes", text(0, 4000).openapi({ description: "The person's notes, at most 4000 UTF-16 units (the phone allows 2000 characters); tab and line breaks allowed" }), z.string().nullable()),
   field("savedAt", "saved_at", time().openapi({ description: "When it was saved, Unix ms" }), z.number().int().nullable()),
   field("origin", "origin", z.enum(["site", "ai"]).openapi({ description: "site: from a followed site; ai: found by AI search (keeps its label after AI is off)" }), nullableWord("site or ai")),
-  field("interest", "interest", text(0, 400).nullable().openapi({ description: "For an AI-found article, the interest it matched; else null" }), z.string().nullable(), false),
+  field("interest", "interest", text(0, 200).nullable().openapi({ description: "For an AI-found article, the interest it matched (the phone keeps 80 code points), at most 200 UTF-16 units; else null" }), z.string().nullable(), false),
 ];
 
 const LIST_FIELDS: FieldSpec[] = [
   field("kind", "kind", z.enum(["do", "get"]).openapi({ description: "Which list" }), nullableWord("do or get")),
-  field("title", "title", text(1, 1000).openapi({ description: "The line as typed, 1 to 1000 UTF-16 units" }), z.string().nullable()),
+  field("title", "title", text(1, 1000).openapi({ description: "The line as typed, 1 to 1000 UTF-16 units (the phone has no limit of its own yet); tab and line breaks allowed" }), z.string().nullable()),
   field("isDone", "is_done", z.boolean(), z.boolean().nullable()),
   field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
 ];
@@ -300,12 +350,12 @@ function pullRowSchema(collection: Collection) {
 function pullAnswerSchema(collection: Collection) {
   return z
     .object({
-      rows: z.array(pullRowSchema(collection)).openapi({ description: "Rows changed after the cursor, in the server's order of writes" }),
+      rows: z.array(pullRowSchema(collection)).openapi({ description: `Rows changed after the cursor, in the server's order of writes: at most limit rows and, past the first row, at most ${MAX_PULL_PAGE_BYTES} bytes of row JSON` }),
       cursor: z.string().openapi({ description: "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed", example: "42.0" }),
-      more: z.boolean().openapi({ description: "True when this page is full: ask again at once with the new cursor" }),
+      more: z.boolean().openapi({ description: `True when there may be more rows after this page (it holds limit rows, or it stopped early at the page's byte budget of ${MAX_PULL_PAGE_BYTES} bytes of rows): ask again at once with the new cursor` }),
       reset: z.boolean().openapi({
         description:
-          "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end, then remove every synced row of this collection the full pull did not return",
+          "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay",
       }),
     })
     .openapi(`Sync${collection.title}Page`);
@@ -420,6 +470,12 @@ for (const collection of COLLECTIONS) {
       console.error("sync: a stored calendar link could not be decrypted");
       return c.json(SYNC_UNAVAILABLE, 503);
     }
+    // The byte budget (task 233): stop before the row that would pass it, keeping at least one.
+    const kept = rowsWithinBudget(rows, MAX_PULL_PAGE_BYTES);
+    if (kept < rows.length) {
+      const last = page.rows[kept - 1]!;
+      return c.json({ rows: rows.slice(0, kept), cursor: formatCursor({ revision: last.revision, floor: page.cursor.floor }), more: true, reset: false } as never, 200);
+    }
     return c.json({ rows, cursor: formatCursor(page.cursor), more: page.more, reset: page.reset } as never, 200);
   });
 
@@ -464,6 +520,20 @@ for (const collection of COLLECTIONS) {
       return c.json(SYNC_UNAVAILABLE, 503);
     }
   });
+}
+
+/**
+ * How many of `rows`, from the first, fit in `budget` bytes of JSON (UTF-8,
+ * each row as serialized); at least one when there is any.
+ */
+export function rowsWithinBudget(rows: readonly unknown[], budget: number): number {
+  const encoder = new TextEncoder();
+  let used = 0;
+  for (let i = 0; i < rows.length; i++) {
+    used += encoder.encode(JSON.stringify(rows[i])).length + 1;
+    if (used > budget && i > 0) return i;
+  }
+  return rows.length;
 }
 
 /** A checked push row as column values; the calendar link encrypted for this account and row. */
