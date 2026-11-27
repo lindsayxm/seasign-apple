@@ -1,11 +1,11 @@
 ---
 id: 229
 title: iOS: two subscription tiers, the purchase token, and the popup with both prices
-status: in-progress
+status: review
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T17:02:34Z
+updated: 2026-11-27T17:15:51Z
 ---
 
 ## Goal
@@ -34,3 +34,6 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 - 2026-11-27T16:41:20Z [implementer-2] status: todo → in-progress — claimed by implementer-2
 - 2026-11-27T16:51:58Z [implementer-2] StoreKit experiment (iOS 27.2, SKTestSession, Seasign.storekit with ai.monthly 5.99 groupNumber 1 and monthly 2.99 groupNumber 2): groupLevel reads 1 for ai, 2 for base, so groupNumber is the level and 1 is the highest. Buying ai while on base takes effect at once: status has ONE entry, state subscribed, its transaction is the ai product (id 1, originalID 0 = same original transaction ID as the base purchase), renewal info currentProductID ai; the base transaction gets isUpgraded true and drops out of Transaction.currentEntitlements (only ai left). appAccountToken on each transaction equals the token passed with Product.purchase(options: [.appAccountToken]) for that purchase; the upgrade's transaction carries the upgrade purchase's own new token, not the first one. So the tier is read from the status entry's verified transaction productID, and no isUpgraded filtering is needed for status.
 - 2026-11-27T17:02:34Z [implementer-2] Mutation check (iOS 27.2): with AIRule.mayRun changed to ignore the tier (state == .subscribed only), 18 tests in AISubscriptionRuleTests, SubscriptionWiringTests, SubscriptionModelTests failed (81 issues), among them theRuleAllowsOnlySubscribedOnTheAITier, theGateSendsNothingUnlessSubscribed(.base), aChangeNobodyWasToldAboutIsCaughtBeforeTheSend(.base), theProductionWiringSendsNothingUnlessSubscribed(.base), aBaseSubscriberNeverSendsUntilTheAITier, entriesThatDisagreeOnTheTierRunNoAI, aDebugStateWithoutTheAISampleNeverReachesAISearch (every debug standing). The rule was restored straight after.
+- 2026-11-27T17:14:50Z [implementer-2] Done in 014af44. Tests: iPhone 17 / iOS 27.2: 'Test run with 1050 tests in 110 suites passed', '** TEST SUCCEEDED **', 0 '✘ Test'. iPhone 16 / iOS 18.3.1: 'Test run with 1050 tests in 110 suites passed', '** TEST SUCCEEDED **', 0 '✘ Test'. The only discover sender is AISearchModel.run (grep '.discover(' in ios/Seasign), gated by AIRule.mayRun on the fresh read. Screenshots (iPhone 17, Debug): free popup with both prices (-debugSubscription free -debugOpenSettings YES) and the AI section for a base subscriber (-debugSubscription base -debugAI YES -debugOpenSettings YES), in the implementer's scratchpad. Implementer's choices the brief did not settle: a Subscribed entry for an unknown product (or none) is Unknown for everything, not just no-AI; subscribed entries that disagree on tier are base; -debugSubscription subscribed, and -debugAI/-debugOpenSettings without a named state, mean ai; the price-less AI section line 'AI search is part of the plan with AI search.' and its TRY AGAIN are unapproved wording; the old price line became 'Renews monthly until you cancel.' beside the two priced buttons; a product that does not load gets no button (no hard-coded price); gate.note shows in both the AI section and the Subscription section; architecture.md got a task 229 bullet. Not verified: real App Store and sandbox behaviour; whether an upgrade made from Apple's Manage Subscription sheet (outside the app) carries a token; a Release build was not compiled. Follow-ups: AGENTS.md STACK row still says one monthly product; architecture.md bullets for 215 to 217 still describe the one-product rule and UPGRADE NOW.
+- 2026-11-27T17:14:50Z [implementer-2] status: in-progress → review
+- 2026-11-27T17:15:51Z [lead] Lead: both screenshots viewed (Free popup with both priced buttons; AI section for a base subscriber with the approved line and ADD AI SEARCH). They match the approved wording. Unapproved wording to show the user: 'AI search is part of the plan with AI search.' when the price does not load; the price line is now 'Renews monthly until you cancel.'
