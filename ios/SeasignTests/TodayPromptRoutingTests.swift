@@ -67,7 +67,10 @@ import Testing
         )
         defer { hosted.close() }
         await hosted.settle()
-        let prompt = try #require(hosted.element("Set your zip code in Settings"))
+        // True for both routes: Settings (a subscriber) or the zip sheet.
+        #expect(EventsColumn.zipPromptLabel == "Set your zip code")
+        #expect(hosted.element("Set your zip code in Settings") == nil)
+        let prompt = try #require(hosted.element("Set your zip code"))
         _ = prompt.object.accessibilityActivate()
         await hosted.settle()
         #expect(zip == 1)

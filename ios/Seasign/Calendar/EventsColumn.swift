@@ -94,8 +94,10 @@ struct EventsColumn: View {
         .placed(x: target.minX, y: target.minY)
     }
 
-    /// What VoiceOver says for the zip prompt.
-    static let zipPromptLabel = "Set your zip code in Settings"
+    /// What VoiceOver says for the zip prompt. It names no place: a tap
+    /// opens Settings for a subscriber and the zip code sheet for anyone
+    /// else (task 220's review).
+    static let zipPromptLabel = "Set your zip code"
     /// Its hint: it opens Settings for a subscriber and the zip code alone
     /// for anyone else, so it names neither.
     static let zipPromptHint = "Sets the zip code Today follows"
