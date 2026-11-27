@@ -1,11 +1,11 @@
 ---
 id: 237
 title: iOS: sync settings, calendar links, sites, saved items and list items with the server
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-2
 depends_on: []
 created: 2026-11-27T20:14:24Z
-updated: 2026-11-27T20:14:24Z
+updated: 2026-11-27T23:27:24Z
 ---
 
 ## Goal
@@ -29,3 +29,6 @@ After task 14 (sign-in). Read the task 222 and 233 entries in memory/architectur
 ## Log
 
 - 2026-11-27T20:14:24Z [lead] created (backlog)
+- 2026-11-27T23:27:24Z [lead] status: backlog → todo
+- 2026-11-27T23:27:24Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-27T23:27:24Z [lead] Lead: tasks 14, 238 and 239 are committed (239 and 238's rework are in review). Use what exists: AccountModel (session, onSessionStatusChange, ForegroundSteps.run for the order of work on foreground), RetiringSessionTokenStore, SessionBearer (already lists the ten sync operations as bearerAuth), GooglePushPermit as the model for 'allowed / paused / held' (sync gets the same three states: allowed when the real subscription is Subscribed on either tier and a session exists; paused when free, lapsed or signed out; held while unknown), and the scene guard (no sync from a background launch unless you can show it is wanted and safe). Server contract: the task 222 and 233 entries in memory/architecture.md and the notes on task 14. The server caps: saved title 600, source 240, excerpt 1200, notes 4000, category and interest 200, site title 240, site category 100, URLs 2048, list title 1000, calendar name 200 (UTF-16 units), and the hidden-character rule in api/src/routes/sync.ts (hasNoHiddenCharacters): the phone must trim and clean BEFORE pushing or the whole push is a permanent 400. Calendar links are credentials: on the phone they stay where they are today; never log them. AI mode and interests are NOT synced. On account deletion and sign-out: the user has not said whether local data stays; the delete alert already promises 'What is on this iPhone stays', so keep local data and only forget the sync cursors and server IDs state so a later sign-in uploads again.
