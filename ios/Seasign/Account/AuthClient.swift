@@ -63,7 +63,8 @@ struct AuthClient: Sendable {
     func signIn(identityToken: AppleSecret, nonce: String) async -> SignInAnswer {
         guard mayBeSent else { return .noAnswer }
         let body: [String: Any] = ["provider": "apple", "idToken": ["token": identityToken.text, "nonce": nonce]]
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return .noAnswer }
+        // Sorted keys: the one retry sends the very same bytes.
+        guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else { return .noAnswer }
         var request = HTTPRequest(method: .post, scheme: nil, authority: nil, path: Self.signInPath)
         request.headerFields[.contentType] = "application/json"
         request.headerFields[.accept] = "application/json"
