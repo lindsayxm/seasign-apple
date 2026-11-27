@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-3
 depends_on: [13, 227]
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T18:15:38Z
+updated: 2026-11-27T18:16:27Z
 ---
 
 ## Goal
@@ -34,3 +34,4 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 - 2026-11-27T17:37:53Z [lead] Lead: paid sync routes mount requireSession and requireEntitlement (either tier). Before refusing a row that looks expired, call refreshFromApple (task 228) with the per-account limiter, so a lost renewal notification does not lock out a payer. On lapse sync pauses (the user, 2026-11-24). Seeded starter rows have random IDs and will duplicate across devices: give synced rows stable IDs or a de-duplication rule (from task 218's review).
 - 2026-11-27T18:15:38Z [lead] status: backlog → todo
 - 2026-11-27T18:15:38Z [implementer-3] status: todo → in-progress — claimed by implementer-3
+- 2026-11-27T18:16:27Z [lead] Lead: (1) do NOT write openapi/openapi.json or regenerate the Swift client (same reason as task 224: the iOS lane builds from that file; task 230 regenerates). List in your notes how the spec will change. The criterion's 'spec and client regenerated; iOS builds' is replaced by that list. (2) Calendar links are credentials: store them encrypted at rest (AES-GCM through WebCrypto, key from a Worker secret the user sets, named in env.d.ts with a placeholder in the example environment file; missing secret answers 503 on the routes that need it), never logged, never in an error answer. (3) Sync routes take requireSession and requireEntitlement (either tier). The AI tier is not needed for sync. (4) Rows are deleted with the account (task 223 follows).

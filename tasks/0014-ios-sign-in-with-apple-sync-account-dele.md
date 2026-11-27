@@ -3,9 +3,9 @@ id: 14
 title: iOS: Sign in with Apple, sync, account deletion
 status: backlog
 owner: 
-depends_on: [13, 227, 229]
+depends_on: [13, 227, 229, 230]
 created: 2026-11-15T22:33:55Z
-updated: 2026-11-27T17:27:43Z
+updated: 2026-11-27T18:16:26Z
 ---
 
 ## Goal
@@ -36,3 +36,4 @@ Superseded design: read plans/2026-11-24-account-and-subscription.md (approved 2
 - 2026-11-27T16:57:00Z [lead] Lead, from task 226: each Apple identity token signs in ONCE. A second sign-in with the same token answers 401 {error:"token_used"}. The phone must ask Apple for a new token if its sign-in answer was lost, must never retry a token_used, may retry once on other 401/500, and should send a random nonce. Recheck the shared 20-a-minute /api/auth budget once the phone's calls exist.
 - 2026-11-27T17:05:38Z [lead] Lead, from task 227: the generated Swift client ignores the spec's bearerAuth scheme, so the app needs a client middleware that adds the session's bearer token. POST /v1/subscription/link answers {linked, active, tier, state, expiresAt, environment}; refusals are 422 not_linkable, 409 already_linked, 503 verification_unavailable.
 - 2026-11-27T17:27:43Z [lead] Lead, from task 226's rework: a 503 {error:"auth_unavailable"} from any session route means try again later, NOT signed out; only a 401 ends the session on the phone.
+- 2026-11-27T18:16:26Z [lead] depends on: #13, #227, #229 → #13, #227, #229, #230

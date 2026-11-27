@@ -3,9 +3,9 @@ id: 230
 title: iOS: AI search on Seasign's key: remove the key screen, provider choice, Keychain key and cap slider; the Anthropic notice; the new discover call
 status: backlog
 owner: 
-depends_on: [14, 224]
+depends_on: [224]
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T17:37:53Z
+updated: 2026-11-27T18:16:27Z
 ---
 
 ## Goal
@@ -30,3 +30,5 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 
 - 2026-11-27T16:40:41Z [lead] created (backlog)
 - 2026-11-27T17:37:53Z [lead] Lead: first step here is npm run openapi in api/ (task 224 deliberately left the spec unwritten so the iOS lane kept building), then the Swift client regenerates at build.
+- 2026-11-27T18:16:26Z [lead] depends on: #14, #224 → #224
+- 2026-11-27T18:16:27Z [lead] Lead: order changed. This task now comes BEFORE task 14 (sign-in): it regenerates the spec (which by then also holds the sync routes of task 222 and the link route) and makes the app compile again. Sign-in does not exist yet, so build the discover call on a session-token source that task 14 will fill: with no token, no request is sent (the hard rule's 'signed out' case), tested.
