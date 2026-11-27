@@ -1,11 +1,11 @@
 ---
 id: 230
 title: iOS: AI search on Seasign's key: remove the key screen, provider choice, Keychain key and cap slider; the Anthropic notice; the new discover call
-status: review
+status: done
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T20:13:14Z
+updated: 2026-11-27T20:59:47Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 
 ## Acceptance criteria
 
-- [ ] Tests: no discover request for base, lapsed, free, unknown or signed-out; the confirmation gates the first turn-on; the daily-limit and kept-result answers are shown; no code path reads or writes an LLM key
-- [ ] Screenshots of the AI section and the confirmation; xcodebuild test passes on both runtimes
+- [x] Tests: no discover request for base, lapsed, free, unknown or signed-out; the confirmation gates the first turn-on; the daily-limit and kept-result answers are shown; no code path reads or writes an LLM key
+- [x] Screenshots of the AI section and the confirmation; xcodebuild test passes on both runtimes
 
 ## Relevant files
 
@@ -48,3 +48,7 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 - 2026-11-27T20:08:18Z [implementer-2] tried: AISendRuleTests.swift was added after xcodegen generate and so was not compiled into the test target for the first full runs (1066/1067 tests). Found while trying a mutation run; regenerated the project, the suite now runs (8 tests) and the mutations fail it.
 - 2026-11-27T20:13:09Z [implementer-2] Spec: re-exported HEAD twice as other tasks committed; final openapi.json matches HEAD 40d0e47's api/ (commit 7b585a2): the earlier diff plus DELETE /v1/account (task 223, bearerAuth, its 503 text from task 234) and task 233's sync schema changes; SessionBearer.operations has the 13 bearerAuth operations (a test reads them from openapi.json). Confirmation is an alert (Turn on AI search / Not now). Mutations, each run against AISendRuleTests and each failing it: maySend without signedIn (theRuleNeedsAllFour), run() without the Keychain re-read (aSignOutSinceLaunchIsCaughtBeforeTheSend), confirmed removed from gate, maySend and run's guard (notConfirmedSendsNothing, theGateNeedsAllFour, theRuleNeedsAllFour). Full suites after xcodegen generate: iPhone 17 / iOS 27.2 'Test run with 1075 tests in 113 suites passed after 121.411 seconds.' ** TEST SUCCEEDED **; iPhone 16 / iOS 18.3.1 'Test run with 1075 tests in 113 suites passed after 100.593 seconds.' ** TEST SUCCEEDED **. Screenshots (iPhone 17, launch arguments only, sample data, -debugGoogle sample so no real names): t230-ai-section-ai-tier.png, t230-ai-confirmation.png, t230-ai-section-base-tier.png in the session scratchpad.
 - 2026-11-27T20:13:14Z [implementer-2] status: in-progress → review
+- 2026-11-27T20:58:43Z [implementer-2] criterion 1 met: Tests: no discover request for base, lapsed, free, unknown or signed-out; the confirmation gates the first turn-on; the daily-limit and kept-result answers are shown; no code path reads or writes an LLM key
+- 2026-11-27T20:58:43Z [implementer-2] criterion 2 met: Screenshots of the AI section and the confirmation; xcodebuild test passes on both runtimes
+- 2026-11-27T20:58:43Z [implementer-2] review: pass, with one follow-up to fix before task 14 stores a token. Verified myself on a git archive of 7b585a2: full suite iPhone 17/iOS 27.2 'Test run with 1075 tests in 113 suites passed' ** TEST SUCCEEDED **, iPhone 16/iOS 18.3.1 the same (1075, AISendRuleTests included, 0 failures). Mutations (each alone, AI suites): maySend without signedIn, run without readSession, confirmed out of the gate / maySend / all three, SessionBearer token guard passing through, run without the subscription re-read: all fail the suite. Survived: SeasignAPI.swift:583 guard removed (middleware still stops it; layer not pinned alone); run using subscription.access after refresh() (differs only for a cancelled read; not pinned). Release simulator build: strings finds none of test-session-not-real, debugAI, debugAIConfirmation, debugSettingsSection, InMemorySessionTokenStore, x-llm-key (positive control: Debug dylib has them). Spec: npm run openapi on a clean export of 40d0e47 (old file removed first) equals openapi.json byte for byte; HEAD also current. Screenshots: the approved line is exact. Follow-up (medium, cost not money): nextSearchAt and serverRefusal are in memory only and no hold follows 400/500/502/503/network: measured with a stub, after a 200 each relaunch sends one more request (1 then 3 after two relaunches), after a 403 a relaunch sends again, and after 400/500/502/503 every automatic trigger sends (5 triggers, 5 requests). Each request costs the server a session read, the AI gate (an Apple re-check when over an hour) and an upsert attempt; the 'at no cost' comments (AISearchModel.swift:32-33, AIRules.swift:444-446, architecture task 230 entry) are wrong. Persist the next-search time and add a short hold after try-later failures. Lows: confirming with no interests stores the confirmation but 'Turn on AI search' does not turn it on; a 401 whose Keychain delete fails (try?, AISearchModel.swift:339) repeats on each trigger; no test reads back the session token item's accessibility/synchronizable attributes; DEBUG debugFallback (SeasignApp.swift:178) gets the user store's context. Open: TodayView .task (TodayView.swift:104-113) has no active-scene check and the app has remote-notification background mode; whether a background push launch reaches it is unverified. New wording not approved: alert title, message, both buttons; 'AI search runs once a day.'; sign-in, daily-limit, kept, timeout, provider and 503 messages; the Search now hint.
+- 2026-11-27T20:59:47Z [lead] status: review → done
