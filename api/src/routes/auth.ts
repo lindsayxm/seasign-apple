@@ -28,7 +28,7 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { createAuth, noCreations, recordAppleEmail, type AuthCreations } from "../auth.ts";
-import { AUTH_UNAVAILABLE } from "../lib/session.ts";
+import { AUTH_UNAVAILABLE, SESSION_UNAVAILABLE } from "../lib/session.ts";
 import { USER_TABLES } from "./account.ts";
 
 type Env = { Bindings: CloudflareBindings };
@@ -75,6 +75,27 @@ function headersFor(from: Request): Headers {
   return headers;
 }
 
+/** The fixed answer when signing out failed inside Better Auth (a D1 error); trying again may work. */
+export const AUTH_SIGN_OUT_FAILED = { error: "internal_error" as const, message: "Could not sign out; try again" };
+
+/** The step each allowed path is named by in the fixed log line. */
+const STEP: Record<AllowedPath, string> = { [SIGN_IN]: "sign-in", [GET_SESSION]: "get-session", [SIGN_OUT]: "sign-out" };
+
+/**
+ * The fixed answer for a failure inside Better Auth (task 236): a thrown
+ * error (onAPIError.throw in src/auth.ts) or an answer of 500 or more. The
+ * sign-in's is a 500 that leaves the token unused (it is marked only after a
+ * 200), so the phone's retry works; get-session's is the same 503 that
+ * requireSession gives when the session cannot be read, which the phone
+ * treats as try-again, never as signed out.
+ */
+function failedInsideBetterAuth(c: Context<Env>, path: AllowedPath): Response {
+  console.error(`auth: ${STEP[path]} failed inside Better Auth`);
+  if (path === SIGN_IN) return c.json(AUTH_SIGN_IN_FAILED, 500);
+  if (path === GET_SESSION) return c.json(SESSION_UNAVAILABLE, 503);
+  return c.json(AUTH_SIGN_OUT_FAILED, 500);
+}
+
 /** Hands a rebuilt request to Better Auth and takes Set-Cookie off its answer. */
 async function toBetterAuth(c: Context<Env>, init: { path: AllowedPath; method: "GET" | "POST"; body?: string; creations?: AuthCreations }): Promise<Response> {
   const auth = createAuth(c.env, init.creations);
@@ -85,7 +106,23 @@ async function toBetterAuth(c: Context<Env>, init: { path: AllowedPath; method: 
   // The address Better Auth routes on is this origin plus a fixed path: the
   // caller's own spelling of the path and any query string never reach it.
   const url = new URL(init.path, c.req.url).toString();
-  const answer = await auth.handler(new Request(url, { method: init.method, headers, body: init.body }));
+  let answer: Response;
+  try {
+    answer = await auth.handler(new Request(url, { method: init.method, headers, body: init.body }));
+  } catch {
+    // Never printed, never passed on: a D1 error from Drizzle carries the
+    // query's parameters (task 236).
+    return failedInsideBetterAuth(c, init.path);
+  }
+  if (answer.status >= 500 || (answer.status >= 300 && answer.status < 400)) {
+    // Better Auth's own 500 (an APIError it made from a failure): its body is
+    // not passed on either. Nor a redirect: these three JSON calls never
+    // redirect, but a D1 error while looking the user up during a sign-in is
+    // answered with a 302 to Better Auth's error page (link-account.mjs,
+    // redirectOnError), which the allow-list serves as a 404.
+    void answer.body?.cancel().catch(() => {});
+    return failedInsideBetterAuth(c, init.path);
+  }
   const response = new Response(answer.body, answer);
   response.headers.delete("set-cookie");
   return response;

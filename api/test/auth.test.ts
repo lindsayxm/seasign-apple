@@ -6,7 +6,7 @@ import { Hono } from "hono";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app.ts";
 import { account, session, user, verification } from "../src/db/schema.ts";
-import { AUTH_INVALID_REQUEST, AUTH_NOT_FOUND, AUTH_SIGN_IN_FAILED, AUTH_TOKEN_USED, USED_TOKEN_IDENTIFIER, USED_TOKEN_MEMORY_MS } from "../src/routes/auth.ts";
+import { AUTH_INVALID_REQUEST, AUTH_NOT_FOUND, AUTH_SIGN_IN_FAILED, AUTH_SIGN_OUT_FAILED, AUTH_TOKEN_USED, USED_TOKEN_IDENTIFIER, USED_TOKEN_MEMORY_MS } from "../src/routes/auth.ts";
 import { SESSION_EXPIRES_IN, SESSION_UPDATE_AGE, accountEmail, createAuth } from "../src/auth.ts";
 import { AUTH_UNAVAILABLE, SESSION_UNAVAILABLE, UNAUTHORIZED, requireSession, type SessionVariables } from "../src/lib/session.ts";
 import { startWorker } from "./start-worker.ts";
@@ -1436,7 +1436,9 @@ describe("Better Auth's own endpoints when D1 fails (task 226 rework)", () => {
     const failing = testEnv({ DB: dbFailingOnRun(/"session"/i) });
     const read = await app.request(`${BASE}/api/auth/get-session`, { headers: { authorization: `Bearer ${bearer}` } }, failing);
     const out = await app.request(`${BASE}/api/auth/sign-out`, { method: "POST", headers: { authorization: `Bearer ${bearer}` } }, failing);
-    expect(read.status).toBe(500);
+    // Task 236: the fixed 503 requireSession gives too, not Better Auth's own 500.
+    expect(read.status).toBe(503);
+    expect(await read.clone().json()).toEqual(SESSION_UNAVAILABLE);
     // Better Auth answers a sign-out whose delete failed as a success; the
     // session row stays until it expires, though the phone drops its token.
     expect(out.status).toBe(200);
@@ -1448,5 +1450,183 @@ describe("Better Auth's own endpoints when D1 fails (task 226 rework)", () => {
     const printed = lines.join("\n");
     expect(printed).not.toContain(rawToken);
     expect(printed).not.toContain(bearer);
+  });
+});
+
+/**
+ * env.DB, recording every string bound to a statement, and, when `failAt` is
+ * given, failing the `failAt`-th call that runs SQL (a statement's run, all,
+ * first or raw, or one batch) as a real D1 error does: when it runs, so
+ * Drizzle wraps it in an error listing the query's parameters (task 236).
+ */
+function dbFailingAtStep(failAt?: number) {
+  const bound: string[] = [];
+  let steps = 0;
+  const unwrap = new WeakMap<object, D1PreparedStatement>();
+  const step = () => ++steps === failAt;
+  const failure = () => Promise.reject(new Error("D1_ERROR: failed (test)"));
+  const wrap = (statement: D1PreparedStatement): D1PreparedStatement => {
+    const proxy = new Proxy(statement, {
+      get(target, prop) {
+        if (prop === "bind")
+          return (...values: unknown[]) => {
+            for (const value of values) if (typeof value === "string") bound.push(value);
+            return wrap(target.bind(...values));
+          };
+        if (prop === "run" || prop === "all" || prop === "first" || prop === "raw")
+          return (...args: unknown[]) => (step() ? failure() : (target[prop] as (...a: unknown[]) => Promise<unknown>).apply(target, args));
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    unwrap.set(proxy, statement);
+    return proxy;
+  };
+  const db = new Proxy(env.DB, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql: string) => wrap(target.prepare(sql));
+      if (prop === "batch") return (statements: D1PreparedStatement[]) => (step() ? failure() : target.batch(statements.map((s) => unwrap.get(s) ?? s)));
+      const value = Reflect.get(target, prop);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { db, bound, steps: () => steps };
+}
+
+describe("a failure inside Better Auth prints nothing of the request (task 236)", () => {
+  const USER_AGENT = "Seasign/1 CFNetwork";
+  /** Ends captureConsole's spies (and the fetch stub, made again), so the next step captures afresh. */
+  const releaseConsole = () => {
+    vi.restoreAllMocks();
+    mockApple();
+  };
+
+  /** Every value that must never be printed: what was bound to any statement (long enough to be data), the tokens, the User-Agent, the user IDs. */
+  async function secretsOf(extra: string[], bound: string[]): Promise<string[]> {
+    const ids = (await db().select().from(user).all()).map((row) => row.id);
+    const sessions = (await db().select().from(session).all()).map((row) => row.token);
+    return [...new Set([...extra, ...ids, ...sessions, ...bound.filter((value) => value.length >= 12 && value !== USED_TOKEN_IDENTIFIER), USER_AGENT])];
+  }
+
+  function expectNothingPrinted(lines: string[], secrets: string[], label: string) {
+    const printed = lines.join("\n");
+    for (const secret of secrets) expect(printed.includes(secret), `${label}: printed ${secret.slice(0, 12)}…`).toBe(false);
+  }
+
+  it("a sign-in whose session insert fails is the fixed 500, prints no token, user ID or User-Agent, and its token works on the retry", async () => {
+    mockApple();
+    const lines = captureConsole();
+    const token = await idToken();
+    const failing = dbFailingOnRun(/insert into "session"/i);
+    const failed = await signIn(token, testEnv({ DB: failing }));
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toEqual(AUTH_SIGN_IN_FAILED);
+    expect(failed.headers.get("set-auth-token")).toBeNull();
+    expect(failed.headers.get("cache-control")).toBe("no-store");
+    const [made] = await db().select().from(user).all();
+    expect(made).toBeDefined();
+    expect(lines.join("\n")).toContain("auth: sign-in failed inside Better Auth");
+    expect(lines.join("\n")).not.toContain("# SERVER_ERROR");
+    expectNothingPrinted(lines, [token, made!.id, made!.email, USER_AGENT], "session insert");
+    // The token was not used up: the retry signs in to the user and account the failed one made.
+    const retry = await signIn(token);
+    expect(retry.status).toBe(200);
+    expect(((await retry.json()) as { user: { id: string } }).user.id).toBe(made!.id);
+  });
+
+  it("sign-in, first and returning: D1 failing at each step prints nothing of the request, and every 500 has the fixed body and leaves the token usable", async () => {
+    for (const returning of [false, true]) {
+      mockApple();
+      // How many steps an ordinary sign-in of this kind takes.
+      const sub = (n: number) => `00${returning ? 9 : 8}236.${n.toString(16).padStart(32, "0")}.0236`;
+      if (returning) expect((await signIn(await idToken(claims({ sub: sub(0) })))).status).toBe(200);
+      const baseline = dbFailingAtStep();
+      expect((await signIn(await idToken(claims({ sub: returning ? sub(0) : sub(1000) })), testEnv({ DB: baseline.db }))).status).toBe(200);
+      const total = baseline.steps();
+      expect(total).toBeGreaterThan(3);
+      for (let n = 1; n <= total; n++) {
+        const theSub = returning ? sub(0) : sub(n);
+        const token = await idToken(claims({ sub: theSub }));
+        const failing = dbFailingAtStep(n);
+        const lines = captureConsole();
+        const answer = await signIn(token, testEnv({ DB: failing.db }));
+        const label = `${returning ? "returning" : "first"} sign-in, step ${n} of ${total}: ${answer.status}`;
+        expect([200, 401, 500], label).toContain(answer.status);
+        const text = await answer.clone().text();
+        if (answer.status === 500) {
+          expect(JSON.parse(text), label).toEqual(AUTH_SIGN_IN_FAILED);
+          expect(answer.headers.get("set-auth-token"), label).toBeNull();
+        }
+        const rawToken = answer.status === 200 ? ((await answer.json()) as { token: string }).token : "";
+        const bearer = answer.headers.get("set-auth-token") ?? "";
+        const secrets = await secretsOf([token, ...(rawToken ? [rawToken] : []), ...(bearer ? [bearer] : [])], failing.bound);
+        expectNothingPrinted(lines, secrets, label);
+        expect(lines.join("\n"), label).not.toContain("# SERVER_ERROR");
+        if (answer.status === 500) expect((await signIn(token)).status, `${label}: the retry`).toBe(200);
+        releaseConsole();
+      }
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("get-session and sign-out: D1 failing at each step prints nothing of the request and answers only fixed bodies", async () => {
+    mockApple();
+    for (const path of ["/api/auth/get-session", "/api/auth/sign-out"] as const) {
+      const call = async (bearer: string, bindings: CloudflareBindings) =>
+        app.request(`${BASE}${path}`, { method: path.endsWith("sign-out") ? "POST" : "GET", headers: { authorization: `Bearer ${bearer}`, "user-agent": USER_AGENT } }, bindings);
+      const baselineSession = await signIn(await idToken());
+      const baseline = dbFailingAtStep();
+      expect((await call(baselineSession.headers.get("set-auth-token")!, testEnv({ DB: baseline.db }))).status).toBe(200);
+      const total = baseline.steps();
+      expect(total).toBeGreaterThan(0);
+      for (let n = 1; n <= total; n++) {
+        const signed = await signIn(await idToken());
+        const bearer = signed.headers.get("set-auth-token")!;
+        const rawToken = ((await signed.json()) as { token: string }).token;
+        const failing = dbFailingAtStep(n);
+        const lines = captureConsole();
+        const answer = await call(bearer, testEnv({ DB: failing.db }));
+        const label = `${path}, step ${n} of ${total}: ${answer.status}`;
+        const text = await answer.text();
+        if (answer.status >= 500) {
+          expect(JSON.parse(text), label).toEqual(path.endsWith("sign-out") ? AUTH_SIGN_OUT_FAILED : SESSION_UNAVAILABLE);
+          expect(answer.status, label).toBe(path.endsWith("sign-out") ? 500 : 503);
+        }
+        expect(text, label).not.toContain(rawToken);
+        expectNothingPrinted(lines, await secretsOf([bearer, rawToken], failing.bound), label);
+        expect(lines.join("\n"), label).not.toContain("# SERVER_ERROR");
+        releaseConsole();
+      }
+    }
+  });
+});
+
+describe("the token_used cleanup keeps a user that holds data (task 236)", () => {
+  it("a user this request made, with no session left but a row of data written in the gap, is not removed", async () => {
+    mockApple();
+    const used = await idToken();
+    expect((await signIn(used)).status).toBe(200);
+    await db().delete(user);
+    // In the gap after the replay's session insert: someone signed in to the new user, wrote data, and signed out again.
+    const replay = await signIn(
+      used,
+      testEnv({
+        DB: dbPausingAfter(
+          /insert into "session"/i,
+          async () => {
+            const [made] = await db().select().from(user).all();
+            await env.DB.prepare("INSERT INTO sync_state (user_id, revision) VALUES (?1, 1)").bind(made!.id).run();
+          },
+          dbFailing(/SELECT 1 FROM verification/i),
+        ),
+      }),
+    );
+    expect(replay.status).toBe(401);
+    expect(await replay.json()).toEqual(AUTH_TOKEN_USED);
+    const users = await db().select().from(user).all();
+    expect(users).toHaveLength(1);
+    expect((await db().select().from(account).all()).map((row) => row.userId)).toEqual([users[0]!.id]);
+    expect(await db().select().from(session).all()).toHaveLength(0);
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM sync_state WHERE user_id = ?1").bind(users[0]!.id).first<{ n: number }>()).toEqual({ n: 1 });
   });
 });

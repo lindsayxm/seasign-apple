@@ -267,6 +267,17 @@ function buildAuth(env: AuthBindings, secret: string, creations: AuthCreations) 
     // RATE_LIMIT_AUTH binding instead (src/lib/rate-limit.ts).
     rateLimit: { enabled: false },
     telemetry: { enabled: false },
+    // Task 236: an error that is not Better Auth's own APIError (a D1 error,
+    // say) is thrown out of auth.handler instead of being logged and answered
+    // here. Otherwise better-call's router prints it with
+    // console.error("# SERVER_ERROR: ", error) (router.mjs in better-call,
+    // past the logger below), and Drizzle's error lists the query's
+    // parameters: a bare session token, a user ID, the User-Agent. Better
+    // Auth's own default logging of errors (api/index.mjs, router onError) is
+    // skipped too. src/routes/auth.ts catches the throw, logs a fixed line and
+    // answers a fixed body. APIErrors (401 and the like) are still answered by
+    // the router as before.
+    onAPIError: { throw: true },
     logger: {
       level: "warn",
       log: (level, message) => {
