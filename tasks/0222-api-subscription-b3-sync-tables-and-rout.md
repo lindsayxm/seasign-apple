@@ -1,11 +1,11 @@
 ---
 id: 222
 title: API subscription B3: sync tables and routes (settings, calendar links, sites, saved items, list items)
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-3
 depends_on: [13, 227]
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T17:37:53Z
+updated: 2026-11-27T18:15:38Z
 ---
 
 ## Goal
@@ -32,3 +32,5 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 - 2026-11-25T02:31:50Z [li] created (backlog)
 - 2026-11-27T16:41:19Z [lead] depends on: #13, #221 → #13, #227
 - 2026-11-27T17:37:53Z [lead] Lead: paid sync routes mount requireSession and requireEntitlement (either tier). Before refusing a row that looks expired, call refreshFromApple (task 228) with the per-account limiter, so a lost renewal notification does not lock out a payer. On lapse sync pauses (the user, 2026-11-24). Seeded starter rows have random IDs and will duplicate across devices: give synced rows stable IDs or a de-duplication rule (from task 218's review).
+- 2026-11-27T18:15:38Z [lead] status: backlog → todo
+- 2026-11-27T18:15:38Z [implementer-3] status: todo → in-progress — claimed by implementer-3
