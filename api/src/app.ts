@@ -13,6 +13,7 @@ import { health } from "./routes/health.ts";
 import { sites } from "./routes/sites.ts";
 import { sky } from "./routes/sky.ts";
 import { subscription } from "./routes/subscription.ts";
+import { sync } from "./routes/sync.ts";
 
 // The app is built here, free of runtime-only imports, so that
 // scripts/openapi.ts can load it in Node to write the spec.
@@ -30,6 +31,8 @@ app.use("/v1/google/*", noStore);
 app.use("/api/auth/*", noStore);
 // And for the subscription routes (task 227): per-account answers.
 app.use("/v1/subscription/*", noStore);
+// And for the sync routes (task 222): one account's data, calendar links included.
+app.use("/v1/sync/*", noStore);
 
 // Per-client-IP limits on the open routes (src/lib/rate-limit.ts). They are
 // registered first so that a refused request costs no body read, no outbound
@@ -49,6 +52,8 @@ app.use("/v1/google/*", (c, next) => (c.req.path === NOTIFY_PATH ? notifyLimit(c
 app.use("/api/auth/*", rateLimit("auth"));
 // Linking a subscription costs a call to Apple and D1 writes (task 227).
 app.use("/v1/subscription/*", rateLimit("subscription"));
+// Sync (task 222): D1 reads and writes for one account per request.
+app.use("/v1/sync/*", rateLimit("sync"));
 // App Store Server Notifications (task 228): Apple's servers, shared by every
 // subscription, so a much higher per-address limit (see RATE_LIMITS.appleNotify).
 app.use(APPLE_NOTIFICATIONS_PATH, rateLimit("appleNotify"));
@@ -111,6 +116,7 @@ app.route("/", google);
 app.route("/", googlePush);
 app.route("/", googleCreate);
 app.route("/", subscription);
+app.route("/", sync);
 // Not in the OpenAPI spec: only Apple calls it.
 app.route("/", appleNotifications);
 

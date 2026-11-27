@@ -18,6 +18,8 @@ export default defineConfig({
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations(join(here, "migrations")),
           BETTER_AUTH_SECRET: "test-only-better-auth-secret-not-used-anywhere-else-0123456789",
+          // Task 222: a test-only calendar-link key (32 bytes, base64), used nowhere else.
+          SYNC_ENCRYPTION_KEY: "dGVzdC1vbmx5LXN5bmMta2V5LTIyMi0wMTIzNDU2Nzg=",
         },
       },
     })),

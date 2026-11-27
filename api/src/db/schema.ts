@@ -270,3 +270,138 @@ export const aiSearches = sqliteTable(
 );
 
 export type AiSearch = typeof aiSearches.$inferSelect;
+
+// ───────────────────────── Sync (task 222) ─────────────────────────
+//
+// What a subscriber's phones share (plan plans/2026-11-24-account-and-
+// subscription.md, phase B3). Every row belongs to one account: the primary
+// key always starts with `user_id`, so two accounts may use the same row ID
+// (the starter rows do) without ever meeting, and every query names the
+// session's user ID. Deleting the user deletes every row (cascade), so
+// account deletion (task 223) needs nothing more here.
+//
+// The merge rule and the bounds are in src/lib/sync-store.ts:
+// - `updated_at` is the phone's time of the change (Unix ms), held to the
+//   server's clock when it is ahead; the later one wins, a deletion wins a tie.
+// - `revision` is the server's own order of writes, one counter per account
+//   (`sync_state.revision`); pulls page by it, never by `updated_at`.
+// - A deletion is a tombstone: `deleted_at` set and every content column
+//   null (the calendar link's ciphertext included). Tombstones are dropped
+//   after 90 days or past the per-table cap, oldest first; the table's floor in
+//   `sync_state` then rises, and a phone whose cursor is below it pulls again
+//   from the start.
+//
+// Written and read only by src/lib/sync-store.ts.
+
+/** One row per account that has ever pushed: the account's revision counter and each table's purge floor. */
+export const syncState = sqliteTable("sync_state", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  /** The last revision given to a write of this account. Only ever rises. */
+  revision: integer("revision").notNull().default(0),
+  /** The highest revision of a tombstone dropped from each table; a cursor below it cannot be continued. */
+  calendarLinksFloor: integer("calendar_links_floor").notNull().default(0),
+  sitesFloor: integer("sites_floor").notNull().default(0),
+  savedItemsFloor: integer("saved_items_floor").notNull().default(0),
+  listItemsFloor: integer("list_items_floor").notNull().default(0),
+});
+
+/** The synced settings, one row per key (src/lib/sync-store.ts lists the keys), each with its own time, so two phones changing different settings both keep their change. */
+export const syncSettings = sqliteTable(
+  "sync_settings",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    /** The value as JSON (null = the app's default). */
+    value: text("value").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    /** Server time of the write. */
+    changedAt: integer("changed_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.key] })],
+);
+
+/** Columns every synced list table has. */
+const syncRowColumns = () => ({
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  /** The phone's UUID for the row, lower case. */
+  id: text("id").notNull(),
+  /** The phone's time of the last change, Unix ms (held to the server's clock). */
+  updatedAt: integer("updated_at").notNull(),
+  /** Set (the phone's time of the deletion) on a tombstone; every content column is then null. */
+  deletedAt: integer("deleted_at"),
+  /** The account's revision at this write (server order; pulls page by it). */
+  revision: integer("revision").notNull(),
+  /** Server time of the write; tombstones are dropped 90 days after it. */
+  changedAt: integer("changed_at").notNull(),
+});
+
+/**
+ * A calendar link is a credential (a Google secret address opens the whole
+ * calendar), so only its AES-GCM ciphertext is stored, bound to the account
+ * and row (src/lib/sync-crypto.ts). The name is the user's label.
+ */
+export const syncCalendarLinks = sqliteTable(
+  "sync_calendar_links",
+  {
+    ...syncRowColumns(),
+    name: text("name"),
+    /** `v1.<base64 of IV and ciphertext>`; never the link itself. */
+    urlCiphertext: text("url_ciphertext"),
+    createdAt: integer("created_at"),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] }), index("sync_calendar_links_revision").on(table.userId, table.revision)],
+);
+
+/** A followed site. Its ID is the UUIDv5 of `url` (src/lib/sync-ids.ts), so two phones following one page share a row. */
+export const syncSites = sqliteTable(
+  "sync_sites",
+  {
+    ...syncRowColumns(),
+    url: text("url"),
+    title: text("title"),
+    category: text("category"),
+    mode: text("mode"),
+    feedUrl: text("feed_url"),
+    createdAt: integer("created_at"),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] }), index("sync_sites_revision").on(table.userId, table.revision)],
+);
+
+/** A saved article with the user's notes. Its ID is the UUIDv5 of `link`, so one article saved on two phones is one row. */
+export const syncSavedItems = sqliteTable(
+  "sync_saved_items",
+  {
+    ...syncRowColumns(),
+    link: text("link"),
+    title: text("title"),
+    source: text("source"),
+    published: integer("published"),
+    dateSource: text("date_source"),
+    excerpt: text("excerpt"),
+    category: text("category"),
+    notes: text("notes"),
+    savedAt: integer("saved_at"),
+    origin: text("origin"),
+    interest: text("interest"),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] }), index("sync_saved_items_revision").on(table.userId, table.revision)],
+);
+
+/** One line of the Do or Get list. */
+export const syncListItems = sqliteTable(
+  "sync_list_items",
+  {
+    ...syncRowColumns(),
+    kind: text("kind"),
+    title: text("title"),
+    isDone: integer("is_done", { mode: "boolean" }),
+    createdAt: integer("created_at"),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] }), index("sync_list_items_revision").on(table.userId, table.revision)],
+);

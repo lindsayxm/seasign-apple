@@ -68,6 +68,8 @@
 		{ "name": "RATE_LIMIT_APPLE_SUBSCRIPTION", "namespace_id": "19011", "simple": { "limit": 5, "period": 60 } },
 		{ "name": "RATE_LIMIT_APPLE_CHECKS", "namespace_id": "19012", "simple": { "limit": 300, "period": 60 } },
 		// Calls to Apple per account: the link route and session re-checks (task 228).
-		{ "name": "RATE_LIMIT_APPLE_USER", "namespace_id": "19013", "simple": { "limit": 5, "period": 60 } }
+		{ "name": "RATE_LIMIT_APPLE_USER", "namespace_id": "19013", "simple": { "limit": 5, "period": 60 } },
+		// /v1/sync/* (task 222).
+		{ "name": "RATE_LIMIT_SYNC", "namespace_id": "19014", "simple": { "limit": 120, "period": 60 } }
 	]
 }

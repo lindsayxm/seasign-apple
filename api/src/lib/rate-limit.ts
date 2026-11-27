@@ -77,6 +77,15 @@ export const RATE_LIMITS = {
    * (APPLE_CHECK_LIMITS in src/routes/apple-notifications.ts).
    */
   appleNotify: { binding: "RATE_LIMIT_APPLE_NOTIFY", namespaceId: "19010", limit: 600, period: 60 },
+  /**
+   * /v1/sync/* (task 222): pull and push of one subscriber's settings, calendar
+   * links, sites, saved items and list items, each a few D1 statements. A
+   * phone syncs at launch, on return to the foreground and after a change:
+   * five collections, a pull and maybe a push each, a few pages on a first
+   * sync. 120 a minute per address is ample for a household behind one address
+   * and a brake on scripts; the row limits bound what an account can store.
+   */
+  sync: { binding: "RATE_LIMIT_SYNC", namespaceId: "19014", limit: 120, period: 60 },
 } as const satisfies Record<string, { binding: keyof CloudflareBindings; namespaceId: string; limit: number; period: 10 | 60 }>;
 
 export type RateLimitGroup = keyof typeof RATE_LIMITS;

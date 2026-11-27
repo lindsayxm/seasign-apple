@@ -1,0 +1,618 @@
+import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { requireEntitlement } from "../lib/entitlements.ts";
+import { retryAfterHeader } from "../lib/rate-limit.ts";
+import { recheckLapsedRenewal } from "../lib/renewal-recheck.ts";
+import { requireSession, type SessionVariables } from "../lib/session.ts";
+import { isJsonContentType } from "../lib/site-reader.ts";
+import { SyncCryptoError, calendarLinkKey, decryptCalendarLink, encryptCalendarLink } from "../lib/sync-crypto.ts";
+import { STARTER_UPDATED_AT, UUID_PATTERN, uuidV5 } from "../lib/sync-ids.ts";
+import {
+  DEFAULT_PULL_ROWS,
+  MAX_PULL_ROWS,
+  MAX_PUSH_ROWS,
+  SYNCED_SETTING_KEYS,
+  SYNC_TABLES,
+  heldToServerClock,
+  pullRows,
+  pullSettings,
+  pushRows,
+  pushSettings,
+  type PushRow,
+  type SettingWrite,
+  type StoredRow,
+  type SyncTableName,
+  type SyncedSettingKey,
+} from "../lib/sync-store.ts";
+
+// Sync between a subscriber's phones (task 222; plan plans/2026-11-24-
+// account-and-subscription.md phase B3). One pull and one push route per
+// collection, plus settings:
+//
+//   GET/POST /v1/sync/settings
+//   GET/POST /v1/sync/calendar-links
+//   GET/POST /v1/sync/sites
+//   GET/POST /v1/sync/saved-items
+//   GET/POST /v1/sync/list-items
+//
+// Every route: a session (requireSession, 401), a quick re-check with Apple
+// when a row looks lapsed (src/lib/renewal-recheck.ts), then an active
+// subscription of either tier (requireEntitlement: 403 subscription_required,
+// 503 entitlement_unavailable). Sync needs no AI tier. On a lapse sync pauses
+// and the server keeps the rows. Every D1 statement is scoped by the session's
+// user ID (src/lib/sync-store.ts), never by anything in the request. Answers
+// are no-store and the routes are rate limited per address (app.ts).
+//
+// Calendar links are credentials: encrypted at rest (src/lib/sync-crypto.ts),
+// never logged, never in an error answer (every error body is fixed). The
+// calendar-link routes answer 503 sync_unavailable without the key.
+//
+// NOT SYNCED, on purpose:
+// - Google Calendar: the refresh token stays in the phone's Keychain, the
+//   connection state and the chosen calendars stay on the phone (each phone
+//   connects itself; a token on the server would be a credential to Google).
+// - The settings `voiceIdentifier` (voices are installed per phone),
+//   `aiLastSentAt`, `aiKeyRefused`, `aiLastProblemRaw` (this phone's own
+//   search state), and `aiProviderRaw` and `aiDailyCap` (gone with AI search
+//   on Seasign's key, plans/2026-11-27-two-tiers-and-own-ai-key.md). A saved
+//   item's `providerRaw` likewise.
+// - The day's AI search count (`SearchCount`; the server counts AI searches).
+// - Everything in the phone's cache store (sky, events, feed items, Google
+//   events, watch records): fetched again from the API.
+// - The subscription itself: Apple's, linked by POST /v1/subscription/link.
+
+const MIN_TIME = STARTER_UPDATED_AT;
+const MAX_TIME = 1e13 - 1;
+
+// ───────────────────────── fixed answers ─────────────────────────
+
+const INVALID_REQUEST = { error: "invalid_request" as const, message: "The sync request is not in the expected form" };
+const INTERNAL_ERROR = { error: "internal_error" as const, message: "Something went wrong" };
+const UNAUTHORIZED = { error: "unauthorized" as const, message: "Sign in again" };
+const SYNC_UNAVAILABLE = { error: "sync_unavailable" as const, message: "Sync is not available right now. Try again later" };
+const NO_STORE = { "cache-control": "no-store" };
+
+const ERROR_CODES = [
+  "invalid_request",
+  "unauthorized",
+  "subscription_required",
+  "rate_limited",
+  "internal_error",
+  "auth_unavailable",
+  "entitlement_unavailable",
+  "sync_unavailable",
+] as const;
+
+const SyncErrorSchema = z
+  .object({
+    error: z.enum(ERROR_CODES).openapi({ description: "Machine-readable reason" }),
+    message: z.string().openapi({ description: "Fixed human-readable text for the code" }),
+  })
+  .openapi("SyncError");
+
+const errorResponse = (description: string) => ({ description, content: { "application/json": { schema: SyncErrorSchema } } });
+
+const commonResponses = (calendar: boolean) => ({
+  401: errorResponse("unauthorized: no session, or one that has ended; sign in again"),
+  403: errorResponse("subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows"),
+  429: { ...errorResponse("rate_limited: too many requests from this network"), headers: retryAfterHeader(true) },
+  500: errorResponse("internal_error: something went wrong in the API"),
+  503: errorResponse(
+    `auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written${calendar ? ", or calendar links cannot be encrypted or read on this server now" : ""}; nothing was changed. Try again later`,
+  ),
+});
+
+// ───────────────────────── field rules ─────────────────────────
+
+/** No control characters except tab, line feed and carriage return. */
+const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/;
+/** An absolute http(s) address with no white space or controls. */
+const WEB_ADDRESS = /^https?:\/\/[^\s\u0000-\u001f\u007f]+$/i;
+/** A calendar link as pasted: https, http or webcal, no white space or controls. */
+const CALENDAR_ADDRESS = /^(?:https?|webcal):\/\/[^\s\u0000-\u001f\u007f]+$/i;
+
+/** Text of `min` to `max` UTF-16 code units (the phone's limits count characters; these leave room for wide ones). */
+const text = (min: number, max: number) => z.string().min(min).max(max).regex(PLAIN);
+const time = () => z.number().int().min(MIN_TIME).max(MAX_TIME);
+const rowId = () =>
+  z.string().regex(UUID_PATTERN).openapi({ description: "The row's UUID, either case (answers use lower case)", example: "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974" });
+const updatedAt = () =>
+  time().openapi({
+    description: `When the phone made this change, Unix milliseconds (${MIN_TIME} or later; a starter row the person has not touched carries exactly ${MIN_TIME}). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie`,
+    example: 1795900000000,
+  });
+const deleted = () =>
+  z.boolean().optional().openapi({ description: "True to delete the row. A deletion carries only id, updatedAt and deleted; it is kept as a tombstone so other phones remove the row too" });
+
+/**
+ * A word from a fixed set in a pull answer, typed as a plain nullable string:
+ * an enum that allows null is not a shape the Swift generator is known to
+ * take, and the push side already checks the set.
+ */
+const nullableWord = (words: string) => z.string().nullable().openapi({ description: `${words}; null on a deletion` });
+
+/** A collection's fields, in the API's names, each with its push rule and its column. */
+type FieldSpec = { name: string; column: string; schema: z.ZodType; pull: z.ZodType; required: boolean };
+
+const field = (name: string, column: string, schema: z.ZodType, pull: z.ZodType, required = true): FieldSpec => ({ name, column, schema, pull, required });
+
+const CALENDAR_FIELDS: FieldSpec[] = [
+  field("name", "name", text(1, 200).openapi({ description: "What the person calls the calendar, 1 to 200 UTF-16 units" }), z.string().nullable().openapi({ description: "Null on a deletion" })),
+  field(
+    "url",
+    "url_ciphertext",
+    z.string().min(1).max(2048).regex(CALENDAR_ADDRESS).openapi({ description: "The link as pasted (https, http or webcal), at most 2048 characters. A credential: stored encrypted, never logged" }),
+    z.string().nullable().openapi({ description: "The link; null on a deletion" }),
+  ),
+  field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
+];
+
+const SITE_FIELDS: FieldSpec[] = [
+  field(
+    "url",
+    "url",
+    z.string().min(1).max(2048).regex(WEB_ADDRESS).openapi({ description: "The page address in resolve's normal form, exactly as the phone stores it. The row's id must be its UUIDv5 (see the description)" }),
+    z.string().nullable(),
+  ),
+  field("title", "title", text(0, 500).openapi({ description: "The site's name, at most 500 UTF-16 units" }), z.string().nullable()),
+  field("category", "category", text(0, 100).openapi({ description: "The person's category, at most 100 UTF-16 units" }), z.string().nullable()),
+  field("mode", "mode", z.enum(["feed", "links"]).openapi({ description: "feed: read feedUrl; links: read the page's article links" }), nullableWord("feed or links")),
+  field("feedUrl", "feed_url", z.string().min(1).max(2048).regex(WEB_ADDRESS).nullable().openapi({ description: "The feed address in feed mode, else null" }), z.string().nullable()),
+  field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
+];
+
+const SAVED_FIELDS: FieldSpec[] = [
+  field(
+    "link",
+    "link",
+    z.string().min(1).max(2048).regex(WEB_ADDRESS).openapi({ description: "The article's address, exactly as the phone stores it. The row's id must be its UUIDv5 (see the description)" }),
+    z.string().nullable(),
+  ),
+  field("title", "title", text(0, 1200).openapi({ description: "Headline, at most 1200 UTF-16 units" }), z.string().nullable()),
+  field("source", "source", text(0, 500).openapi({ description: "Publication name, at most 500 UTF-16 units" }), z.string().nullable()),
+  field("published", "published", z.number().int().min(0).max(MAX_TIME).openapi({ description: "Publication time (or first seen), Unix ms" }), z.number().int().nullable()),
+  field("dateSource", "date_source", z.enum(["published", "first_seen"]), nullableWord("published or first_seen")),
+  field("excerpt", "excerpt", text(0, 2400).nullable().openapi({ description: "At most 2400 UTF-16 units, or null" }), z.string().nullable(), false),
+  field("category", "category", text(0, 400).openapi({ description: "The category when saved, at most 400 UTF-16 units" }), z.string().nullable()),
+  field("notes", "notes", text(0, 8000).openapi({ description: "The person's notes, at most 8000 UTF-16 units (the phone allows 2000 characters)" }), z.string().nullable()),
+  field("savedAt", "saved_at", time().openapi({ description: "When it was saved, Unix ms" }), z.number().int().nullable()),
+  field("origin", "origin", z.enum(["site", "ai"]).openapi({ description: "site: from a followed site; ai: found by AI search (keeps its label after AI is off)" }), nullableWord("site or ai")),
+  field("interest", "interest", text(0, 400).nullable().openapi({ description: "For an AI-found article, the interest it matched; else null" }), z.string().nullable(), false),
+];
+
+const LIST_FIELDS: FieldSpec[] = [
+  field("kind", "kind", z.enum(["do", "get"]).openapi({ description: "Which list" }), nullableWord("do or get")),
+  field("title", "title", text(1, 1000).openapi({ description: "The line as typed, 1 to 1000 UTF-16 units" }), z.string().nullable()),
+  field("isDone", "is_done", z.boolean(), z.boolean().nullable()),
+  field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
+];
+
+// ───────────────────────── the collections ─────────────────────────
+
+type Collection = {
+  name: SyncTableName;
+  path: string;
+  /** For OpenAPI names: "CalendarLink", "Site"... */
+  title: string;
+  fields: FieldSpec[];
+  /** The field whose UUIDv5 the id must be, if any. */
+  idFrom?: string;
+  /** Needs SYNC_ENCRYPTION_KEY. */
+  encrypted?: boolean;
+  description: string;
+};
+
+const COLLECTIONS: Collection[] = [
+  {
+    name: "calendarLinks",
+    path: "/v1/sync/calendar-links",
+    title: "CalendarLink",
+    fields: CALENDAR_FIELDS,
+    encrypted: true,
+    description: `Pasted calendar links (Google Calendar connections are not synced). At most ${SYNC_TABLES.calendarLinks.cap} per account. The id is any UUID. The link is a credential: stored encrypted, sent only in these bodies`,
+  },
+  {
+    name: "sites",
+    path: "/v1/sync/sites",
+    title: "Site",
+    fields: SITE_FIELDS,
+    idFrom: "url",
+    description: `Followed sites. At most ${SYNC_TABLES.sites.cap} per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of url in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one page followed on two phones is one row (the three starter sites included)`,
+  },
+  {
+    name: "savedItems",
+    path: "/v1/sync/saved-items",
+    title: "SavedItem",
+    fields: SAVED_FIELDS,
+    idFrom: "link",
+    description: `Saved articles with the person's notes. At most ${SYNC_TABLES.savedItems.cap} per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of link in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one article saved on two phones is one row`,
+  },
+  {
+    name: "listItems",
+    path: "/v1/sync/list-items",
+    title: "ListItem",
+    fields: LIST_FIELDS,
+    description: `Do and Get list lines. At most ${SYNC_TABLES.listItems.cap} per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 ("Go outside", do) and 91928e8f-224c-5416-8417-78246ee4e83f ("Concert tickets", get)`,
+  },
+];
+
+const OUTCOME_DESCRIPTION =
+  "applied: stored. stale: the server holds a change as new or newer; pull to get it. limit_reached: a new row past this collection's limit per account; not stored (the rest of the push was)";
+
+function pushRowSchema(collection: Collection) {
+  const shape: Record<string, z.ZodType> = { id: rowId(), updatedAt: updatedAt(), deleted: deleted() };
+  for (const spec of collection.fields) shape[spec.name] = spec.schema.optional();
+  return z
+    .strictObject(shape)
+    .superRefine((row, ctx) => {
+      const present = collection.fields.filter((spec) => (row as Record<string, unknown>)[spec.name] !== undefined);
+      if ((row as { deleted?: boolean }).deleted === true) {
+        if (present.length > 0) ctx.addIssue({ code: "custom", message: "a deletion carries no content" });
+      } else if (collection.fields.some((spec) => spec.required && (row as Record<string, unknown>)[spec.name] === undefined)) {
+        ctx.addIssue({ code: "custom", message: "a live row carries every field" });
+      }
+    })
+    .openapi(`Sync${collection.title}Change`, {
+      description: `One change: a live row with every field (optional ones may be null or left out), or a deletion with only id, updatedAt and deleted: true`,
+    });
+}
+
+function pushRequestSchema(collection: Collection) {
+  return z
+    .strictObject({
+      rows: z
+        .array(pushRowSchema(collection))
+        .min(1)
+        .max(MAX_PUSH_ROWS)
+        .refine((rows) => new Set(rows.map((row) => String((row as { id: string }).id).toLowerCase())).size === rows.length, { message: "each id once" })
+        .openapi({ description: `1 to ${MAX_PUSH_ROWS} changes, each id once. The whole body must also fit in 64 KB` }),
+    })
+    .openapi(`Sync${collection.title}Push`);
+}
+
+const PushResultSchema = z
+  .object({
+    id: z.string().openapi({ description: "The row's id, lower case" }),
+    outcome: z.enum(["applied", "stale", "limit_reached"]).openapi({ description: OUTCOME_DESCRIPTION }),
+  })
+  .openapi("SyncPushResult");
+
+const PushAnswerSchema = z
+  .object({ results: z.array(PushResultSchema).openapi({ description: "One per row, in the order sent" }) })
+  .openapi("SyncPushAnswer");
+
+function pullRowSchema(collection: Collection) {
+  const shape: Record<string, z.ZodType> = {
+    id: z.string().openapi({ description: "The row's UUID, lower case" }),
+    updatedAt: z.number().int().openapi({ description: "The time of the change that won, Unix ms (as stored: held to the server's clock)" }),
+    deleted: z.boolean().openapi({ description: "True for a deletion (a tombstone): every other field is null; remove the row" }),
+  };
+  for (const spec of collection.fields) shape[spec.name] = spec.pull;
+  return z.object(shape).openapi(`Sync${collection.title}`);
+}
+
+function pullAnswerSchema(collection: Collection) {
+  return z
+    .object({
+      rows: z.array(pullRowSchema(collection)).openapi({ description: "Rows changed after the cursor, in the server's order of writes" }),
+      cursor: z.number().int().openapi({ description: "Send this as cursor next time. Unchanged when nothing has changed" }),
+      more: z.boolean().openapi({ description: "True when this page is full: ask again at once with the new cursor" }),
+      reset: z.boolean().openapi({
+        description:
+          "True when the cursor cannot be continued (this phone has been away longer than deletions are kept, 90 days, or the server holds less than the cursor says): no rows; pull again from cursor 0 to the end, then remove every synced row of this collection the full pull did not return",
+      }),
+    })
+    .openapi(`Sync${collection.title}Page`);
+}
+
+const PullQuerySchema = z.object({
+  cursor: z
+    .string()
+    .regex(/^(0|[1-9]\d{0,14})$/)
+    .optional()
+    .openapi({ param: { name: "cursor", in: "query" }, description: "The cursor of the last page pulled; 0 or left out for everything", example: "0" }),
+  limit: z
+    .string()
+    .regex(/^[1-9]\d{0,2}$/)
+    .refine((value) => Number(value) <= MAX_PULL_ROWS)
+    .optional()
+    .openapi({ param: { name: "limit", in: "query" }, description: `Rows per page, 1 to ${MAX_PULL_ROWS}; default ${DEFAULT_PULL_ROWS}`, example: "100" }),
+});
+
+// ───────────────────────── the app ─────────────────────────
+
+export const sync = new OpenAPIHono<{ Bindings: CloudflareBindings; Variables: SessionVariables }>({
+  // A fixed message: the validator's report could quote the body, a calendar link included.
+  defaultHook: (result, c) => {
+    if (!result.success) return c.json(INVALID_REQUEST, 400, NO_STORE);
+  },
+});
+
+sync.onError((error, c) => {
+  if (error instanceof HTTPException && (error.status === 400 || error.status === 415)) return c.json(INVALID_REQUEST, 400, NO_STORE);
+  console.error("sync: unexpected error");
+  return c.json(INTERNAL_ERROR, 500, NO_STORE);
+});
+
+/** Session, then the re-check of a lapsed-looking row with Apple, then an active subscription of either tier. */
+const gate = () => [requireSession, recheckLapsedRenewal, requireEntitlement];
+
+type SyncContext = Context<{ Bindings: CloudflareBindings; Variables: SessionVariables }>;
+
+/** The session's user ID, which every statement is scoped by. */
+function sessionUser(c: SyncContext): string | null {
+  const userId = c.get("userId");
+  return typeof userId === "string" && userId.length > 0 ? userId : null;
+}
+
+for (const collection of COLLECTIONS) {
+  const PushRequest = pushRequestSchema(collection);
+  const PullAnswer = pullAnswerSchema(collection);
+  const keyNote = collection.encrypted ? " Needs the server's calendar-link key: without it, 503 sync_unavailable." : "";
+
+  const pullRoute = createRoute({
+    method: "get",
+    path: collection.path,
+    operationId: `getSync${collection.title}s`,
+    summary: `Pull ${collection.title} rows changed since a cursor (subscribers only)`,
+    description: `${collection.description}. Needs a session and an active subscription of either plan. Page with cursor until more is false.${keyNote}`,
+    security: [{ bearerAuth: [] }],
+    middleware: gate(),
+    request: { query: PullQuerySchema },
+    responses: {
+      200: { description: "One page of changes", content: { "application/json": { schema: PullAnswer } } },
+      400: errorResponse("invalid_request: a cursor or limit that is not a whole number in range"),
+      ...commonResponses(collection.encrypted === true),
+    },
+  });
+
+  const pushRoute = createRoute({
+    method: "post",
+    path: collection.path,
+    operationId: `postSync${collection.title}s`,
+    summary: `Push ${collection.title} changes (subscribers only)`,
+    description: `${collection.description}. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.${keyNote}`,
+    security: [{ bearerAuth: [] }],
+    middleware: gate(),
+    request: { body: { required: true, content: { "application/json": { schema: PushRequest } } } },
+    responses: {
+      200: { description: "What happened to each row", content: { "application/json": { schema: PushAnswerSchema } } },
+      400: errorResponse(
+        `invalid_request: a body that is not JSON or not sent as application/json, no rows or more than ${MAX_PUSH_ROWS}, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content${collection.idFrom ? `, or an id that is not the UUIDv5 of ${collection.idFrom}` : ""}. Nothing was stored`,
+      ),
+      ...commonResponses(collection.encrypted === true),
+    },
+  });
+
+  sync.openapi(pullRoute, async (c) => {
+    c.header("cache-control", "no-store");
+    const userId = sessionUser(c);
+    if (!userId) return c.json(UNAUTHORIZED, 401);
+    const query = c.req.valid("query") as { cursor?: string; limit?: string };
+    const cursor = Number(query.cursor ?? "0");
+    const limit = Number(query.limit ?? String(DEFAULT_PULL_ROWS));
+    if (!Number.isSafeInteger(cursor) || !Number.isInteger(limit) || limit < 1 || limit > MAX_PULL_ROWS) return c.json(INVALID_REQUEST, 400);
+    let key: CryptoKey | null = null;
+    if (collection.encrypted) {
+      key = await calendarLinkKey(c.env);
+      if (!key) {
+        console.error("sync: SYNC_ENCRYPTION_KEY is not set or not 32 bytes");
+        return c.json(SYNC_UNAVAILABLE, 503);
+      }
+    }
+    let page: Awaited<ReturnType<typeof pullRows>>;
+    try {
+      page = await pullRows(c.env.DB, collection.name, userId, cursor, limit);
+    } catch {
+      console.error("sync: reading failed");
+      return c.json(SYNC_UNAVAILABLE, 503);
+    }
+    let rows: Record<string, unknown>[];
+    try {
+      rows = await Promise.all(page.rows.map((row) => toApiRow(collection, row, userId, key)));
+    } catch {
+      console.error("sync: a stored calendar link could not be decrypted");
+      return c.json(SYNC_UNAVAILABLE, 503);
+    }
+    return c.json({ rows, cursor: page.cursor, more: page.more, reset: page.reset } as never, 200);
+  });
+
+  sync.openapi(pushRoute, async (c) => {
+    c.header("cache-control", "no-store");
+    if (!isJsonContentType(c.req.header("content-type"))) return c.json(INVALID_REQUEST, 400);
+    const userId = sessionUser(c);
+    if (!userId) return c.json(UNAUTHORIZED, 401);
+    const body = c.req.valid("json") as { rows?: Record<string, unknown>[] } | undefined;
+    if (!body || !Array.isArray(body.rows)) return c.json(INVALID_REQUEST, 400);
+
+    // Content-derived ids (sites, saved items): the id must be the UUIDv5 of the field.
+    if (collection.idFrom) {
+      for (const row of body.rows) {
+        if (row.deleted === true) continue;
+        const expected = await uuidV5(String(row[collection.idFrom]));
+        if (String(row.id).toLowerCase() !== expected) return c.json(INVALID_REQUEST, 400);
+      }
+    }
+    let key: CryptoKey | null = null;
+    if (collection.encrypted) {
+      key = await calendarLinkKey(c.env);
+      if (!key) {
+        console.error("sync: SYNC_ENCRYPTION_KEY is not set or not 32 bytes");
+        return c.json(SYNC_UNAVAILABLE, 503);
+      }
+    }
+
+    const now = Date.now();
+    let rows: PushRow[];
+    try {
+      rows = await Promise.all(body.rows.map((row) => toPushRow(collection, row, userId, key, now)));
+    } catch {
+      console.error("sync: a calendar link could not be encrypted");
+      return c.json(SYNC_UNAVAILABLE, 503);
+    }
+    try {
+      const results = await pushRows(c.env.DB, collection.name, userId, rows, now);
+      return c.json({ results }, 200);
+    } catch {
+      console.error("sync: writing failed");
+      return c.json(SYNC_UNAVAILABLE, 503);
+    }
+  });
+}
+
+/** A checked push row as column values; the calendar link encrypted for this account and row. */
+async function toPushRow(collection: Collection, row: Record<string, unknown>, userId: string, key: CryptoKey | null, now: number): Promise<PushRow> {
+  const id = String(row.id).toLowerCase();
+  const deletedRow = row.deleted === true;
+  const values: Record<string, string | number | null> = {};
+  if (!deletedRow) {
+    for (const spec of collection.fields) {
+      const value = row[spec.name];
+      if (collection.encrypted && spec.column === "url_ciphertext") {
+        if (!key) throw new SyncCryptoError();
+        values[spec.column] = await encryptCalendarLink(key, userId, id, String(value));
+      } else if (typeof value === "boolean") {
+        values[spec.column] = value ? 1 : 0;
+      } else {
+        values[spec.column] = value === undefined ? null : (value as string | number | null);
+      }
+    }
+  }
+  return { id, updatedAt: heldToServerClock(Number(row.updatedAt), now), deleted: deletedRow, values };
+}
+
+/** A stored row in the API's names; the calendar link decrypted. Throws SyncCryptoError when a link does not decrypt. */
+async function toApiRow(collection: Collection, row: StoredRow, userId: string, key: CryptoKey | null): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = { id: row.id, updatedAt: row.updatedAt, deleted: row.deletedAt !== null };
+  for (const spec of collection.fields) {
+    const value = row.deletedAt !== null ? null : (row.values[spec.column] ?? null);
+    if (collection.encrypted && spec.column === "url_ciphertext") {
+      out[spec.name] = value === null ? null : await decryptCalendarLink(key as CryptoKey, userId, row.id, String(value));
+    } else if (spec.column === "is_done") {
+      out[spec.name] = value === null ? null : (value as unknown) === 1 || (value as unknown) === true;
+    } else {
+      out[spec.name] = value;
+    }
+  }
+  return out;
+}
+
+// ───────────────────────── settings ─────────────────────────
+
+const SETTING_VALUES: Record<SyncedSettingKey, z.ZodType> = {
+  zip: z
+    .string()
+    .regex(/^\d{5}$/)
+    .nullable()
+    .openapi({ description: "The 5-digit US zip Today follows; null when the person removed it" }),
+  aiMode: z.string().regex(/^(my_list|ai_search)$/).nullable().openapi({ description: "my_list (Use My List) or ai_search (Let AI Search); null is Use My List. (A pattern rather than an enum, because the value may be null.) Only a choice: AI search itself is gated by the server" }),
+  aiInterests: text(0, 4000).nullable().openapi({ description: "The interests text as typed, at most 4000 UTF-16 units; null when none" }),
+  hudHue: z.number().min(0).max(360).nullable().openapi({ description: "The HUD accent's hue in degrees (0 to 360); null is the default orange-red" }),
+  hudLightness: z.number().min(0).max(1).nullable().openapi({ description: "How far the accent is mixed toward white, 0 to 1; null is 0" }),
+};
+
+const settingEntry = (key: SyncedSettingKey) =>
+  z
+    .strictObject({ value: SETTING_VALUES[key], updatedAt: updatedAt() })
+    .openapi(`SyncSetting${key[0]!.toUpperCase()}${key.slice(1)}`, { description: "One setting with the phone's time of its last change" });
+
+const settingsShape = Object.fromEntries(SYNCED_SETTING_KEYS.map((key) => [key, settingEntry(key).optional()])) as unknown as Record<SyncedSettingKey, z.ZodOptional<z.ZodType>>;
+
+const SettingsPushSchema = z
+  .strictObject(settingsShape)
+  .refine((body) => Object.values(body).some((entry) => entry !== undefined), { message: "at least one setting" })
+  .openapi("SyncSettingsPush", { description: "Any of the synced settings, each with its own updatedAt; at least one" });
+
+const SettingsSchema = z
+  .object(settingsShape)
+  .openapi("SyncSettings", { description: "Every synced setting the account has stored; one left out has never been synced (use the phone's own)" });
+
+const SettingsPushAnswerSchema = z
+  .object({
+    results: z.array(
+      z
+        .object({
+          key: z.enum(SYNCED_SETTING_KEYS).openapi({ description: "The setting" }),
+          outcome: z.enum(["applied", "stale"]).openapi({ description: "applied: stored. stale: the server holds a change as new or newer; pull to get it" }),
+        })
+        .openapi("SyncSettingResult"),
+    ),
+  })
+  .openapi("SyncSettingsPushAnswer");
+
+const SETTINGS_DESCRIPTION =
+  "The settings that follow the person across phones: zip, aiMode, aiInterests, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced";
+
+sync.openapi(
+  createRoute({
+    method: "get",
+    path: "/v1/sync/settings",
+    operationId: "getSyncSettings",
+    summary: "Pull the synced settings (subscribers only)",
+    description: `${SETTINGS_DESCRIPTION}. Needs a session and an active subscription of either plan. Always the whole set; no cursor`,
+    security: [{ bearerAuth: [] }],
+    middleware: gate(),
+    responses: {
+      200: { description: "The stored settings", content: { "application/json": { schema: SettingsSchema } } },
+      ...commonResponses(false),
+    },
+  }),
+  async (c) => {
+    c.header("cache-control", "no-store");
+    const userId = sessionUser(c);
+    if (!userId) return c.json(UNAUTHORIZED, 401);
+    let stored: Awaited<ReturnType<typeof pullSettings>>;
+    try {
+      stored = await pullSettings(c.env.DB, userId);
+    } catch {
+      console.error("sync: reading settings failed");
+      return c.json(SYNC_UNAVAILABLE, 503);
+    }
+    const out: Record<string, { value: unknown; updatedAt: number }> = {};
+    for (const entry of stored) {
+      // Only values that pass today's rule are answered.
+      if (SETTING_VALUES[entry.key].safeParse(entry.value).success) out[entry.key] = { value: entry.value, updatedAt: entry.updatedAt };
+    }
+    return c.json(out as never, 200);
+  },
+);
+
+sync.openapi(
+  createRoute({
+    method: "post",
+    path: "/v1/sync/settings",
+    operationId: "postSyncSettings",
+    summary: "Push changed settings (subscribers only)",
+    description: `${SETTINGS_DESCRIPTION}. Needs a session and an active subscription of either plan`,
+    security: [{ bearerAuth: [] }],
+    middleware: gate(),
+    request: { body: { required: true, content: { "application/json": { schema: SettingsPushSchema } } } },
+    responses: {
+      200: { description: "What happened to each setting sent", content: { "application/json": { schema: SettingsPushAnswerSchema } } },
+      400: errorResponse("invalid_request: a body that is not JSON or not sent as application/json, no setting, a setting not listed, or a value of the wrong shape. Nothing was stored"),
+      ...commonResponses(false),
+    },
+  }),
+  async (c) => {
+    c.header("cache-control", "no-store");
+    if (!isJsonContentType(c.req.header("content-type"))) return c.json(INVALID_REQUEST, 400);
+    const userId = sessionUser(c);
+    if (!userId) return c.json(UNAUTHORIZED, 401);
+    const body = c.req.valid("json") as Partial<Record<SyncedSettingKey, { value: unknown; updatedAt: number }>> | undefined;
+    if (!body || typeof body !== "object") return c.json(INVALID_REQUEST, 400);
+    const now = Date.now();
+    const writes: SettingWrite[] = [];
+    for (const key of SYNCED_SETTING_KEYS) {
+      const entry = body[key];
+      if (entry) writes.push({ key, value: entry.value, updatedAt: heldToServerClock(entry.updatedAt, now) });
+    }
+    if (writes.length === 0) return c.json(INVALID_REQUEST, 400);
+    try {
+      return c.json({ results: await pushSettings(c.env.DB, userId, writes, now) }, 200);
+    } catch {
+      console.error("sync: writing settings failed");
+      return c.json(SYNC_UNAVAILABLE, 503);
+    }
+  },
+);

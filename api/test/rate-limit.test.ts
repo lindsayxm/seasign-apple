@@ -46,6 +46,8 @@ const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; of
   },
   // App Store Server Notifications (task 228): the test environment has no App Store secrets, so 503 before anything is read.
   appleNotify: { path: "/v1/apple/notifications", init: () => json({ signedPayload: "x.y.z" }), offline: true, answer: 503 },
+  // Sync (task 222): without a session it is answered 401 before anything is read.
+  sync: { path: "/v1/sync/list-items", init: () => json({ rows: [] }), offline: true, answer: 401 },
 };
 
 /** The same routes with a request each one refuses with a 400 before any fetch: cheap to send in bulk. */
@@ -65,6 +67,8 @@ const INVALID: Record<RateLimitGroup, { path: string; init: () => RequestInit; s
   subscription: { path: "/v1/subscription/link", init: () => json({}), status: 401 },
   // Without App Store secrets every notification is the fixed 503 (Apple retries).
   appleNotify: { path: "/v1/apple/notifications", init: () => json({}), status: 503 },
+  // The session is checked first: no bearer token is the 401.
+  sync: { path: "/v1/sync/list-items", init: () => json({}), status: 401 },
 };
 
 /** A call as Google makes it to the webhook: the first message on a channel. */

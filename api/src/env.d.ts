@@ -46,4 +46,15 @@ interface CloudflareBindings {
    * limit on it in the Anthropic Console as the final stop.
    */
   ANTHROPIC_API_KEY?: string;
+  /**
+   * The key that encrypts synced calendar links at rest (task 222,
+   * src/lib/sync-crypto.ts): the standard base64 of exactly 32 random bytes
+   * (for example `openssl rand -base64 32`). Never logged. Without it, or with
+   * any other value, GET and POST /v1/sync/calendar-links answer 503
+   * sync_unavailable and nothing is read or written; the other sync routes
+   * work without it. Changing it makes every stored link unreadable (those
+   * routes then answer 503), so it is set once. The tests set a test-only
+   * value in vitest.config.ts.
+   */
+  SYNC_ENCRYPTION_KEY?: string;
 }
