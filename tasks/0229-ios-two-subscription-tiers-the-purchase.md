@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T16:41:20Z
+updated: 2026-11-27T17:02:34Z
 ---
 
 ## Goal
@@ -32,3 +32,5 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 
 - 2026-11-27T16:40:41Z [lead] created (todo)
 - 2026-11-27T16:41:20Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-27T16:51:58Z [implementer-2] StoreKit experiment (iOS 27.2, SKTestSession, Seasign.storekit with ai.monthly 5.99 groupNumber 1 and monthly 2.99 groupNumber 2): groupLevel reads 1 for ai, 2 for base, so groupNumber is the level and 1 is the highest. Buying ai while on base takes effect at once: status has ONE entry, state subscribed, its transaction is the ai product (id 1, originalID 0 = same original transaction ID as the base purchase), renewal info currentProductID ai; the base transaction gets isUpgraded true and drops out of Transaction.currentEntitlements (only ai left). appAccountToken on each transaction equals the token passed with Product.purchase(options: [.appAccountToken]) for that purchase; the upgrade's transaction carries the upgrade purchase's own new token, not the first one. So the tier is read from the status entry's verified transaction productID, and no isUpgraded filtering is needed for status.
+- 2026-11-27T17:02:34Z [implementer-2] Mutation check (iOS 27.2): with AIRule.mayRun changed to ignore the tier (state == .subscribed only), 18 tests in AISubscriptionRuleTests, SubscriptionWiringTests, SubscriptionModelTests failed (81 issues), among them theRuleAllowsOnlySubscribedOnTheAITier, theGateSendsNothingUnlessSubscribed(.base), aChangeNobodyWasToldAboutIsCaughtBeforeTheSend(.base), theProductionWiringSendsNothingUnlessSubscribed(.base), aBaseSubscriberNeverSendsUntilTheAITier, entriesThatDisagreeOnTheTierRunNoAI, aDebugStateWithoutTheAISampleNeverReachesAISearch (every debug standing). The rule was restored straight after.

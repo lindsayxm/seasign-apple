@@ -1,11 +1,11 @@
 ---
 id: 228
 title: API: App Store Server Notifications handler and the re-check with Apple
-status: todo
-owner: 
-depends_on: [227]
+status: in-progress
+owner: implementer-1
+depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T16:41:19Z
+updated: 2026-11-27T17:05:43Z
 ---
 
 ## Goal
@@ -31,3 +31,7 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 
 - 2026-11-27T16:40:41Z [lead] created (todo)
 - 2026-11-27T16:41:19Z [lead] depends on: none → #227
+- 2026-11-27T17:05:38Z [lead] Lead, from task 227's report: (1) the hourly re-check needs a 'last confirmed with Apple' time. updated_at moves only when a write lands, so an identical answer never advances it: add a confirmed_at column (new migration) set on every successful answer from Apple for that row, and make refreshFromApple and the link route set it. (2) An upgrade may arrive as a second original transaction ID with the old one marked isUpgraded: when refreshing an account's rows, a row Apple now reports as upgraded or not active must be recorded as such, so an old base row does not stay active. (3) Task 227 is being reviewed while you work in the same files; its findings will be sent to you to apply.
+- 2026-11-27T17:05:43Z [lead] depends on: #227 → none
+- 2026-11-27T17:05:43Z [implementer-1] status: todo → in-progress — claimed by implementer-1
+- 2026-11-27T17:05:43Z [lead] Lead: the dependency on task 227 was removed so this could be claimed while 227 is in review (its code is committed: a54a3e4, 8201c54). The review's findings for 227 will be applied by this task's implementer.

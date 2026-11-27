@@ -5,7 +5,7 @@ status: todo
 owner: 
 depends_on: [156]
 created: 2026-11-20T22:28:10Z
-updated: 2026-11-22T04:02:51Z
+updated: 2026-11-27T17:06:51Z
 ---
 
 ## Goal
@@ -42,3 +42,4 @@ Plan plans/2026-11-19-google-calendar-push.md, task D. Put the Worker on https:/
 - 2026-11-22T03:11:34Z [lead] Lead: for distribution (from the #158 review): the entitlement is aps-environment development while Release builds send environment production. A TestFlight/App Store build is re-signed with production and is fine; a Release build run from Xcode with development signing would send production with a sandbox device token, and pushes fail silently. When a distribution task is created, add a check or derive the environment from the embedded entitlement.
 - 2026-11-22T04:02:51Z [lead] Lead: user, 2026-11-21: 'we are not ready to deploy - i want to add more features first - please put the deploy tasks in to do for now'. Released to todo. The read-only pre-deploy findings and the follow-up notes above stand. The user has no Workers Paid plan; a Free-plan deploy was discussed (push routes fit; /v1/feed and large pasted calendars likely exceed 10 ms CPU; KV 1,000 writes a day) and not decided.
 - 2026-11-22T04:02:51Z [lead] status: in-progress → todo
+- 2026-11-27T17:06:51Z [lead] Lead, from task 226 item 11: after the deploy, measure CPU time per authenticated request on Workers (Better Auth session read plus the entitlement read) against the plan's limit; it cannot be measured locally.
