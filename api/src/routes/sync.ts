@@ -135,17 +135,24 @@ const CALENDAR_ADDRESS = /^(?:https?|webcal):\/\/[^\s\u0000-\u001f\u007f-\u009f]
  *   zero-width space, word joiner, soft hyphen, BOM, the bidi marks and
  *   overrides (U+200E/F, U+202A-E, U+2066-9, U+061C), tag characters, and the
  *   rest of the category. Two exceptions, which ordinary text needs: U+200C
- *   ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER directly between two
- *   characters that are neither Cc, Cf, Cs nor space (emoji ZWJ sequences,
- *   Persian and Indic spelling), and tag characters inside a subdivision flag
- *   (U+1F3F4, 1 to 6 tag digits or lower-case letters, U+E007F).
+ *   ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER directly after a
+ *   letter or a mark (L, M), whatever follows (task 233: a word-final ZWJ
+ *   spells a legacy Malayalam chillu, and Persian puts a ZWNJ before a space
+ *   or at a word's end), or directly between two characters that are neither
+ *   Cc, Cf, Cs nor space (emoji ZWJ sequences, whose emoji are symbols); and
+ *   tag characters inside a subdivision flag (U+1F3F4, 1 to 6 tag digits or
+ *   lower-case letters, U+E007F). A joiner with nothing before it, or after a
+ *   space, a control or another format character, is refused. This is wider
+ *   than the Google create route's rule, which needs a character after the
+ *   joiner too.
  * Unlike a calendar event's title, synced text may be empty or only spaces
  * (an article's notes, a site with no title), so there is no "visible
  * character" half. Checked with `.refine`: a `u`-flag regex in `.regex`
  * reaches the spec as a broken pattern.
  */
 const SUBDIVISION_FLAG = /\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,6}\u{E007F}/gu;
-const JOINER_IN_TEXT = /(?<=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])[\u200c\u200d](?=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])/gu;
+/** One pass, so each joiner is judged by the text as sent (a joiner after another joiner has a format character before it). */
+const JOINER_IN_TEXT = /(?<=[\p{L}\p{M}])[\u200c\u200d]|(?<=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])[\u200c\u200d](?=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])/gu;
 const KEPT_CONTROLS = /[\t\n\r]/g;
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 
@@ -523,14 +530,15 @@ for (const collection of COLLECTIONS) {
 }
 
 /**
- * How many of `rows`, from the first, fit in `budget` bytes of JSON (UTF-8,
- * each row as serialized); at least one when there is any.
+ * How many of `rows`, from the first, fit in `budget` bytes as one JSON array
+ * (UTF-8: the brackets, each row as serialized, the commas between them); at
+ * least one when there is any.
  */
 export function rowsWithinBudget(rows: readonly unknown[], budget: number): number {
   const encoder = new TextEncoder();
-  let used = 0;
+  let used = 2; // "[" and "]"
   for (let i = 0; i < rows.length; i++) {
-    used += encoder.encode(JSON.stringify(rows[i])).length + 1;
+    used += encoder.encode(JSON.stringify(rows[i])).length + (i > 0 ? 1 : 0);
     if (used > budget && i > 0) return i;
   }
   return rows.length;
