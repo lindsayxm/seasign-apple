@@ -1579,6 +1579,7 @@ describe("a failure inside Better Auth prints nothing of the request (task 236)"
       expect((await call(baselineSession.headers.get("set-auth-token")!, testEnv({ DB: baseline.db }))).status).toBe(200);
       const total = baseline.steps();
       expect(total).toBeGreaterThan(0);
+      const statuses: number[] = [];
       for (let n = 1; n <= total; n++) {
         const signed = await signIn(await idToken());
         const bearer = signed.headers.get("set-auth-token")!;
@@ -1587,6 +1588,9 @@ describe("a failure inside Better Auth prints nothing of the request (task 236)"
         const lines = captureConsole();
         const answer = await call(bearer, testEnv({ DB: failing.db }));
         const label = `${path}, step ${n} of ${total}: ${answer.status}`;
+        statuses.push(answer.status);
+        // get-session: served, or the fixed 503. sign-out: Better Auth answers a failed delete as a success (task 226), or the fixed 500.
+        expect(path.endsWith("sign-out") ? [200, 500] : [200, 503], label).toContain(answer.status);
         const text = await answer.text();
         if (answer.status >= 500) {
           expect(JSON.parse(text), label).toEqual(path.endsWith("sign-out") ? AUTH_SIGN_OUT_FAILED : SESSION_UNAVAILABLE);
@@ -1597,7 +1601,41 @@ describe("a failure inside Better Auth prints nothing of the request (task 236)"
         expect(lines.join("\n"), label).not.toContain("# SERVER_ERROR");
         releaseConsole();
       }
+      // A failed session read is reached at least once, and answered with the fixed 503.
+      if (path.endsWith("get-session")) expect(statuses).toContain(503);
     }
+  });
+
+  it("a sign-in whose user is removed after Better Auth found it (a real foreign-key failure on the session insert) is the fixed 500, prints nothing, and the same token works next", async () => {
+    mockApple();
+    const first = await signIn(await idToken());
+    const existing = ((await first.json()) as { user: { id: string } }).user.id;
+    const lines = captureConsole();
+    const token = await idToken();
+    let removedInGap = false;
+    const failed = await signIn(
+      token,
+      testEnv({
+        // After Better Auth's last read of the user and before its session insert: as a refused replay's cleanup would.
+        DB: dbPausingAfter(/^select .*from "user"/i, async () => {
+          await db().delete(user);
+          removedInGap = true;
+        }),
+      }),
+    );
+    expect(removedInGap).toBe(true);
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toEqual(AUTH_SIGN_IN_FAILED);
+    expect(failed.headers.get("set-auth-token")).toBeNull();
+    expect(lines.join("\n")).toContain("auth: sign-in failed inside Better Auth");
+    expect(lines.join("\n")).not.toContain("# SERVER_ERROR");
+    expectNothingPrinted(lines, [token, existing, accountEmail(SUB), SUB, USER_AGENT], "session foreign key");
+    const counts = await rowCounts();
+    expect({ user: counts.user, account: counts.account, session: counts.session }).toEqual({ user: 0, account: 0, session: 0 });
+    // The token was not used up: the retry makes a new account.
+    const retry = await signIn(token);
+    expect(retry.status).toBe(200);
+    expect(((await retry.json()) as { user: { id: string } }).user.id).not.toBe(existing);
   });
 });
 
