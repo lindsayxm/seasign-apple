@@ -81,13 +81,13 @@ function item(id: string, updatedAt: number, extra: Record<string, unknown> = {}
 }
 const tombstone = (id: string, updatedAt: number) => ({ id, updatedAt, deleted: true });
 
-type Page = { rows: Record<string, unknown>[]; cursor: number; more: boolean; reset: boolean };
+type Page = { rows: Record<string, unknown>[]; cursor: string; more: boolean; reset: boolean };
 
 async function push(path: string, bearer: string, rows: unknown[], envBindings = bindings()) {
   const response = await call("POST", path, bearer, { rows }, envBindings);
   return { status: response.status, body: (await response.json()) as { results: { id: string; outcome: string }[] } & { error?: string } };
 }
-async function pull(path: string, bearer: string, cursor = 0, limit?: number, envBindings = bindings()) {
+async function pull(path: string, bearer: string, cursor = "0", limit?: number, envBindings = bindings()) {
   const query = `?cursor=${cursor}${limit ? `&limit=${limit}` : ""}`;
   const response = await call("GET", `${path}${query}`, bearer, undefined, envBindings);
   return { status: response.status, body: (await response.json()) as Page & { error?: string }, response };
@@ -278,7 +278,7 @@ describe("isolation: rows are scoped by the session's user ID", () => {
 
     // B reads: nothing of A's, from any cursor.
     for (const path of PATHS.slice(1)) {
-      for (const cursor of [0, 1, 2]) {
+      for (const cursor of ["0", "1", "2", "2.0"]) {
         const page = await pull(path, b.bearer, cursor);
         expect(page.status).toBe(200);
         expect(page.body.rows, `${path} ${cursor}`).toEqual([]);
@@ -426,7 +426,7 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     const rows = Array.from({ length: 7 }, (_, i) => item(uuid(), T0 + i, { title: `line ${i}` }));
     await push("/v1/sync/list-items", bearer, rows);
     const seen: string[] = [];
-    let cursor = 0;
+    let cursor = "0";
     for (let guard = 0; guard < 10; guard++) {
       const page = await pull("/v1/sync/list-items", bearer, cursor, 3);
       seen.push(...page.body.rows.map((row) => String(row.id)));
@@ -438,9 +438,9 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
 
   it("answers reset to a cursor ahead of anything the account has written", async () => {
     const { bearer } = await account();
-    expect((await pull("/v1/sync/sites", bearer, 5)).body).toEqual({ rows: [], cursor: 0, more: false, reset: true });
+    expect((await pull("/v1/sync/sites", bearer, "5")).body).toEqual({ rows: [], cursor: "0", more: false, reset: true });
     await push("/v1/sync/sites", bearer, [await site("https://news.example.com/", T0)]);
-    expect((await pull("/v1/sync/sites", bearer, 999)).body.reset).toBe(true);
+    expect((await pull("/v1/sync/sites", bearer, "999.0")).body.reset).toBe(true);
   });
 
   it("drops tombstones past the table's limit, oldest first, and resets a cursor older than the dropped ones", async () => {
@@ -457,15 +457,40 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     expect(dead).toHaveLength(cap);
     expect(dead.map((row) => row.id).sort()).toEqual(ids.slice(3).sort());
     const [state] = await db().select().from(syncState).where(eq(syncState.userId, userId));
-    expect(state!.calendarLinksFloor).toBeGreaterThan(afterFirst.body.cursor);
+    expect(state!.calendarLinksFloor).toBeGreaterThan(Number(afterFirst.body.cursor.split(".")[0]));
     // The phone that pulled before the dropped tombstones must start again.
     expect((await pull("/v1/sync/calendar-links", bearer, afterFirst.body.cursor)).body.reset).toBe(true);
     // From 0 it gets the live row and the kept tombstones.
-    const full = await pull("/v1/sync/calendar-links", bearer, 0, 200);
+    const full = await pull("/v1/sync/calendar-links", bearer, "0", 200);
     expect(full.body.reset).toBe(false);
     expect(full.body.rows.filter((row) => row.deleted === false)).toHaveLength(1);
     // Other tables' cursors are not affected.
     expect(state!.listItemsFloor).toBe(0);
+  });
+
+  it("a pull from \"0\" after tombstones were dropped runs to the end over many pages, and its last cursor holds", async () => {
+    const { bearer } = await account();
+    const live = [item(uuid(), T0, { title: "a" }), item(uuid(), T0, { title: "b" }), item(uuid(), T0, { title: "c" })];
+    await push("/v1/sync/list-items", bearer, live);
+    const old = uuid();
+    await push("/v1/sync/list-items", bearer, [tombstone(old, T0)]);
+    await env.DB.prepare("UPDATE sync_list_items SET changed_at = ?1 WHERE id = ?2").bind(Date.now() - TOMBSTONE_MAX_AGE_MS - MINUTE, old).run();
+    // The purging push applies nothing (stale), so no row is newer than the dropped tombstone.
+    expect((await push("/v1/sync/list-items", bearer, [{ ...live[0]!, updatedAt: T0 - 1 }])).body.results[0]!.outcome).toBe("stale");
+    const seen: string[] = [];
+    let cursor = "0";
+    for (let guard = 0; guard < 10; guard++) {
+      const page = await pull("/v1/sync/list-items", bearer, cursor, 2);
+      expect(page.body.reset, `page ${guard}`).toBe(false);
+      seen.push(...page.body.rows.map((row) => String(row.id)));
+      cursor = page.body.cursor;
+      if (!page.body.more) break;
+    }
+    expect(seen.sort()).toEqual(live.map((row) => row.id).sort());
+    // The last cursor sits below the floor, and the next pull continues it.
+    expect((await pull("/v1/sync/list-items", bearer, cursor)).body).toEqual({ rows: [], cursor, more: false, reset: false });
+    // A cursor without the floor (or with an older one) is reset.
+    expect((await pull("/v1/sync/list-items", bearer, cursor.split(".")[0])).body.reset).toBe(true);
   });
 
   it("drops tombstones older than 90 days at the next push", async () => {
@@ -476,6 +501,22 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     await push("/v1/sync/list-items", bearer, [item(uuid(), T0)]);
     const rows = await db().select().from(syncListItems).where(eq(syncListItems.userId, userId));
     expect(rows.map((row) => row.id)).not.toContain(old);
+  });
+});
+
+describe("on a lapse sync pauses and the server keeps the rows", () => {
+  it("refuses while lapsed, and gives the same rows back after a renewal", async () => {
+    const { bearer, userId, row } = await account();
+    const id = uuid();
+    await push("/v1/sync/list-items", bearer, [item(id, T0, { title: "kept" })]);
+    await push("/v1/sync/calendar-links", bearer, [link(id, T0)]);
+    await db().update(entitlements).set({ state: "expired", expiresAt: Date.now() - HOUR }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
+    for (const path of PATHS) expect((await call("GET", path, bearer)).status, path).toBe(403);
+    expect((await call("POST", "/v1/sync/list-items", bearer, { rows: [tombstone(id, T0 + 1)] })).status).toBe(403);
+    expect(await db().select().from(syncListItems).where(eq(syncListItems.userId, userId))).toHaveLength(1);
+    await db().update(entitlements).set({ state: "active", expiresAt: Date.now() + DAY }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
+    expect((await pull("/v1/sync/list-items", bearer)).body.rows).toEqual([{ id, updatedAt: T0, deleted: false, kind: "do", title: "kept", isDone: false, createdAt: T0 }]);
+    expect((await pull("/v1/sync/calendar-links", bearer)).body.rows[0]).toMatchObject({ id, url: SECRET_LINK, deleted: false });
   });
 });
 
@@ -548,7 +589,8 @@ describe("bounds", () => {
       ["/v1/sync/settings", { zip: { value: "1234", updatedAt: T0 } }],
       ["/v1/sync/settings", { voiceIdentifier: { value: "x", updatedAt: T0 } }],
       ["/v1/sync/settings", { hudHue: { value: 400, updatedAt: T0 } }],
-      ["/v1/sync/settings", { aiMode: { value: "always", updatedAt: T0 } }],
+      ["/v1/sync/settings", { aiMode: { value: "ai_search", updatedAt: T0 } }],
+      ["/v1/sync/settings", { aiInterests: { value: "tide pools", updatedAt: T0 } }],
     ];
     for (const [path, body] of cases) {
       const response = await call("POST", path, bearer, body);
@@ -558,7 +600,7 @@ describe("bounds", () => {
     // Not JSON, or not sent as JSON.
     expect((await call("POST", "/v1/sync/list-items", bearer, "{nope")).status).toBe(400);
     expect((await call("POST", "/v1/sync/list-items", bearer, JSON.stringify({ rows: [item(id, T0)] }), bindings(), { "content-type": "text/plain" })).status).toBe(400);
-    for (const query of ["?cursor=-1", "?cursor=abc", "?limit=0", "?limit=201", "?cursor=01"]) {
+    for (const query of ["?cursor=-1", "?cursor=abc", "?limit=0", "?limit=201", "?cursor=01", "?cursor=1.2.3", "?cursor=1.", "?cursor=1.01"]) {
       expect((await call("GET", `/v1/sync/list-items${query}`, bearer)).status, query).toBe(400);
     }
     for (const table of [syncListItems, syncCalendarLinks, syncSites, syncSavedItems, syncSettings]) expect(await db().select().from(table)).toEqual([]);
@@ -647,12 +689,12 @@ describe("calendar links: encrypted at rest, never logged, never in an error", (
       const written = await push("/v1/sync/calendar-links", bearer, [link(uuid(), T0)], envBindings);
       expect(written.status, String(bad)).toBe(503);
       expect(written.body).toEqual({ error: "sync_unavailable", message: "Sync is not available right now. Try again later" });
-      expect((await pull("/v1/sync/calendar-links", bearer, 0, undefined, envBindings)).status).toBe(503);
+      expect((await pull("/v1/sync/calendar-links", bearer, "0", undefined, envBindings)).status).toBe(503);
       expect((await push("/v1/sync/list-items", bearer, [item(uuid(), T0)], envBindings)).status).toBe(200);
     }
     // Another (well-formed) key cannot read what the first wrote.
     const other = bindings({ SYNC_ENCRYPTION_KEY: btoa("z".repeat(32)) });
-    expect((await pull("/v1/sync/calendar-links", bearer, 0, undefined, other)).status).toBe(503);
+    expect((await pull("/v1/sync/calendar-links", bearer, "0", undefined, other)).status).toBe(503);
     // Only the one live link was written; the refused pushes stored nothing.
     expect((await pull("/v1/sync/calendar-links", bearer)).body.rows).toHaveLength(1);
   });
@@ -675,18 +717,12 @@ describe("settings: each key merged by its own time", () => {
     // Another phone changed only the hue, later, and the zip earlier.
     const second = await call("POST", "/v1/sync/settings", bearer, { zip: { value: "90210", updatedAt: T0 - 1 }, hudHue: { value: 200, updatedAt: T0 + 1 } });
     expect(await second.json()).toEqual({ results: [{ key: "zip", outcome: "stale" }, { key: "hudHue", outcome: "applied" }] });
-    await call("POST", "/v1/sync/settings", bearer, {
-      aiMode: { value: "ai_search", updatedAt: T0 },
-      aiInterests: { value: "tide pools, telescopes", updatedAt: T0 },
-      hudLightness: { value: null, updatedAt: T0 },
-    });
+    await call("POST", "/v1/sync/settings", bearer, { hudLightness: { value: null, updatedAt: T0 } });
     const pulled = await call("GET", "/v1/sync/settings", bearer);
     expect(pulled.headers.get("cache-control")).toBe("no-store");
     expect(await pulled.json()).toEqual({
       zip: { value: "10001", updatedAt: T0 },
       hudHue: { value: 200, updatedAt: T0 + 1 },
-      aiMode: { value: "ai_search", updatedAt: T0 },
-      aiInterests: { value: "tide pools, telescopes", updatedAt: T0 },
       hudLightness: { value: null, updatedAt: T0 },
     });
   });

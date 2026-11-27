@@ -41,10 +41,11 @@
 // - Tombstones per account and table: at most the table's live limit, and
 //   none older than 90 days (server time of the write). Past that the oldest
 //   are dropped in the same batch as each push, and the table's floor in
-//   `sync_state` rises to the highest revision dropped. A phone whose cursor
-//   is below the floor (it has been away longer than the tombstones last) is
-//   told `reset` and pulls the table again from 0, then removes every synced
-//   row it holds that the full pull did not return.
+//   `sync_state` rises to the highest revision dropped. A phone's cursor
+//   carries the floor it was given; when the floor has risen past the
+//   phone's revision since (it has been away longer than the tombstones
+//   last), the phone is told `reset` and pulls the table again from "0", then
+//   removes every synced row it holds that the full pull did not return.
 // - At most 100 rows per push (and the 64 KB body cap in app.ts), at most 200
 //   rows per pull page. Field sizes are checked by the route (src/routes/
 //   sync.ts).
@@ -188,18 +189,46 @@ export async function pushRows(d1: D1Database, name: SyncTableName, userId: stri
 }
 
 /**
- * One page of `userId`'s rows changed after `cursor` (a revision), oldest
- * first. `reset` when the cursor cannot be continued (below the table's
- * floor, or ahead of anything this account has written): no rows, cursor 0,
- * and the phone pulls again from 0. Never throws anything but SyncStoreError.
+ * Where a phone is in one table: the highest revision it has pulled, and the
+ * table's floor when it pulled it. Sent and answered as one opaque string,
+ * `<revision>.<floor>` ("0" to start).
+ */
+export type PullCursor = { revision: number; floor: number };
+
+const CURSOR_PATTERN = /^(0|[1-9]\d{0,14})(?:\.(0|[1-9]\d{0,14}))?$/;
+
+/** The cursor in a request, or null when it is not one. "0" and a bare revision mean floor 0. */
+export function parseCursor(text: string): PullCursor | null {
+  const match = CURSOR_PATTERN.exec(text);
+  if (!match) return null;
+  const revision = Number(match[1]);
+  const floor = Number(match[2] ?? "0");
+  return Number.isSafeInteger(revision) && Number.isSafeInteger(floor) ? { revision, floor } : null;
+}
+
+export const formatCursor = (cursor: PullCursor) => (cursor.revision === 0 && cursor.floor === 0 ? "0" : `${cursor.revision}.${cursor.floor}`);
+
+/**
+ * One page of `userId`'s rows changed after `cursor`, oldest first.
+ *
+ * `reset` when the cursor cannot be continued: no rows, cursor "0", and the
+ * phone pulls the table again from "0". That is when the cursor is ahead of
+ * anything this account has written, or when tombstones the phone has not
+ * seen were dropped since its cursor was given: its revision is below the
+ * table's floor AND the floor has risen since (the floor in the cursor
+ * differs). A cursor below an unchanged floor is fine: it comes from a pull
+ * that started at "0" after those tombstones were dropped (the pages of such
+ * a pull, and its last cursor, are below the floor whenever the newest rows
+ * are older than the dropped tombstones), and such a pull already holds
+ * everything that is left. Never throws anything but SyncStoreError.
  */
 export async function pullRows(
   d1: D1Database,
   name: SyncTableName,
   userId: string,
-  cursor: number,
+  cursor: PullCursor,
   limit: number,
-): Promise<{ reset: boolean; rows: StoredRow[]; cursor: number; more: boolean }> {
+): Promise<{ reset: boolean; rows: StoredRow[]; cursor: PullCursor; more: boolean }> {
   const spec = SYNC_TABLES[name];
   let state: D1Result<{ revision: number; floor: number }>;
   let found: D1Result<Record<string, SqlValue>>;
@@ -209,7 +238,7 @@ export async function pullRows(
       d1.prepare(`SELECT revision, ${spec.floor} AS floor FROM sync_state WHERE user_id = ?1`).bind(userId),
       d1
         .prepare(`SELECT id, updated_at, deleted_at, revision, ${spec.columns.join(", ")} FROM ${spec.table} WHERE user_id = ?1 AND revision > ?2 ORDER BY revision LIMIT ?3`)
-        .bind(userId, cursor, limit),
+        .bind(userId, cursor.revision, limit),
     ])) as [D1Result<{ revision: number; floor: number }>, D1Result<Record<string, SqlValue>>];
   } catch {
     throw new SyncStoreError();
@@ -217,7 +246,10 @@ export async function pullRows(
   const current = state.results[0];
   const revision = current?.revision ?? 0;
   const floor = current?.floor ?? 0;
-  if (cursor > revision || (cursor > 0 && cursor < floor)) return { reset: true, rows: [], cursor: 0, more: false };
+  const start = cursor.revision === 0;
+  if (cursor.revision > revision || (!start && cursor.revision < floor && cursor.floor !== floor)) {
+    return { reset: true, rows: [], cursor: { revision: 0, floor: 0 }, more: false };
+  }
   const rows: StoredRow[] = found.results.map((row) => ({
     id: String(row.id),
     updatedAt: Number(row.updated_at),
@@ -226,13 +258,19 @@ export async function pullRows(
     values: Object.fromEntries(spec.columns.map((column) => [column, row[column] ?? null])),
   }));
   const last = rows.at(-1);
-  return { reset: false, rows, cursor: last ? last.revision : cursor, more: rows.length === limit };
+  return { reset: false, rows, cursor: { revision: last ? last.revision : cursor.revision, floor }, more: rows.length === limit };
 }
 
 // ───────────────────────── settings ─────────────────────────
 
-/** The settings that sync, by key. Anything else on the phone stays on the phone (see src/routes/sync.ts). */
-export const SYNCED_SETTING_KEYS = ["zip", "aiMode", "aiInterests", "hudHue", "hudLightness"] as const;
+/**
+ * The settings that sync, by key. Anything else on the phone stays on the
+ * phone (see src/routes/sync.ts). The AI mode and the interests text are left
+ * out until the user decides (the conservative choice: the server does not
+ * hold the person's interests at rest); adding one is an entry here and a
+ * value rule in the route.
+ */
+export const SYNCED_SETTING_KEYS = ["zip", "hudHue", "hudLightness"] as const;
 export type SyncedSettingKey = (typeof SYNCED_SETTING_KEYS)[number];
 
 export type SettingWrite = { key: SyncedSettingKey; value: unknown; updatedAt: number };

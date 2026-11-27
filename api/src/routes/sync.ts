@@ -14,7 +14,9 @@ import {
   MAX_PUSH_ROWS,
   SYNCED_SETTING_KEYS,
   SYNC_TABLES,
+  formatCursor,
   heldToServerClock,
+  parseCursor,
   pullRows,
   pullSettings,
   pushRows,
@@ -52,6 +54,9 @@ import {
 // - Google Calendar: the refresh token stays in the phone's Keychain, the
 //   connection state and the chosen calendars stay on the phone (each phone
 //   connects itself; a token on the server would be a credential to Google).
+// - The settings `aiModeRaw` and `aiInterestsText`, until the user decides
+//   (the conservative choice: the server does not keep the person's
+//   interests at rest; AI search sends them with each search instead).
 // - The settings `voiceIdentifier` (voices are installed per phone),
 //   `aiLastSentAt`, `aiKeyRefused`, `aiLastProblemRaw` (this phone's own
 //   search state), and `aiProviderRaw` and `aiDailyCap` (gone with AI search
@@ -296,11 +301,11 @@ function pullAnswerSchema(collection: Collection) {
   return z
     .object({
       rows: z.array(pullRowSchema(collection)).openapi({ description: "Rows changed after the cursor, in the server's order of writes" }),
-      cursor: z.number().int().openapi({ description: "Send this as cursor next time. Unchanged when nothing has changed" }),
+      cursor: z.string().openapi({ description: "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed", example: "42.0" }),
       more: z.boolean().openapi({ description: "True when this page is full: ask again at once with the new cursor" }),
       reset: z.boolean().openapi({
         description:
-          "True when the cursor cannot be continued (this phone has been away longer than deletions are kept, 90 days, or the server holds less than the cursor says): no rows; pull again from cursor 0 to the end, then remove every synced row of this collection the full pull did not return",
+          "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end, then remove every synced row of this collection the full pull did not return",
       }),
     })
     .openapi(`Sync${collection.title}Page`);
@@ -309,9 +314,9 @@ function pullAnswerSchema(collection: Collection) {
 const PullQuerySchema = z.object({
   cursor: z
     .string()
-    .regex(/^(0|[1-9]\d{0,14})$/)
+    .refine((text) => parseCursor(text) !== null)
     .optional()
-    .openapi({ param: { name: "cursor", in: "query" }, description: "The cursor of the last page pulled; 0 or left out for everything", example: "0" }),
+    .openapi({ param: { name: "cursor", in: "query" }, description: "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning", example: "0" }),
   limit: z
     .string()
     .regex(/^[1-9]\d{0,2}$/)
@@ -362,7 +367,7 @@ for (const collection of COLLECTIONS) {
     request: { query: PullQuerySchema },
     responses: {
       200: { description: "One page of changes", content: { "application/json": { schema: PullAnswer } } },
-      400: errorResponse("invalid_request: a cursor or limit that is not a whole number in range"),
+      400: errorResponse("invalid_request: a cursor that is not one the server gives, or a limit that is not a whole number from 1 to 200"),
       ...commonResponses(collection.encrypted === true),
     },
   });
@@ -390,9 +395,9 @@ for (const collection of COLLECTIONS) {
     const userId = sessionUser(c);
     if (!userId) return c.json(UNAUTHORIZED, 401);
     const query = c.req.valid("query") as { cursor?: string; limit?: string };
-    const cursor = Number(query.cursor ?? "0");
+    const cursor = parseCursor(query.cursor ?? "0");
     const limit = Number(query.limit ?? String(DEFAULT_PULL_ROWS));
-    if (!Number.isSafeInteger(cursor) || !Number.isInteger(limit) || limit < 1 || limit > MAX_PULL_ROWS) return c.json(INVALID_REQUEST, 400);
+    if (!cursor || !Number.isInteger(limit) || limit < 1 || limit > MAX_PULL_ROWS) return c.json(INVALID_REQUEST, 400);
     let key: CryptoKey | null = null;
     if (collection.encrypted) {
       key = await calendarLinkKey(c.env);
@@ -415,7 +420,7 @@ for (const collection of COLLECTIONS) {
       console.error("sync: a stored calendar link could not be decrypted");
       return c.json(SYNC_UNAVAILABLE, 503);
     }
-    return c.json({ rows, cursor: page.cursor, more: page.more, reset: page.reset } as never, 200);
+    return c.json({ rows, cursor: formatCursor(page.cursor), more: page.more, reset: page.reset } as never, 200);
   });
 
   sync.openapi(pushRoute, async (c) => {
@@ -506,8 +511,6 @@ const SETTING_VALUES: Record<SyncedSettingKey, z.ZodType> = {
     .regex(/^\d{5}$/)
     .nullable()
     .openapi({ description: "The 5-digit US zip Today follows; null when the person removed it" }),
-  aiMode: z.string().regex(/^(my_list|ai_search)$/).nullable().openapi({ description: "my_list (Use My List) or ai_search (Let AI Search); null is Use My List. (A pattern rather than an enum, because the value may be null.) Only a choice: AI search itself is gated by the server" }),
-  aiInterests: text(0, 4000).nullable().openapi({ description: "The interests text as typed, at most 4000 UTF-16 units; null when none" }),
   hudHue: z.number().min(0).max(360).nullable().openapi({ description: "The HUD accent's hue in degrees (0 to 360); null is the default orange-red" }),
   hudLightness: z.number().min(0).max(1).nullable().openapi({ description: "How far the accent is mixed toward white, 0 to 1; null is 0" }),
 };
@@ -542,7 +545,7 @@ const SettingsPushAnswerSchema = z
   .openapi("SyncSettingsPushAnswer");
 
 const SETTINGS_DESCRIPTION =
-  "The settings that follow the person across phones: zip, aiMode, aiInterests, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced";
+  "The settings that follow the person across phones: zip, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced, nor (until decided) the AI mode and interests";
 
 sync.openapi(
   createRoute({
