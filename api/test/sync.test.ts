@@ -281,6 +281,17 @@ describe("a row that looks lapsed is re-checked with Apple before sync refuses",
     expect(outbound.appleCalls).toHaveLength(1);
   });
 
+  it("the same for an answer naming the row that the record refuses (a product this API does not know) (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bearer, userId, row } = await account(lapsedShape());
+    const outbound = stubApple((id) => appleAnswer({ originalTransactionId: id, productId: "technology.artisan.seasign.lifetime", expiresAt: Date.now() + 30 * DAY }));
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
+    expect(outbound.appleCalls).toHaveLength(1);
+    const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
+    expect(stored).toEqual({ ...row!, confirmedAt: stored!.confirmedAt });
+  });
+
   it("a later answer from Apple, through the link route's record, makes the row active again (task 233)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { bearer, userId, row } = await account(lapsedShape());
