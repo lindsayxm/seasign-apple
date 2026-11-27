@@ -307,6 +307,50 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(gate.popupKind == .unknown)
     }
 
+    /// Nothing is bought while a re-read started by TRY AGAIN is running,
+    /// even once its wait has outlasted the patience and freed the button
+    /// (task 220's review): a Free popup whose products had failed to load
+    /// gets them on TRY AGAIN while the subscription read hangs; SUBSCRIBE
+    /// does nothing until that read lands.
+    @Test func nothingIsBoughtWhileATryAgainReadIsRunning() async {
+        let store = GatedSubscriptionStore()
+        let model = SubscriptionModel(store: store)
+        let launch = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(0) })
+        store.answer(0, with: FixedSubscriptionStore.reading(for: .free))
+        _ = await launch.value
+        let storefront = ScriptedStorefront()
+        storefront.offers = StoreOffers(base: nil, ai: nil)
+        // Cancelled, so a purchase that does start reads nothing afterwards
+        // (every read of this store waits for the test).
+        storefront.purchaseOutcome = .cancelled
+        let gate = UpgradeModel(subscription: model, storefront: storefront, patience: .milliseconds(100))
+        await gate.loadOffer()
+        #expect(gate.offer == .unavailable)
+        #expect(gate.mayBuy(.base))
+
+        storefront.offers = StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: StoreOffer(displayPrice: "$5.99"))
+        let retry = Task { await gate.tryAgain() }
+        #expect(await pollUntil { store.isWaiting(1) })
+        // The patience runs out: the button is free, the products loaded,
+        // the popup still shows the earlier Free answer.
+        #expect(await pollUntil { gate.busy == nil && gate.offer == Self.bothOffers })
+        #expect(gate.popupKind == .free)
+        #expect(gate.rereadsInFlight == 1)
+        #expect(!gate.mayBuy(.base) && !gate.mayBuy(.ai))
+        await gate.upgrade(to: .base, Self.refused)
+        await gate.upgrade(to: .ai, Self.refused)
+        #expect(storefront.purchases == 0)
+
+        // Once the read lands, buying is possible again on its answer.
+        store.answer(1, with: FixedSubscriptionStore.reading(for: .free))
+        await retry.value
+        #expect(gate.rereadsInFlight == 0)
+        #expect(gate.mayBuy(.base))
+        await gate.upgrade(to: .base, Self.refused)
+        #expect(storefront.purchases == 1)
+    }
+
     /// No product, no price: never a hard-coded one, and nothing to buy.
     @Test(arguments: [SettingsGate.PopupKind.free, .lapsed])
     func aProductThatWillNotLoadShowsNoPrice(_ kind: SettingsGate.PopupKind) {

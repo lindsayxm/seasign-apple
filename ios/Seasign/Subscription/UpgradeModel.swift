@@ -36,6 +36,11 @@ final class UpgradeModel {
     @ObservationIgnored private var tryAgainCount = 0
     /// What is running: the popup's buttons wait while it is set.
     private(set) var busy: Busy?
+    /// TRY AGAIN re-reads still running, including ones whose wait has
+    /// outlasted `patience` (`busy` is then cleared so TRY AGAIN can be
+    /// tapped again). Nothing is bought while any is running: the answer
+    /// on screen is the one being checked again (task 220's review).
+    private(set) var rereadsInFlight = 0
     /// A line about the last purchase or restore.
     private(set) var note: UpgradeNote?
 
@@ -169,6 +174,8 @@ final class UpgradeModel {
         note = nil
         offer = .loading
         tryAgainCount += 1
+        rereadsInFlight += 1
+        defer { rereadsInFlight -= 1 }
         let tap = tryAgainCount
         let watch = Task { [weak self, patience] in
             try? await Task.sleep(for: patience)
@@ -190,9 +197,10 @@ final class UpgradeModel {
     /// or Lapsed; the AI tier also for a 2.99 subscriber (an upgrade). Never
     /// for Unknown (it may be a subscriber), an AI subscriber, a subscriber
     /// whose tier is not known or in doubt (entries that disagree, task
-    /// 220), or before any read has landed.
+    /// 220), before any read has landed, or while a TRY AGAIN re-read is
+    /// still running.
     func mayBuy(_ tier: SubscriptionTier) -> Bool {
-        guard hasAnswered, !tierInDoubt else { return false }
+        guard hasAnswered, !tierInDoubt, rereadsInFlight == 0 else { return false }
         switch standing {
         case .free, .lapsed: return true
         case .base: return tier == .ai
