@@ -4,8 +4,9 @@ import Testing
 
 @testable import Seasign
 
-/// Subscribed, not signed in: what every test that needs AI injects.
-let subscribedAccess = SubscriptionAccess(state: .subscribed, isSignedIn: false)
+/// Subscribed on the AI tier, not signed in: what every test that needs AI
+/// injects. Said explicitly: no tier is a default (task 229).
+let aiTierAccess = SubscriptionAccess(standing: .ai, isSignedIn: false)
 
 /// A subscription the tests set by hand, answered from the start. For the
 /// tests that are not about the subscription; the rule's own tests use the
@@ -17,8 +18,8 @@ final class TestSubscription: SubscriptionSource {
     private(set) var reads = 0
     private var handlers: [@MainActor (SubscriptionAccess) -> Void] = []
 
-    init(_ state: SubscriptionState) {
-        access = SubscriptionAccess(state: state, isSignedIn: false)
+    init(_ standing: SubscriptionStanding) {
+        access = SubscriptionAccess(standing: standing, isSignedIn: false)
     }
 
     func refresh() async -> SubscriptionAccess {
@@ -45,8 +46,9 @@ private final class RuleClock: @unchecked Sendable {
     func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
 }
 
-/// THE HARD RULE (task 216): no AI unless Subscribed. No `POST /v1/discover`
-/// is sent for a free, lapsed or unknown subscription, by any path; the
+/// THE HARD RULE (task 216): no AI unless Subscribed; since task 229 also
+/// only on the AI tier. No `POST /v1/discover` is sent for a free, 2.99
+/// (`base`), lapsed or unknown subscription, by any path; the
 /// toggle cannot move to Let AI Search; AI-found items leave Today and
 /// History; while not Subscribed the toggle shows Use My List, and the
 /// stored choice is left as it was, so it applies again once a read says
@@ -58,7 +60,8 @@ private final class RuleClock: @unchecked Sendable {
     private let stub = DiscoverStub()
     private let feedStub = FeedStub()
 
-    nonisolated static let notSubscribed: [SubscriptionState] = [.free, .lapsed, .unknown]
+    /// Every standing that must not run AI: the 2.99 tier included.
+    nonisolated static let notSubscribed: [SubscriptionStanding] = [.free, .base, .lapsed, .unknown]
 
     private struct Setup {
         var context: ModelContext
@@ -72,14 +75,14 @@ private final class RuleClock: @unchecked Sendable {
     /// model, whose store first answers `state`. `read`: whether that first
     /// read has landed before the AI model is built.
     private func setup(
-        _ state: SubscriptionState = .subscribed,
+        _ standing: SubscriptionStanding = .ai,
         context: ModelContext? = nil,
         read: Bool = true,
         on: Bool = true,
         cap: Int = 3
     ) async throws -> Setup {
         let context = try context ?? inMemoryContext()
-        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: state))
+        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: standing))
         let subscription = SubscriptionModel(store: store)
         if read { await subscription.refresh() }
         let (feed, ai) = model(context: context, subscription: subscription)
@@ -108,54 +111,67 @@ private final class RuleClock: @unchecked Sendable {
         try context.fetch(FetchDescriptor<Settings>()).first?.aiModeRaw
     }
 
-    private static func message(for state: SubscriptionState) -> String {
-        switch state {
+    private static func message(for standing: SubscriptionStanding) -> String {
+        switch standing {
         case .free: "AI search needs a subscription."
         case .lapsed: "AI search is off because your subscription isn't active."
-        case .unknown, .subscribed: "AI search waits until your subscription can be checked."
+        case .base: "AI search is part of the plan with AI search."
+        case .unknown, .ai: "AI search waits until your subscription can be checked."
         }
     }
 
     // MARK: The pure rule
 
-    @Test func theRuleAllowsOnlySubscribed() {
+    /// The one rule: Subscribed AND the AI tier. Every state with every
+    /// tier (nil included), signed in or not: only that pair says yes. The
+    /// 2.99 tier says no while Subscribed, so this fails if the tier check
+    /// is removed.
+    @Test func theRuleAllowsOnlySubscribedOnTheAITier() {
         for state in SubscriptionState.allCases {
-            for signedIn in [false, true] {
-                let access = SubscriptionAccess(state: state, isSignedIn: signedIn)
-                #expect(AIRule.mayRun(access) == (state == .subscribed))
+            for tier in [SubscriptionTier?.none, .base, .ai] {
+                for signedIn in [false, true] {
+                    let access = SubscriptionAccess(state: state, tier: tier, isSignedIn: signedIn)
+                    #expect(AIRule.mayRun(access) == (state == .subscribed && tier == .ai), "\(state) \(String(describing: tier))")
+                }
             }
         }
+        #expect(!AIRule.mayRun(SubscriptionAccess(standing: .base, isSignedIn: false)))
+        #expect(SubscriptionAccess(standing: .base, isSignedIn: false).allowsPaidFeatures)
+        // A tier is never kept on a state that is not Subscribed.
+        #expect(SubscriptionAccess(state: .lapsed, tier: .ai, isSignedIn: false).tier == nil)
+        #expect(SubscriptionAccess(state: .unknown, tier: .ai, isSignedIn: false).tier == nil)
     }
 
     @Test(arguments: notSubscribed)
-    func theGateSendsNothingUnlessSubscribed(_ state: SubscriptionState) {
-        func gate(_ state: SubscriptionState) -> SearchGate {
+    func theGateSendsNothingUnlessSubscribed(_ standing: SubscriptionStanding) {
+        func gate(_ standing: SubscriptionStanding) -> SearchGate {
             SearchGate(
-                subscription: SubscriptionAccess(state: state, isSignedIn: false),
+                subscription: SubscriptionAccess(standing: standing, isSignedIn: false),
                 mode: .aiSearch, key: .saved, interests: ["tide pools"], cap: 3, usedToday: 0,
                 lastSentAt: nil, keyRefused: false, isSearching: false
             )
         }
         let now = clock.now
-        #expect(gate(state).decide(.automatic, now: now) == .notSubscribed)
-        #expect(gate(state).decide(.manual, now: now) == .notSubscribed)
-        #expect(gate(.subscribed).decide(.automatic, now: now) == .send)
-        #expect(gate(.subscribed).decide(.manual, now: now) == .send)
+        #expect(gate(standing).decide(.automatic, now: now) == .notSubscribed)
+        #expect(gate(standing).decide(.manual, now: now) == .notSubscribed)
+        #expect(gate(.ai).decide(.automatic, now: now) == .send)
+        #expect(gate(.ai).decide(.manual, now: now) == .send)
     }
 
     /// The toggle's message says why, before anything about the key or the
     /// interests: without the subscription neither would help.
     @Test(arguments: notSubscribed)
-    func theToggleSaysWhy(_ state: SubscriptionState) throws {
-        let access = SubscriptionAccess(state: state, isSignedIn: false)
+    func theToggleSaysWhy(_ standing: SubscriptionStanding) throws {
+        let access = SubscriptionAccess(standing: standing, isSignedIn: false)
         for key in [KeyStatus.saved, .missing, .unknown] {
             for interests in [["x"], []] {
                 let precondition = AIPrecondition(subscription: access, key: key, interests: interests)
                 #expect(precondition != .ready)
-                #expect(precondition.message == Self.message(for: state))
+                #expect(precondition.message == Self.message(for: standing))
+                if standing == .base { #expect(precondition == .aiTierNeeded) }
             }
         }
-        #expect(AIPrecondition(subscription: subscribedAccess, key: .saved, interests: ["x"]) == .ready)
+        #expect(AIPrecondition(subscription: aiTierAccess, key: .saved, interests: ["x"]) == .ready)
     }
 
     // MARK: A change to not subscribed
@@ -166,7 +182,7 @@ private final class RuleClock: @unchecked Sendable {
     /// items leave Today and History but stay cached; the pill shows Use My
     /// List and cannot move; and the stored choice is untouched.
     @Test(arguments: notSubscribed)
-    func aChangeToNotSubscribedTurnsAIOffAndSendsNothing(_ state: SubscriptionState) async throws {
+    func aChangeToNotSubscribedTurnsAIOffAndSendsNothing(_ state: SubscriptionStanding) async throws {
         let s = try await setup()
         await s.ai.searchNow()
         #expect(stub.count == 1)
@@ -175,7 +191,7 @@ private final class RuleClock: @unchecked Sendable {
 
         s.store.reading = FixedSubscriptionStore.reading(for: state)
         await s.subscription.refresh()
-        #expect(s.subscription.state == state)
+        #expect(s.subscription.standing == state)
         #expect(!s.ai.isActive)
         #expect(!s.feed.showsAI)
         #expect(!s.feed.entries.contains { $0.isAI })
@@ -208,7 +224,7 @@ private final class RuleClock: @unchecked Sendable {
     /// The listener's path: a change StoreKit reports takes AI out of effect
     /// without anyone asking, and leaves the choice alone.
     @Test(arguments: notSubscribed)
-    func aChangeTheListenerHearsTurnsAIOff(_ state: SubscriptionState) async throws {
+    func aChangeTheListenerHearsTurnsAIOff(_ state: SubscriptionStanding) async throws {
         let s = try await setup()
         #expect(s.feed.showsAI)
         s.subscription.start()
@@ -225,7 +241,7 @@ private final class RuleClock: @unchecked Sendable {
     /// not always told of an expiry): the read made just before the send
     /// says so, and nothing is sent or counted. Automatic and manual.
     @Test(arguments: notSubscribed)
-    func aChangeNobodyWasToldAboutIsCaughtBeforeTheSend(_ state: SubscriptionState) async throws {
+    func aChangeNobodyWasToldAboutIsCaughtBeforeTheSend(_ state: SubscriptionStanding) async throws {
         for trigger in [SearchGate.Trigger.automatic, .manual] {
             let s = try await setup()
             #expect(s.ai.isActive)
@@ -275,7 +291,7 @@ private final class RuleClock: @unchecked Sendable {
         #expect(!feed.showsAI)
         #expect(try storedMode(first.context) == "ai_search")
 
-        store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
         await unread.refresh()
         #expect(ai.isActive)
         #expect(feed.showsAI)
@@ -290,7 +306,7 @@ private final class RuleClock: @unchecked Sendable {
     /// relaunch made in it; a relaunch whose read says Subscribed has AI in
     /// effect with nothing done by the person.
     @Test(arguments: notSubscribed)
-    func theStoredChoiceSurvivesARelaunch(_ state: SubscriptionState) async throws {
+    func theStoredChoiceSurvivesARelaunch(_ state: SubscriptionStanding) async throws {
         let first = try await setup()
         let answered = SubscriptionModel(store: ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: state)))
         await answered.refresh()
@@ -300,7 +316,7 @@ private final class RuleClock: @unchecked Sendable {
         #expect(!feed.showsAI)
         #expect(try storedMode(first.context) == "ai_search")
 
-        let back = SubscriptionModel(store: ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .subscribed)))
+        let back = SubscriptionModel(store: ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai)))
         let (feedAgain, again) = model(context: first.context, subscription: back)
         await back.refresh()
         #expect(again.isActive)
@@ -313,7 +329,7 @@ private final class RuleClock: @unchecked Sendable {
     /// While not subscribed the pill shows Use My List and a tap either way
     /// stores nothing; subscribed again, it shows the stored choice.
     @Test(arguments: notSubscribed)
-    func theToggleShowsUseMyListAndATapStoresNothing(_ state: SubscriptionState) async throws {
+    func theToggleShowsUseMyListAndATapStoresNothing(_ state: SubscriptionStanding) async throws {
         for stored in [AIMode.aiSearch, .myList] {
             let s = try await setup(on: stored == .aiSearch)
             #expect(try storedMode(s.context) == (stored == .aiSearch ? "ai_search" : nil))
@@ -326,7 +342,7 @@ private final class RuleClock: @unchecked Sendable {
             #expect(s.ai.mode == stored)
             #expect(try storedMode(s.context) == before)
 
-            s.store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+            s.store.reading = FixedSubscriptionStore.reading(for: .ai)
             await s.subscription.refresh()
             #expect(s.ai.shownMode == stored)
             #expect(s.feed.showsAI == (stored == .aiSearch))
@@ -356,7 +372,7 @@ private final class RuleClock: @unchecked Sendable {
     /// headlines show again and automatic searches resume under the usual
     /// gate and cap.
     @Test(arguments: notSubscribed)
-    func aiResumesByItselfWhenSubscribedAgain(_ state: SubscriptionState) async throws {
+    func aiResumesByItselfWhenSubscribedAgain(_ state: SubscriptionStanding) async throws {
         let s = try await setup(cap: 1)
         await s.ai.searchNow()
         #expect(stub.count == 1)
@@ -367,7 +383,7 @@ private final class RuleClock: @unchecked Sendable {
         await s.ai.refreshIfDue()
         #expect(stub.count == 1)
 
-        s.store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        s.store.reading = FixedSubscriptionStore.reading(for: .ai)
         await s.subscription.refresh()
         #expect(s.ai.isActive)
         #expect(s.ai.shownMode == .aiSearch)
@@ -393,12 +409,12 @@ private final class RuleClock: @unchecked Sendable {
         let third = Task { await ai.refreshIfDue() }
         for _ in 0..<50 { await Task.yield() }
         #expect(store.started == 2)
-        store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .subscribed))
+        store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .ai))
         await first.value
         // Dropped attempts read nothing. Any read one did start is answered,
         // so a broken guard fails on the count below instead of hanging.
         for extra in 2..<max(2, store.started) {
-            store.answer(read: extra, with: FixedSubscriptionStore.reading(for: .subscribed))
+            store.answer(read: extra, with: FixedSubscriptionStore.reading(for: .ai))
         }
         await second.value
         await third.value
@@ -417,7 +433,7 @@ private final class RuleClock: @unchecked Sendable {
         try #require(await pollUntil { store.started == 2 })
         let listener = Task { await subscription.refresh() }
         try #require(await pollUntil { store.started == 3 })
-        store.answer(read: 2, with: FixedSubscriptionStore.reading(for: .subscribed))
+        store.answer(read: 2, with: FixedSubscriptionStore.reading(for: .ai))
         await listener.value
         store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .lapsed))
         try #require(await pollUntil { stub.waitingCount >= 1 })
@@ -427,7 +443,7 @@ private final class RuleClock: @unchecked Sendable {
         // While it is in flight nothing else goes.
         let again = Task { await ai.searchNow() }
         try #require(await pollUntil { store.started == 4 })
-        store.answer(read: 3, with: FixedSubscriptionStore.reading(for: .subscribed))
+        store.answer(read: 3, with: FixedSubscriptionStore.reading(for: .ai))
         await again.value
         #expect(stub.count == 1)
         stub.release()
@@ -446,7 +462,7 @@ private final class RuleClock: @unchecked Sendable {
         try #require(await pollUntil { store.started == 3 })
         store.answer(read: 2, with: FixedSubscriptionStore.reading(for: .lapsed))
         await search.value
-        store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .subscribed))
+        store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .ai))
         await listener.value
         #expect(stub.count == 0)
         #expect(ai.usedToday == 0)
@@ -460,7 +476,7 @@ private final class RuleClock: @unchecked Sendable {
         let subscription = SubscriptionModel(store: store)
         let first = Task { await subscription.refresh() }
         try #require(await pollUntil { store.started == 1 })
-        store.answer(read: 0, with: FixedSubscriptionStore.reading(for: .subscribed))
+        store.answer(read: 0, with: FixedSubscriptionStore.reading(for: .ai))
         await first.value
         let (_, ai) = model(context: try inMemoryContext(), subscription: subscription)
         ai.setInterests("tide pools")
@@ -483,12 +499,68 @@ private final class RuleClock: @unchecked Sendable {
         #expect(ai.mode == .aiSearch)
     }
 
+    // MARK: Tiers (task 229)
+
+    /// A subscribed entry for a product this build does not know is not
+    /// Subscribed at all (Unknown, the implementer's choice) and runs no AI,
+    /// by either path; the stored choice is kept.
+    @Test func aProductThisBuildDoesNotKnowRunsNoAI() async throws {
+        let s = try await setup()
+        s.store.reading = FixedSubscriptionStore.subscribed(productID: "technology.artisan.seasign.yearly")
+        await s.ai.refreshIfDue()
+        await s.ai.searchNow()
+        #expect(s.subscription.standing == .unknown)
+        #expect(s.subscription.access.tier == nil)
+        #expect(stub.count == 0)
+        #expect(s.ai.usedToday == 0)
+        #expect(!s.ai.isActive)
+        #expect(!s.feed.showsAI)
+        #expect(try storedMode(s.context) == "ai_search")
+    }
+
+    /// A 2.99 subscriber from the start: the toggle cannot move to Let AI
+    /// Search, says the plan line, and nothing is sent by any path, even
+    /// with a key and interests set; AI-found items are hidden. Buying the
+    /// AI tier (a read that says `ai`) lets the choice be made and sent.
+    @Test func aBaseSubscriberNeverSendsUntilTheAITier() async throws {
+        let s = try await setup(.base, on: false)
+        #expect(s.subscription.state == .subscribed)
+        #expect(s.subscription.tier == .base)
+        #expect(s.subscription.allowsPaidFeatures)
+        #expect(!s.ai.setMode(.aiSearch))
+        #expect(s.ai.precondition == .aiTierNeeded)
+        #expect(s.ai.shownMode == .myList)
+        #expect(!s.ai.canSearchNow)
+        await s.ai.refreshIfDue()
+        await s.ai.searchNow()
+        #expect(stub.count == 0)
+        #expect(!s.feed.showsAI)
+
+        s.store.reading = FixedSubscriptionStore.reading(for: .ai)
+        await s.subscription.refresh()
+        #expect(s.ai.setMode(.aiSearch))
+        await s.ai.searchNow()
+        #expect(stub.count == 1)
+    }
+
+    /// Several entries that disagree on the tier are never the AI tier.
+    @Test func entriesThatDisagreeOnTheTierRunNoAI() async throws {
+        let s = try await setup()
+        let entry = { (product: String) in
+            RenewalFact(renewalState: .subscribed, isVerified: true, expirationDate: .distantFuture, productID: product)
+        }
+        s.store.reading = .statuses([entry(SubscriptionRules.aiProductID), entry(SubscriptionRules.productID)])
+        await s.ai.searchNow()
+        #expect(s.subscription.standing == .base)
+        #expect(stub.count == 0)
+    }
+
     // MARK: Saved
 
     /// An AI-found article the person saved stays in Saved after a lapse:
     /// it is already fetched and costs nothing to show (the user, 2026-11-24).
     @Test(arguments: notSubscribed)
-    func savedAIFoundArticlesStayListed(_ state: SubscriptionState) async throws {
+    func savedAIFoundArticlesStayListed(_ state: SubscriptionStanding) async throws {
         let s = try await setup()
         await s.ai.searchNow()
         let found = try #require(s.feed.entries.first{ $0.isAI })
@@ -510,8 +582,8 @@ private final class RuleClock: @unchecked Sendable {
     /// store answering anything but Subscribed, no discover request is sent
     /// by any path; the moment it answers Subscribed, one is.
     @Test(arguments: notSubscribed)
-    func theProductionWiringSendsNothingUnlessSubscribed(_ state: SubscriptionState) async throws {
-        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .subscribed))
+    func theProductionWiringSendsNothingUnlessSubscribed(_ state: SubscriptionStanding) async throws {
+        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
         let wiring = SeasignApp.productionSubscription(realStore: store, storefront: DebugStorefront())
         #expect(wiring.ai === wiring.real)
         #expect(wiring.gate.subscription === wiring.real)
@@ -537,7 +609,7 @@ private final class RuleClock: @unchecked Sendable {
         #expect(ai.shownMode == .myList)
         #expect(try storedMode(context) == AIMode.aiSearch.rawValue)
 
-        store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
         await ai.searchNow()
         #expect(stub.count == 1)
         await wiring.real.stop()
@@ -547,7 +619,7 @@ private final class RuleClock: @unchecked Sendable {
     /// state, in its store in memory.
     @Test func theAISampleFollowsTheDebugSubscription() async throws {
         let context = try inMemoryContext()
-        let lapsed = SubscriptionModel(store: FixedSubscriptionStore(state: .lapsed))
+        let lapsed = SubscriptionModel(store: FixedSubscriptionStore(standing: .lapsed))
         let samples = SeasignApp.debugSamples(
             feed: FeedModel(context: context), saved: SavedModel(context: context),
             subscription: lapsed, showFeed: true, showSaved: false, showAI: true

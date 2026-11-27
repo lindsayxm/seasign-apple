@@ -63,8 +63,8 @@ struct UpgradePopupView: View {
             if content.showsDescription {
                 HUDNote(text: UpgradeWords.description)
             }
-            if let price = content.priceLine {
-                Text(verbatim: price)
+            if let renewal = content.renewalLine {
+                Text(verbatim: renewal)
                     .hudText(.note)
                     .foregroundStyle(Palette.white)
                     .fixedSize(horizontal: false, vertical: true)
@@ -111,15 +111,10 @@ struct UpgradePopupView: View {
     private func view(for button: PopupButton) -> some View {
         let busy = gate.busy
         switch button {
-        case .upgradeNow:
-            Button {
-                Task { await gate.upgrade { product in try await purchase(product) } }
-            } label: {
-                Text(caps: busy == .purchasing ? UpgradeWords.purchasing : UpgradeWords.upgradeNow)
-            }
-            .buttonStyle(.hudFilled)
-            .disabled(busy != nil)
-            .padding(.bottom, 8)
+        case .subscribe(let price):
+            purchaseButton(.base, title: UpgradeWords.subscribe(price))
+        case .subscribeWithAI(let price):
+            purchaseButton(.ai, title: UpgradeWords.subscribeWithAI(price))
         case .tryAgain:
             Button {
                 Task { await gate.tryAgain() }
@@ -148,6 +143,57 @@ struct UpgradePopupView: View {
             Text(caps: title)
         }
         .buttonStyle(.hudLink)
+    }
+
+    private func purchaseButton(_ tier: SubscriptionTier, title: String) -> some View {
+        Button {
+            Task { await gate.upgrade(to: tier) { product, options in try await purchase(product, options: options) } }
+        } label: {
+            Text(caps: gate.busy == .purchasing(tier) ? UpgradeWords.purchasing : title)
+        }
+        .buttonStyle(.hudFilled)
+        .disabled(gate.busy != nil)
+        .padding(.bottom, 8)
+    }
+}
+
+/// ADD AI SEARCH in Settings' AI section (task 229): a 2.99 subscriber sees
+/// the 5.99 plan's line with its own price and buys the AI product (an
+/// upgrade) through the same gate and storefront as the popup. Shown only
+/// when `UpgradeModel.aiPlanUpsell` says so; nothing for anyone else.
+struct AIPlanUpsellView: View {
+    let upsell: AIPlanUpsell
+    @Environment(UpgradeModel.self) private var gate
+    @Environment(\.purchase) private var purchase
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HUDNote(text: upsell.line, warning: true)
+            if upsell.storeUnreachable {
+                HUDNote(text: UpgradeWords.storeUnreachable, warning: true)
+                Button {
+                    Task { await gate.loadOffer() }
+                } label: {
+                    Text(caps: UpgradeWords.tryAgain)
+                }
+                .buttonStyle(.hudLink)
+            }
+            if upsell.showsAddAISearch {
+                Button {
+                    Task { await gate.upgrade(to: .ai) { product, options in try await purchase(product, options: options) } }
+                } label: {
+                    Text(caps: gate.busy == .purchasing(.ai) ? UpgradeWords.purchasing : UpgradeWords.addAISearch)
+                }
+                .buttonStyle(.hudFilled)
+                .disabled(gate.busy != nil)
+            }
+            if let note = gate.note {
+                HUDNote(text: note.text, warning: note.isProblem)
+            }
+        }
+        // The gate refuses the purchase itself unless the person is on the
+        // 2.99 tier; Settings is not read-only for them.
+        .task { if gate.offer == .loading { await gate.loadOffer() } }
     }
 }
 
@@ -204,8 +250,8 @@ struct SubscriptionSettingsSection: View {
 struct DebugSubscriptionSection: View {
     @Environment(UpgradeModel.self) private var gate
 
-    private static let options: [(label: String, state: SubscriptionState?)] =
-        [("Live", nil)] + SubscriptionState.allCases.map { ($0.rawValue, $0) }
+    private static let options: [(label: String, state: SubscriptionStanding?)] =
+        [("Live", nil)] + SubscriptionStanding.allCases.map { ($0.rawValue, $0) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -226,7 +272,7 @@ struct DebugSubscriptionSection: View {
                     }
                 }
             }
-            HUDNote(text: "Debug builds only, kept across launches. Live reads the App Store. Any other choice sets the gate and Settings only, never AI search.")
+            HUDNote(text: "Debug builds only, kept across launches. Live reads the App Store. Base and ai are Subscribed on the 2.99 and 5.99 tiers. Any other choice sets the gate and Settings only, never AI search.")
         }
         // Usable on read-only Settings too.
         .environment(\.settingsAccess, .full)

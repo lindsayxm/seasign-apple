@@ -13,14 +13,20 @@ import Testing
     static let later = now.addingTimeInterval(30 * 86_400)
     static let earlier = now.addingTimeInterval(-86_400)
 
-    /// A verified entry with an expiry a month away unless given.
+    /// A verified entry with an expiry a month away unless given, for the
+    /// 2.99 product unless given (the tier that never runs AI).
     static func fact(
         _ renewal: Renewal,
         verified: Bool = true,
         expires: Date? = later,
-        revoked: Date? = nil
+        revoked: Date? = nil,
+        product: String? = SubscriptionRules.productID
     ) -> RenewalFact {
-        RenewalFact(renewalState: renewal, isVerified: verified, expirationDate: expires, revocationDate: revoked)
+        RenewalFact(renewalState: renewal, isVerified: verified, expirationDate: expires, revocationDate: revoked, productID: product)
+    }
+
+    static func standing(_ facts: [RenewalFact]) -> SubscriptionStanding {
+        SubscriptionRules.standing(from: .statuses(facts), now: now)
     }
 
     static func state(_ facts: [RenewalFact]) -> SubscriptionState {
@@ -131,14 +137,68 @@ import Testing
     @Test(arguments: SubscriptionState.allCases, [false, true])
     func paidFeaturesOnlyWhenSubscribed(state: SubscriptionState, signedIn: Bool) {
         #expect(state.allowsPaidFeatures == (state == .subscribed))
-        let access = SubscriptionAccess(state: state, isSignedIn: signedIn)
-        #expect(access.allowsPaidFeatures == (state == .subscribed))
-        #expect(access.accountNotFinished == (state == .subscribed && !signedIn))
+        for tier in [SubscriptionTier?.none, .base, .ai] {
+            let access = SubscriptionAccess(state: state, tier: tier, isSignedIn: signedIn)
+            #expect(access.allowsPaidFeatures == (state == .subscribed))
+            #expect(access.accountNotFinished == (state == .subscribed && !signedIn))
+        }
+    }
+
+    // MARK: Tiers (task 229)
+
+    /// The tier comes from the verified transaction's product: the 2.99
+    /// product is `base`, the 5.99 product `ai`.
+    @Test func theTierIsTheTransactionsProduct() {
+        #expect(Self.standing([Self.fact(.subscribed, product: SubscriptionRules.productID)]) == .base)
+        #expect(Self.standing([Self.fact(.subscribed, product: SubscriptionRules.aiProductID)]) == .ai)
+        #expect(SubscriptionTier(productID: "technology.artisan.seasign.monthly") == .base)
+        #expect(SubscriptionTier(productID: "technology.artisan.seasign.ai.monthly") == .ai)
+        #expect(SubscriptionRules.productIDs == ["technology.artisan.seasign.monthly", "technology.artisan.seasign.ai.monthly"])
+    }
+
+    /// A product this build does not know, or none (the transaction did not
+    /// give one), is Unknown: nothing paid, and no AI.
+    @Test func aProductThisBuildDoesNotKnowIsUnknown() {
+        #expect(Self.standing([Self.fact(.subscribed, product: "technology.artisan.seasign.yearly")]) == .unknown)
+        #expect(Self.standing([Self.fact(.subscribed, product: nil)]) == .unknown)
+        #expect(SubscriptionTier(productID: "technology.artisan.seasign.yearly") == nil)
+    }
+
+    /// Lapsed and the rest carry no tier, whatever the product.
+    @Test func onlySubscribedHasATier() {
+        #expect(Self.standing([Self.fact(.expired, product: SubscriptionRules.aiProductID)]) == .lapsed)
+        #expect(Self.standing([Self.fact(.revoked, product: "unknown.product")]) == .lapsed)
+        #expect(Self.standing([Self.fact(.subscribed, revoked: Self.earlier, product: SubscriptionRules.aiProductID)]) == .lapsed)
+        #expect(Self.standing([Self.fact(.subscribed, expires: Self.earlier, product: SubscriptionRules.aiProductID)]) == .lapsed)
+        for standing in SubscriptionStanding.allCases {
+            #expect((standing.tier != nil) == (standing.state == .subscribed))
+        }
+    }
+
+    /// Subscribed entries that disagree on the tier are `base`, never `ai`.
+    @Test func entriesThatDisagreeOnTheTierAreBase() {
+        let ai = Self.fact(.subscribed, product: SubscriptionRules.aiProductID)
+        let base = Self.fact(.subscribed, product: SubscriptionRules.productID)
+        #expect(Self.standing([ai, base]) == .base)
+        #expect(Self.standing([base, ai]) == .base)
+        #expect(Self.standing([ai, ai]) == .ai)
+        #expect(Self.standing([ai, Self.fact(.subscribed, product: "x")]) == .unknown)
+    }
+
+    @Test func aStandingIsBuiltFromAStateAndATier() {
+        #expect(SubscriptionStanding(state: .subscribed, tier: .base) == .base)
+        #expect(SubscriptionStanding(state: .subscribed, tier: .ai) == .ai)
+        #expect(SubscriptionStanding(state: .subscribed, tier: nil) == .unknown)
+        #expect(SubscriptionStanding(state: .lapsed, tier: .ai) == .lapsed)
+        #expect(SubscriptionStanding(state: .free, tier: .ai) == .free)
     }
 
     @Test func theDebugArgumentNamesEachState() {
         #expect(SubscriptionRules.debugNamed("free") == .free)
-        #expect(SubscriptionRules.debugNamed("subscribed") == .subscribed)
+        #expect(SubscriptionRules.debugNamed("base") == .base)
+        #expect(SubscriptionRules.debugNamed("ai") == .ai)
+        // The name before task 229 keeps the gate as it was.
+        #expect(SubscriptionRules.debugNamed("subscribed") == .ai)
         #expect(SubscriptionRules.debugNamed("lapsed") == .lapsed)
         #expect(SubscriptionRules.debugNamed("unknown") == .unknown)
         #expect(SubscriptionRules.debugNamed("Subscribed") == nil)
@@ -146,9 +206,9 @@ import Testing
         #expect(SubscriptionRules.debugNamed(nil) == nil)
     }
 
-    @Test func theFixedStoreGivesEachState() {
-        for state in SubscriptionState.allCases {
-            #expect(SubscriptionRules.state(from: FixedSubscriptionStore.reading(for: state), now: Date()) == state)
+    @Test func theFixedStoreGivesEachStanding() {
+        for standing in SubscriptionStanding.allCases {
+            #expect(SubscriptionRules.standing(from: FixedSubscriptionStore.reading(for: standing), now: Date()) == standing)
         }
     }
 }
@@ -156,19 +216,23 @@ import Testing
 /// The model over a fixed store.
 @Suite @MainActor struct SubscriptionModelTests {
     @Test func startsUnknownSoNothingPaidIsAllowed() {
-        let model = SubscriptionModel(store: FixedSubscriptionStore(state: .subscribed))
+        let model = SubscriptionModel(store: FixedSubscriptionStore(standing: .ai))
         #expect(model.state == .unknown)
         #expect(model.allowsPaidFeatures == false)
         #expect(model.isSignedIn == false)
     }
 
-    @Test(arguments: SubscriptionState.allCases)
-    func refreshReadsTheStore(state: SubscriptionState) async {
-        let model = SubscriptionModel(store: FixedSubscriptionStore(state: state))
+    @Test(arguments: SubscriptionStanding.allCases)
+    func refreshReadsTheStore(standing: SubscriptionStanding) async {
+        let model = SubscriptionModel(store: FixedSubscriptionStore(standing: standing))
         await model.refresh()
-        #expect(model.state == state)
-        #expect(model.allowsPaidFeatures == (state == .subscribed))
-        #expect(model.access.accountNotFinished == (state == .subscribed))
+        #expect(model.standing == standing)
+        #expect(model.state == standing.state)
+        #expect(model.tier == standing.tier)
+        #expect(model.access.tier == standing.tier)
+        #expect(model.allowsPaidFeatures == (standing.state == .subscribed))
+        #expect(model.access.accountNotFinished == (standing.state == .subscribed))
+        #expect(AIRule.mayRun(model.access) == (standing == .ai))
     }
 
     @Test func startReadsThenReadsAgainOnEveryChange() async throws {
@@ -177,7 +241,7 @@ import Testing
         model.start()
         #expect(await pollUntil { model.state == .free })
 
-        store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
         store.poke()
         #expect(await pollUntil { model.state == .subscribed })
 
@@ -193,7 +257,7 @@ import Testing
 
         await model.stop()
         #expect(model.listenerTask == nil)
-        store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
         store.poke()
         try await Task.sleep(for: .milliseconds(100))
         #expect(model.state == .unknown)
@@ -205,7 +269,7 @@ import Testing
         let expiry = Date(timeIntervalSince1970: 1_800_000_000)
         let clock = SubscriptionTestClock(expiry.addingTimeInterval(-60))
         let store = ScriptedSubscriptionStore(.statuses([
-            RenewalFact(renewalState: .subscribed, isVerified: true, expirationDate: expiry),
+            RenewalFact(renewalState: .subscribed, isVerified: true, expirationDate: expiry, productID: SubscriptionRules.aiProductID),
         ]))
         let model = SubscriptionModel(store: store, now: { clock.now })
         await model.refresh()
@@ -230,7 +294,7 @@ import Testing
         await later.value
         #expect(model.state == .unknown)
 
-        store.answer(read: 0, with: FixedSubscriptionStore.reading(for: .subscribed))
+        store.answer(read: 0, with: FixedSubscriptionStore.reading(for: .ai))
         await earlier.value
         #expect(model.state == .unknown)
         #expect(model.allowsPaidFeatures == false)
@@ -248,7 +312,7 @@ import Testing
         store.answer(read: 0, with: FixedSubscriptionStore.reading(for: .lapsed))
         await earlier.value
         #expect(model.state == .lapsed)
-        store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .subscribed))
+        store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .ai))
         await later.value
         #expect(model.state == .subscribed)
     }

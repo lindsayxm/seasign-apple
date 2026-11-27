@@ -52,13 +52,16 @@ import Testing
     /// The task 216 hazard: a DEBUG subscription state without the AI
     /// sample must never decide AI search on the user's store and Keychain.
     /// AI search follows the real store whatever the debug state says.
-    @Test(arguments: SubscriptionState.allCases)
-    func aDebugStateWithoutTheAISampleNeverReachesAISearch(_ debugState: SubscriptionState) async throws {
-        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .subscribed))
+    /// Every debug standing, the AI tier included (task 229): a debug `ai`
+    /// never lets AI search send while the real store cannot be read, and a
+    /// debug `base` never stops it once the real store says `ai`.
+    @Test(arguments: SubscriptionStanding.allCases)
+    func aDebugStateWithoutTheAISampleNeverReachesAISearch(_ debugState: SubscriptionStanding) async throws {
+        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
         let wiring = SeasignApp.subscriptionWiring(debugState: debugState, showAI: false, realStore: store)
         #expect(wiring.ai === wiring.real)
         // The debug state is the gate's alone.
-        #expect(wiring.gate.state == debugState)
+        #expect(wiring.gate.standing == debugState)
         let ai = try await aiSearch(on: wiring.ai, realStore: store)
         await wiring.ai.refresh()
         #expect(ai.setMode(.aiSearch))
@@ -70,10 +73,30 @@ import Testing
         #expect(stub.count == 0)
         #expect(!ai.isActive)
 
+        // Nor on the real 2.99 tier, whatever the debug state says.
+        store.reading = FixedSubscriptionStore.reading(for: .base)
+        await ai.searchNow()
+        #expect(stub.count == 0)
+        #expect(wiring.real.tier == .base)
+
         // And it is the real store that lets it through again, not the debug state.
-        store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
         await ai.searchNow()
         #expect(stub.count == 1)
+    }
+
+    /// With `-debugAI` and `-debugSubscription base` the frozen sample is on
+    /// the 2.99 tier: its toggle says the plan line (the screenshot of the
+    /// AI section for a base subscriber).
+    @Test func theAISampleFollowsADebugBaseTier() async throws {
+        let store = ScriptedSubscriptionStore(.failed)
+        let wiring = SeasignApp.subscriptionWiring(debugState: .base, showAI: true, realStore: store)
+        #expect(wiring.ai !== wiring.real)
+        let access = await wiring.ai.refresh()
+        #expect(access.state == .subscribed)
+        #expect(access.tier == .base)
+        #expect(!AIRule.mayRun(access))
+        #expect(wiring.gate.aiPlanUpsell != nil)
     }
 
     /// With `-debugAI` the frozen in-memory sample follows the debug state.

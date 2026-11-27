@@ -77,26 +77,29 @@ final class CancellableSubscriptionStore: SubscriptionStore, @unchecked Sendable
         return await task.value
     }
 
-    @Test(arguments: [SubscriptionState.subscribed, .free, .lapsed])
-    func aCancelledReadKeepsTheStateAlreadyHeld(_ state: SubscriptionState) async {
-        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: state))
+    @Test(arguments: [SubscriptionStanding.ai, .base, .free, .lapsed])
+    func aCancelledReadKeepsTheStateAlreadyHeld(_ standing: SubscriptionStanding) async {
+        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: standing))
         let model = SubscriptionModel(store: store)
         await model.refresh()
-        #expect(model.state == state)
+        #expect(model.standing == standing)
 
         store.hangs = true
         let returned = await cancelMidRead(store) { await model.refresh() }
-        #expect(model.state == state)
+        #expect(model.standing == standing)
         #expect(model.hasAnswered)
-        // The caller of a cancelled read is never told anything paid is allowed.
+        // The caller of a cancelled read is never told anything paid is
+        // allowed, nor given a tier (task 229).
         #expect(returned.state == .unknown)
+        #expect(returned.tier == nil)
         #expect(!returned.allowsPaidFeatures)
+        #expect(!AIRule.mayRun(returned))
     }
 
     /// Fail-closed is kept: a first read that is cancelled leaves the
     /// starting Unknown, with nothing answered.
     @Test func aCancelledFirstReadLeavesTheStartingUnknown() async {
-        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: .subscribed))
+        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
         store.hangs = true
         let model = SubscriptionModel(store: store)
         let returned = await cancelMidRead(store) { await model.refresh() }
@@ -108,7 +111,7 @@ final class CancellableSubscriptionStore: SubscriptionStore, @unchecked Sendable
     /// The popup closed during the read it started: the gate still says
     /// what it said (a subscriber is not pushed to the Unknown popup).
     @Test func closingThePopupMidReadKeepsTheGate() async {
-        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: .subscribed))
+        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
         let model = SubscriptionModel(store: store)
         await model.refresh()
         let gate = UpgradeModel(subscription: model, storefront: ScriptedStorefront())
@@ -120,7 +123,7 @@ final class CancellableSubscriptionStore: SubscriptionStore, @unchecked Sendable
 
     /// A later read that is not cancelled still lands as usual.
     @Test func aReadAfterACancelledOneLands() async {
-        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: .subscribed))
+        let store = CancellableSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
         let model = SubscriptionModel(store: store)
         await model.refresh()
         store.hangs = true

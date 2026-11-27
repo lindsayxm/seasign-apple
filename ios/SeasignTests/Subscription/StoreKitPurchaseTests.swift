@@ -11,9 +11,22 @@ import Testing
 /// of `StoreKitSubscriptionTests`, so it shares that suite's one-at-a-time
 /// run and its clean start and end: there is one test environment per
 /// simulator. The app's purchase goes through SwiftUI's `PurchaseAction`;
-/// here it is `Product.purchase()`, the same call underneath with no scene.
+/// here it is `Product.purchase(options:)`, the same call underneath with no
+/// scene, given the storefront's options (the purchase token) unchanged.
 extension StoreKitSubscriptionTests {
-    private static let buy: PurchasePerformer = { try await $0.purchase() }
+    private static let buy: PurchasePerformer = { product, options in try await product.purchase(options: options) }
+
+    /// A performer that keeps the options each purchase was given.
+    @MainActor
+    private final class OptionsLog {
+        var all: [Set<Product.PurchaseOption>] = []
+        var performer: PurchasePerformer {
+            { [self] product, options in
+                all.append(options)
+                return try await product.purchase(options: options)
+            }
+        }
+    }
 
     private func storeKitGate() -> UpgradeModel {
         UpgradeModel(
@@ -38,11 +51,12 @@ extension StoreKitSubscriptionTests {
             let gate = storeKitGate()
             await gate.opened()
             #expect(gate.state == .free)
-            #expect(gate.offer == .available(StoreOffer(displayPrice: "$2.99")))
-            #expect(gate.content.buttons.first == .upgradeNow)
+            #expect(gate.offer == .available(StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: StoreOffer(displayPrice: "$5.99"))))
+            #expect(gate.content.buttons.prefix(2) == [.subscribe(price: "$2.99"), .subscribeWithAI(price: "$5.99")])
 
-            await gate.upgrade(Self.buy)
+            await gate.upgrade(to: .base, Self.buy)
             #expect(gate.decision == .settings)
+            #expect(gate.standing == .base)
             #expect(gate.note == nil)
             if Self.unfinishedIsReliable {
                 // Finished by the purchase code itself, not by a listener
@@ -60,7 +74,7 @@ extension StoreKitSubscriptionTests {
             let gate = storeKitGate()
             await gate.opened()
             try await session.setSimulatedError(.generic(.userCancelled), forAPI: .purchase)
-            await gate.upgrade(Self.buy)
+            await gate.upgrade(to: .base, Self.buy)
             #expect(gate.note == nil)
             #expect(gate.decision == .popup(.free))
             #expect(!(await Self.hasTransaction()))
@@ -72,7 +86,7 @@ extension StoreKitSubscriptionTests {
             session.askToBuyEnabled = true
             let gate = storeKitGate()
             await gate.opened()
-            await gate.upgrade(Self.buy)
+            await gate.upgrade(to: .base, Self.buy)
             #expect(gate.note == .purchasePending)
             #expect(gate.decision == .popup(.free))
         }
@@ -85,7 +99,7 @@ extension StoreKitSubscriptionTests {
             let gate = storeKitGate()
             await gate.opened()
             try await session.setSimulatedError(.purchase(.purchaseNotAllowed), forAPI: .purchase)
-            await gate.upgrade(Self.buy)
+            await gate.upgrade(to: .base, Self.buy)
             #expect(gate.note == .purchaseFailed(nothingCharged: true))
             #expect(gate.decision == .popup(.free))
             #expect(!(await Self.hasTransaction()))
@@ -98,7 +112,7 @@ extension StoreKitSubscriptionTests {
             let gate = storeKitGate()
             await gate.opened()
             try await session.setSimulatedError(.generic(.networkError(URLError(.notConnectedToInternet))), forAPI: .purchase)
-            await gate.upgrade(Self.buy)
+            await gate.upgrade(to: .base, Self.buy)
             #expect(gate.note == .purchaseFailed(nothingCharged: false))
             #expect(gate.decision == .popup(.free))
         }
@@ -114,7 +128,7 @@ extension StoreKitSubscriptionTests {
             let gate = storeKitGate()
             await gate.opened()
             try await session.setSimulatedError(.verification(.invalidSignature), forAPI: .verification)
-            await gate.upgrade(Self.buy)
+            await gate.upgrade(to: .base, Self.buy)
             #expect(gate.note == .purchaseUnverified)
             #expect(gate.decision != .settings)
         }
@@ -156,6 +170,86 @@ extension StoreKitSubscriptionTests {
             try await session.setSimulatedError(.generic(.userCancelled), forAPI: .appStoreSync)
             await gate.restore()
             #expect(gate.note == .restoreFailed)
+        }
+    }
+
+    // MARK: Two tiers and the purchase token (task 229)
+
+    /// WITH AI SEARCH from Free buys the AI product through the app's own
+    /// path: the gate reads the AI tier back, and AI search's rule says yes.
+    @Test func storeKitPurchaseOfTheAITier() async throws {
+        try await withSession { _, _ in
+            let gate = storeKitGate()
+            await gate.opened()
+            await gate.upgrade(to: .ai, Self.buy)
+            #expect(gate.standing == .ai)
+            #expect(gate.note == nil)
+            #expect(AIRule.mayRun(gate.subscription.access))
+        }
+    }
+
+    /// ADD AI SEARCH on the 2.99 tier is an upgrade, through the gate: the
+    /// AI tier is read back at once.
+    @Test func storeKitUpgradeFromBaseToAI() async throws {
+        try await withSession { _, _ in
+            let gate = storeKitGate()
+            await gate.opened()
+            await gate.upgrade(to: .base, Self.buy)
+            #expect(gate.standing == .base)
+            #expect(!AIRule.mayRun(gate.subscription.access))
+            #expect(gate.aiPlanUpsell?.line == "AI search is part of the $5.99 plan.")
+            await gate.upgrade(to: .ai, Self.buy)
+            #expect(gate.standing == .ai)
+            #expect(gate.note == nil)
+            #expect(AIRule.mayRun(gate.subscription.access))
+            #expect(gate.aiPlanUpsell == nil)
+        }
+    }
+
+    /// Every purchase through the gate carries a new random purchase token,
+    /// and the token and the transaction's IDs are read back from the
+    /// current verified transaction (for the later link call). The upgrade
+    /// gets a token of its own, and the read-back follows the AI transaction.
+    @Test func everyPurchaseCarriesATokenThatIsReadBack() async throws {
+        try await withSession { _, _ in
+            #expect(await StoreKitStorefront.currentPurchaseLink() == nil)
+            let log = OptionsLog()
+            let gate = storeKitGate()
+            await gate.opened()
+
+            await gate.upgrade(to: .base, log.performer)
+            #expect(gate.standing == .base)
+            let first = try #require(await StoreKitStorefront.currentPurchaseLink())
+            let firstToken = try #require(first.appAccountToken)
+            #expect(first.productID == Self.productID)
+            #expect(log.all == [[.appAccountToken(firstToken)]])
+            let bought = try #require(await Transaction.latest(for: Self.productID)).payloadValue
+            #expect(first.transactionID == bought.id)
+            #expect(first.originalTransactionID == bought.originalID)
+
+            await gate.upgrade(to: .ai, log.performer)
+            #expect(gate.standing == .ai)
+            let second = try #require(await StoreKitStorefront.currentPurchaseLink())
+            let secondToken = try #require(second.appAccountToken)
+            #expect(second.productID == Self.aiProductID)
+            #expect(secondToken != firstToken)
+            #expect(log.all.count == 2)
+            #expect(log.all.last == [.appAccountToken(secondToken)])
+            #expect(second.originalTransactionID == first.originalTransactionID)
+            #expect(second.transactionID != first.transactionID)
+        }
+    }
+
+    /// A refunded subscription has no current transaction to link.
+    @Test func aRefundedPurchaseHasNoLink() async throws {
+        try await withSession { session, store in
+            let gate = storeKitGate()
+            await gate.opened()
+            await gate.upgrade(to: .ai, Self.buy)
+            let link = try #require(await StoreKitStorefront.currentPurchaseLink())
+            try session.refundTransaction(identifier: UInt(link.transactionID))
+            #expect(await pollUntil { await StoreKitStorefront.currentPurchaseLink() == nil })
+            _ = store
         }
     }
 }

@@ -24,20 +24,38 @@ enum RestoreOutcome: Equatable, Sendable {
     case failed
 }
 
-/// Starts the App Store's purchase for a product. In the app this is
-/// SwiftUI's `PurchaseAction` (Apple's choice for SwiftUI apps, which puts
-/// the confirmation in the right scene); in tests `Product.purchase()`.
-typealias PurchasePerformer = @MainActor (Product) async throws -> Product.PurchaseResult
+/// Starts the App Store's purchase for a product with the given options. In
+/// the app this is SwiftUI's `PurchaseAction` (Apple's choice for SwiftUI
+/// apps, which puts the confirmation in the right scene); in tests
+/// `Product.purchase(options:)`. The storefront always passes the options
+/// (the purchase token among them); a performer must hand them on.
+typealias PurchasePerformer = @MainActor (Product, Set<Product.PurchaseOption>) async throws -> Product.PurchaseResult
 
-/// Where the popup gets the product and makes the purchase and restore.
+/// What the server's link call (phase C) needs from this phone's purchase:
+/// the current verified transaction's IDs and its purchase token. The token
+/// is a secret that ties the purchase to an account; it is never logged,
+/// stored by the app or shown.
+struct PurchaseLink: Equatable, Sendable {
+    var transactionID: UInt64
+    var originalTransactionID: UInt64
+    var productID: String
+    /// The `appAccountToken` the purchase was made with; nil for a purchase
+    /// made without one (outside the app), which the server refuses.
+    var appAccountToken: UUID?
+}
+
+/// Where the popup gets the products and makes the purchase and restore.
 @MainActor
 protocol SubscriptionStorefront: AnyObject {
-    /// The monthly product's offer, or nil when it cannot be loaded.
-    func loadOffer() async -> StoreOffer?
-    /// Runs the purchase and handles its result itself: verifies it and
-    /// finishes a verified transaction (a purchase made on this phone comes
-    /// back only in the result, not on `Transaction.updates`).
-    func purchase(_ perform: PurchasePerformer) async -> PurchaseOutcome
+    /// Both products' offers; either is nil when it cannot be loaded.
+    func loadOffers() async -> StoreOffers
+    /// Runs the purchase of `tier`'s product and handles its result itself:
+    /// verifies it and finishes a verified transaction (a purchase made on
+    /// this phone comes back only in the result, not on
+    /// `Transaction.updates`). Every purchase carries a new random purchase
+    /// token (`Product.PurchaseOption.appAccountToken`). Buying `ai` while on
+    /// `base` is an upgrade: both are in one group, `ai` at the higher level.
+    func purchase(_ tier: SubscriptionTier, _ perform: PurchasePerformer) async -> PurchaseOutcome
     /// `AppStore.sync()`. Only ever on the person's tap: it can show an App
     /// Store sign-in.
     func restore() async -> RestoreOutcome
@@ -46,31 +64,44 @@ protocol SubscriptionStorefront: AnyObject {
 /// The live storefront: StoreKit 2.
 @MainActor
 final class StoreKitStorefront: SubscriptionStorefront {
-    let productID: String
-    private var product: Product?
+    private var products: [SubscriptionTier: Product] = [:]
     private let sync: @MainActor () async throws -> Void
+    /// Makes each purchase's token: a new random UUID every time.
+    private let makeToken: @MainActor () -> UUID
 
-    init(productID: String = SubscriptionRules.productID, sync: @escaping @MainActor () async throws -> Void = { try await AppStore.sync() }) {
-        self.productID = productID
+    init(
+        sync: @escaping @MainActor () async throws -> Void = { try await AppStore.sync() },
+        makeToken: @escaping @MainActor () -> UUID = { UUID() }
+    ) {
         self.sync = sync
+        self.makeToken = makeToken
     }
 
-    func loadOffer() async -> StoreOffer? {
+    func loadOffers() async -> StoreOffers {
         do {
-            let products = try await Product.products(for: [productID])
-            product = products.first { $0.id == productID }
+            let loaded = try await Product.products(for: SubscriptionRules.productIDs)
+            products = [:]
+            for tier in SubscriptionTier.allCases {
+                products[tier] = loaded.first { $0.id == tier.productID }
+            }
         } catch {
-            product = nil
+            products = [:]
         }
-        return product.map { StoreOffer(displayPrice: $0.displayPrice) }
+        return StoreOffers(
+            base: products[.base].map { StoreOffer(displayPrice: $0.displayPrice) },
+            ai: products[.ai].map { StoreOffer(displayPrice: $0.displayPrice) }
+        )
     }
 
-    func purchase(_ perform: PurchasePerformer) async -> PurchaseOutcome {
-        if product == nil { _ = await loadOffer() }
+    func purchase(_ tier: SubscriptionTier, _ perform: PurchasePerformer) async -> PurchaseOutcome {
+        if products[tier] == nil { _ = await loadOffers() }
         // Never asked of the App Store, so nothing can have been charged.
-        guard let product else { return .failed(nothingCharged: true) }
+        guard let product = products[tier] else { return .failed(nothingCharged: true) }
+        // A new token for every purchase, upgrades included (task 229); the
+        // server links a purchase only with the token in Apple's answer.
+        let options: Set<Product.PurchaseOption> = [.appAccountToken(makeToken())]
         do {
-            return await Self.outcome(of: try await perform(product))
+            return await Self.outcome(of: try await perform(product, options))
         } catch {
             return Self.outcome(of: error)
         }
@@ -83,6 +114,30 @@ final class StoreKitStorefront: SubscriptionStorefront {
         } catch {
             return .failed
         }
+    }
+
+    /// The current verified transaction of either product, for the link
+    /// call: from `Transaction.currentEntitlements` (active subscriptions
+    /// only; an upgraded, refunded or revoked transaction is not there), the
+    /// AI product first. Nil when there is none. Unverified transactions are
+    /// never used.
+    static func currentPurchaseLink() async -> PurchaseLink? {
+        var found: [SubscriptionTier: Transaction] = [:]
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result,
+                  let tier = SubscriptionTier(productID: transaction.productID),
+                  !transaction.isUpgraded,
+                  transaction.revocationDate == nil
+            else { continue }
+            found[tier] = transaction
+        }
+        guard let transaction = found[.ai] ?? found[.base] else { return nil }
+        return PurchaseLink(
+            transactionID: transaction.id,
+            originalTransactionID: transaction.originalID,
+            productID: transaction.productID,
+            appAccountToken: transaction.appAccountToken
+        )
     }
 
     /// Verifies the result and finishes a verified transaction. An
@@ -115,7 +170,7 @@ final class StoreKitStorefront: SubscriptionStorefront {
 
 #if DEBUG
 /// DEBUG: the storefront behind a debug subscription state. It never calls
-/// StoreKit: the offer is a sample price (or none, with
+/// StoreKit: the offers are sample prices (or none, with
 /// `-debugProductUnavailable YES`), a purchase succeeds at once and Restore
 /// finds whatever the debug state says.
 @MainActor
@@ -124,21 +179,26 @@ final class DebugStorefront: SubscriptionStorefront {
     /// What the next purchase answers (tests and screenshots).
     var purchaseOutcome: PurchaseOutcome = .purchased
     private(set) var purchases = 0
+    /// The tier of each purchase asked for, in order (tests).
+    private(set) var purchasedTiers: [SubscriptionTier] = []
     private(set) var restores = 0
 
-    /// The sample offer's price, for screenshots only.
+    /// The sample offers' prices, for screenshots only.
     static let samplePrice = "$2.99"
+    static let sampleAIPrice = "$5.99"
 
     init(offerAvailable: Bool = true) {
         self.offerAvailable = offerAvailable
     }
 
-    func loadOffer() async -> StoreOffer? {
-        offerAvailable ? StoreOffer(displayPrice: Self.samplePrice) : nil
+    func loadOffers() async -> StoreOffers {
+        guard offerAvailable else { return StoreOffers(base: nil, ai: nil) }
+        return StoreOffers(base: StoreOffer(displayPrice: Self.samplePrice), ai: StoreOffer(displayPrice: Self.sampleAIPrice))
     }
 
-    func purchase(_ perform: PurchasePerformer) async -> PurchaseOutcome {
+    func purchase(_ tier: SubscriptionTier, _ perform: PurchasePerformer) async -> PurchaseOutcome {
         purchases += 1
+        purchasedTiers.append(tier)
         return purchaseOutcome
     }
 

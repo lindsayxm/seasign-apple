@@ -10,7 +10,7 @@ import Testing
 /// answer, and what a purchase or restore does to the subscription store.
 @MainActor
 final class ScriptedStorefront: SubscriptionStorefront {
-    var offer: StoreOffer? = StoreOffer(displayPrice: "$2.99")
+    var offers = StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: StoreOffer(displayPrice: "$5.99"))
     var purchaseOutcome: PurchaseOutcome = .purchased
     var restoreOutcome: RestoreOutcome = .synced
     /// Runs when a purchase or restore answers (e.g. the store now says Subscribed).
@@ -18,15 +18,18 @@ final class ScriptedStorefront: SubscriptionStorefront {
     var afterRestore: () -> Void = {}
     private(set) var loads = 0
     private(set) var purchases = 0
+    /// The tier of each purchase asked for, in order.
+    private(set) var purchasedTiers: [SubscriptionTier] = []
     private(set) var restores = 0
 
-    func loadOffer() async -> StoreOffer? {
+    func loadOffers() async -> StoreOffers {
         loads += 1
-        return offer
+        return offers
     }
 
-    func purchase(_ perform: PurchasePerformer) async -> PurchaseOutcome {
+    func purchase(_ tier: SubscriptionTier, _ perform: PurchasePerformer) async -> PurchaseOutcome {
         purchases += 1
+        purchasedTiers.append(tier)
         afterPurchase()
         return purchaseOutcome
     }
@@ -68,9 +71,12 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
 /// state. The StoreKit versions of purchase and restore are in
 /// `StoreKitPurchaseTests` (`StoreKitSubscriptionTests`, serialized).
 @Suite @MainActor struct SettingsGateTests {
-    /// A gate over the real `SubscriptionModel`, whose store first answers `state`.
+    nonisolated static let bothOffers = OfferStatus.available(StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: StoreOffer(displayPrice: "$5.99")))
+    private static let refused: PurchasePerformer = { _, _ in throw CancellationError() }
+
+    /// A gate over the real `SubscriptionModel`, whose store first answers `standing`.
     private func gate(
-        _ state: SubscriptionState,
+        _ state: SubscriptionStanding,
         read: Bool = true,
         storefront: ScriptedStorefront = ScriptedStorefront()
     ) async -> (UpgradeModel, ScriptedSubscriptionStore, ScriptedStorefront) {
@@ -90,12 +96,15 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(SettingsGate.decision(for: .unknown) == .popup(.unknown))
     }
 
-    @Test(arguments: SubscriptionState.allCases)
-    func theGateModelFollowsTheRealSubscription(_ state: SubscriptionState) async {
-        let (gate, _, _) = await gate(state)
-        #expect(gate.state == state)
-        #expect(gate.decision == SettingsGate.decision(for: state))
-        #expect(gate.settingsAccess.isReadOnly == (state != .subscribed))
+    /// Both tiers open Settings in full: the 2.99 tier is Settings, own
+    /// sites, calendars and sync (task 229).
+    @Test(arguments: SubscriptionStanding.allCases)
+    func theGateModelFollowsTheRealSubscription(_ standing: SubscriptionStanding) async {
+        let (gate, _, _) = await gate(standing)
+        #expect(gate.standing == standing)
+        #expect(gate.tier == standing.tier)
+        #expect(gate.decision == SettingsGate.decision(for: standing.state))
+        #expect(gate.settingsAccess.isReadOnly == (standing.state != .subscribed))
     }
 
     /// The production default is locked: before any read the state is the
@@ -121,69 +130,89 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
     /// taps before the first read landed sees the checking line, then
     /// Settings.
     @Test func openingThePopupReadsAgainAndLoadsTheProduct() async {
-        let (gate, store, storefront) = await gate(.subscribed, read: false)
+        let (gate, store, storefront) = await gate(.ai, read: false)
         #expect(gate.decision == .popup(.unknown))
         await gate.opened()
         #expect(store.reads == 1)
         #expect(storefront.loads == 1)
         #expect(gate.decision == .settings)
-        #expect(gate.offer == .available(StoreOffer(displayPrice: "$2.99")))
+        #expect(gate.offer == Self.bothOffers)
         #expect(storefront.restores == 0)
         #expect(storefront.purchases == 0)
     }
 
     @Test func comingBackToTheForegroundReadsAgain() async {
         let (gate, store, _) = await gate(.lapsed)
-        store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        store.reading = FixedSubscriptionStore.reading(for: .base)
         await gate.refreshSubscription()
         #expect(gate.decision == .settings)
     }
 
     // MARK: The popup's content
 
+    /// Both prices, each the product's own, in the approved wording (task 229).
     @Test func theFreePopup() {
-        let content = UpgradePopupContent.make(kind: .free, offer: .available(StoreOffer(displayPrice: "$2.99")))
+        let content = UpgradePopupContent.make(kind: .free, offer: Self.bothOffers)
         #expect(content.headline == "You need an account to update settings.")
         #expect(content.showsDescription)
-        #expect(content.priceLine == "$2.99 a month. Renews monthly until you cancel.")
+        #expect(content.renewalLine == "Renews monthly until you cancel.")
         #expect(!content.storeUnreachable)
         #expect(content.showsTerms)
-        #expect(content.buttons == [.upgradeNow, .restorePurchases, .changeZip])
+        #expect(content.buttons == [.subscribe(price: "$2.99"), .subscribeWithAI(price: "$5.99"), .restorePurchases, .changeZip])
+        #expect(UpgradeWords.description == "A subscription lets you choose your own sites, connect your calendars and keep everything in sync across your devices. Add AI search to find new articles on your interests.")
+        #expect(UpgradeWords.subscribe("$2.99") == "Subscribe — $2.99 a month")
+        #expect(UpgradeWords.subscribeWithAI("$5.99") == "With AI search — $5.99 a month")
     }
 
+    /// The lapsed popup offers both too, with the products' own prices in
+    /// whatever currency they come (never a hard-coded one).
     @Test func theLapsedPopup() {
-        let content = UpgradePopupContent.make(kind: .lapsed, offer: .available(StoreOffer(displayPrice: "2,99 €")))
+        let offers = OfferStatus.available(StoreOffers(base: StoreOffer(displayPrice: "2,99 €"), ai: StoreOffer(displayPrice: "5,99 €")))
+        let content = UpgradePopupContent.make(kind: .lapsed, offer: offers)
         #expect(content.headline == "Your subscription isn't active.")
         #expect(content.showsDescription)
-        #expect(content.priceLine == "2,99 € a month. Renews monthly until you cancel.")
+        #expect(content.renewalLine == "Renews monthly until you cancel.")
         #expect(content.showsTerms)
-        #expect(content.buttons == [.upgradeNow, .restorePurchases, .viewSettings, .manageSubscription, .changeZip])
+        #expect(content.buttons == [
+            .subscribe(price: "2,99 €"), .subscribeWithAI(price: "5,99 €"),
+            .restorePurchases, .viewSettings, .manageSubscription, .changeZip,
+        ])
+        #expect(UpgradeWords.subscribeWithAI("5,99 €") == "With AI search — 5,99 € a month")
+    }
+
+    /// Only one product loaded: only its button, never a price for the other.
+    @Test func oneProductLoadedOffersOnlyThatOne() {
+        let baseOnly = UpgradePopupContent.make(kind: .free, offer: .available(StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: nil)))
+        #expect(baseOnly.buttons == [.subscribe(price: "$2.99"), .restorePurchases, .changeZip])
+        let aiOnly = UpgradePopupContent.make(kind: .free, offer: .available(StoreOffers(base: nil, ai: StoreOffer(displayPrice: "$5.99"))))
+        #expect(aiOnly.buttons == [.subscribeWithAI(price: "$5.99"), .restorePurchases, .changeZip])
+        #expect(OfferStatus(StoreOffers(base: nil, ai: nil)) == .unavailable)
     }
 
     /// Unknown never claims there is no subscription and never offers to buy.
-    @Test(arguments: [OfferStatus.loading, .unavailable, .available(StoreOffer(displayPrice: "$2.99"))])
+    @Test(arguments: [OfferStatus.loading, .unavailable, SettingsGateTests.bothOffers])
     func theUnknownPopup(_ offer: OfferStatus) {
         let content = UpgradePopupContent.make(kind: .unknown, offer: offer)
         #expect(content.headline == "We couldn't check your subscription. Check your connection and try again.")
         #expect(!content.showsDescription)
-        #expect(content.priceLine == nil)
-        #expect(!content.buttons.contains(.upgradeNow))
+        #expect(content.renewalLine == nil)
+        #expect(!content.buttons.contains { $0.isPurchase })
         #expect(content.buttons == [.tryAgain, .restorePurchases, .changeZip])
     }
 
-    /// No product, no price: never a hard-coded one, and no UPGRADE NOW.
+    /// No product, no price: never a hard-coded one, and nothing to buy.
     @Test(arguments: [SettingsGate.PopupKind.free, .lapsed])
     func aProductThatWillNotLoadShowsNoPrice(_ kind: SettingsGate.PopupKind) {
         let content = UpgradePopupContent.make(kind: kind, offer: .unavailable)
-        #expect(content.priceLine == nil)
+        #expect(content.renewalLine == nil)
         #expect(content.storeUnreachable)
-        #expect(!content.buttons.contains(.upgradeNow))
+        #expect(!content.buttons.contains { $0.isPurchase })
         #expect(content.buttons.first == .tryAgain)
         #expect(content.buttons.contains(.restorePurchases))
         let loading = UpgradePopupContent.make(kind: kind, offer: .loading)
-        #expect(loading.priceLine == nil)
+        #expect(loading.renewalLine == nil)
         #expect(!loading.storeUnreachable)
-        #expect(!loading.buttons.contains(.upgradeNow))
+        #expect(!loading.buttons.contains { $0.isPurchase })
     }
 
     @Test func theStoreUnreachableLine() {
@@ -191,28 +220,93 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(UpgradeWords.termsURL.absoluteString == "https://artisan.technology/seasign-terms")
     }
 
-    @Test func tryAgainReloadsTheProduct() async {
+    @Test func tryAgainReloadsTheProducts() async {
         let storefront = ScriptedStorefront()
-        storefront.offer = nil
+        storefront.offers = StoreOffers(base: nil, ai: nil)
         let (gate, _, _) = await gate(.free, storefront: storefront)
         await gate.loadOffer()
         #expect(gate.offer == .unavailable)
-        storefront.offer = StoreOffer(displayPrice: "$2.99")
+        storefront.offers = StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: StoreOffer(displayPrice: "$5.99"))
         await gate.tryAgain()
-        #expect(gate.offer == .available(StoreOffer(displayPrice: "$2.99")))
-        #expect(gate.content.buttons.first == .upgradeNow)
+        #expect(gate.offer == Self.bothOffers)
+        #expect(gate.content.buttons.first == .subscribe(price: "$2.99"))
+    }
+
+    // MARK: The AI section for a 2.99 subscriber (task 229)
+
+    /// A 2.99 subscriber sees the approved line with the AI product's own
+    /// price and ADD AI SEARCH; nobody else sees either.
+    @Test func theAIPlanLineIsForTheBaseTierOnly() {
+        let upsell = AIPlanUpsell.make(standing: .base, offer: Self.bothOffers)
+        #expect(upsell?.line == "AI search is part of the $5.99 plan.")
+        #expect(upsell?.showsAddAISearch == true)
+        #expect(upsell?.storeUnreachable == false)
+        let euro = OfferStatus.available(StoreOffers(base: nil, ai: StoreOffer(displayPrice: "5,99 €")))
+        #expect(AIPlanUpsell.make(standing: .base, offer: euro)?.line == "AI search is part of the 5,99 € plan.")
+        for standing in SubscriptionStanding.allCases where standing != .base {
+            #expect(AIPlanUpsell.make(standing: standing, offer: Self.bothOffers) == nil, "\(standing)")
+        }
+        #expect(UpgradeWords.addAISearch == "Add AI search")
+    }
+
+    /// Without the AI product's price: no price at all and no button.
+    @Test func theAIPlanLineWithoutTheProductHasNoPrice() {
+        let none = AIPlanUpsell.make(standing: .base, offer: .unavailable)
+        #expect(none?.line == UpgradeWords.aiPlanLineWithoutPrice)
+        #expect(none?.line.contains("$") == false)
+        #expect(none?.showsAddAISearch == false)
+        #expect(none?.storeUnreachable == true)
+        let baseOnly = AIPlanUpsell.make(standing: .base, offer: .available(StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: nil)))
+        #expect(baseOnly?.showsAddAISearch == false)
+        #expect(baseOnly?.line.contains("$2.99") == false)
+        let loading = AIPlanUpsell.make(standing: .base, offer: .loading)
+        #expect(loading?.storeUnreachable == false)
+        #expect(loading?.showsAddAISearch == false)
+    }
+
+    /// ADD AI SEARCH buys the AI product (an upgrade) and the gate waits for
+    /// the AI tier: the state was Subscribed already, so a read that still
+    /// says `base` is not taken as done.
+    @Test func addAISearchUpgradesAndWaitsForTheAITier() async {
+        let base = FixedSubscriptionStore.reading(for: .base)
+        let store = SequenceSubscriptionStore([base, base, base, FixedSubscriptionStore.reading(for: .ai)])
+        let model = SubscriptionModel(store: store)
+        await model.refresh()
+        let storefront = ScriptedStorefront()
+        let gate = UpgradeModel(subscription: model, storefront: storefront, confirmReads: 3, confirmDelay: .milliseconds(1))
+        await gate.loadOffer()
+        #expect(gate.aiPlanUpsell?.showsAddAISearch == true)
+        await gate.upgrade(to: .ai, Self.refused)
+        #expect(storefront.purchasedTiers == [.ai])
+        #expect(store.reads == 4)
+        #expect(gate.standing == .ai)
+        #expect(gate.note == nil)
+        #expect(gate.aiPlanUpsell == nil)
+    }
+
+    @Test func anUpgradeTheStoreNeverConfirmsSaysSo() async {
+        let (gate, store, _) = await gate(.base)
+        await gate.loadOffer()
+        let before = store.reads
+        await gate.upgrade(to: .ai, Self.refused)
+        #expect(store.reads == before + 3)
+        #expect(gate.standing == .base)
+        #expect(gate.note == .purchaseNotConfirmed)
     }
 
     // MARK: Purchase
 
-    @Test(arguments: [SubscriptionState.free, .lapsed])
-    func aPurchaseUnlocksSettings(_ state: SubscriptionState) async {
-        let (gate, store, storefront) = await gate(state)
-        storefront.afterPurchase = { store.reading = FixedSubscriptionStore.reading(for: .subscribed) }
+    /// Either tier, from Free or Lapsed: the purchase asks for that tier's
+    /// product and the tier read back is the one bought.
+    @Test(arguments: [SubscriptionStanding.free, .lapsed], SubscriptionTier.allCases)
+    func aPurchaseUnlocksSettings(_ standing: SubscriptionStanding, _ tier: SubscriptionTier) async {
+        let (gate, store, storefront) = await gate(standing)
+        storefront.afterPurchase = { store.reading = FixedSubscriptionStore.reading(for: tier == .ai ? .ai : .base) }
         await gate.loadOffer()
-        await gate.upgrade { _ in throw CancellationError() }
-        #expect(storefront.purchases == 1)
+        await gate.upgrade(to: tier, Self.refused)
+        #expect(storefront.purchasedTiers == [tier])
         #expect(gate.decision == .settings)
+        #expect(gate.tier == tier)
         #expect(gate.note == nil)
         #expect(gate.busy == nil)
     }
@@ -223,12 +317,12 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         // The launch read, then two reads after the purchase still say Free;
         // the third says Subscribed.
         let free = FixedSubscriptionStore.reading(for: .free)
-        let store = SequenceSubscriptionStore([free, free, free, FixedSubscriptionStore.reading(for: .subscribed)])
+        let store = SequenceSubscriptionStore([free, free, free, FixedSubscriptionStore.reading(for: .base)])
         let model = SubscriptionModel(store: store)
         await model.refresh()
         let gate = UpgradeModel(subscription: model, storefront: ScriptedStorefront(), confirmReads: 3, confirmDelay: .milliseconds(1))
         await gate.loadOffer()
-        await gate.upgrade { _ in throw CancellationError() }
+        await gate.upgrade(to: .base, Self.refused)
         #expect(store.reads == 4)
         #expect(gate.decision == .settings)
         #expect(gate.note == nil)
@@ -238,7 +332,7 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         let (gate, store, _) = await gate(.free)
         await gate.loadOffer()
         let before = store.reads
-        await gate.upgrade { _ in throw CancellationError() }
+        await gate.upgrade(to: .base, Self.refused)
         #expect(store.reads == before + 3)
         #expect(gate.decision == .popup(.free))
         #expect(gate.note == .purchaseNotConfirmed)
@@ -256,7 +350,7 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         storefront.purchaseOutcome = outcome
         let (gate, store, _) = await gate(.free, storefront: storefront)
         await gate.loadOffer()
-        await gate.upgrade { _ in throw CancellationError() }
+        await gate.upgrade(to: .base, Self.refused)
         #expect(gate.state == .free)
         #expect(gate.decision == .popup(.free))
         #expect(gate.note == note)
@@ -271,33 +365,50 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(!UpgradeNote.purchaseUnverified.text.contains("Nothing was charged"))
     }
 
-    /// UPGRADE NOW is refused by the model itself, not only by the popup's
-    /// buttons: a subscriber must not buy twice, and Unknown may be one.
-    @Test(arguments: [SubscriptionState.unknown, .subscribed])
-    func noPurchaseUnlessFreeOrLapsed(_ state: SubscriptionState) async {
-        let (gate, _, storefront) = await gate(state)
+    /// Who may buy what, refused by the model itself, not only by the
+    /// buttons (task 229): either tier from Free or Lapsed; only the AI tier
+    /// from the 2.99 tier (an upgrade); nothing from Unknown (it may be a
+    /// subscriber) or from the AI tier (a subscriber must not buy twice).
+    @Test(arguments: SubscriptionStanding.allCases, SubscriptionTier.allCases)
+    func whoMayBuyWhat(_ standing: SubscriptionStanding, _ tier: SubscriptionTier) async {
+        let allowed = switch standing {
+        case .free, .lapsed: true
+        case .base: tier == .ai
+        case .ai, .unknown: false
+        }
+        let (gate, _, storefront) = await gate(standing)
         await gate.loadOffer()
-        #expect(gate.offer == .available(StoreOffer(displayPrice: "$2.99")))
-        await gate.upgrade { _ in throw CancellationError() }
-        #expect(storefront.purchases == 0)
-        #expect(gate.note == nil)
+        #expect(gate.offer == Self.bothOffers)
+        #expect(gate.mayBuy(tier) == allowed)
+        await gate.upgrade(to: tier, Self.refused)
+        #expect(storefront.purchases == (allowed ? 1 : 0), "\(standing) \(tier)")
         #expect(gate.busy == nil)
+        if !allowed { #expect(gate.note == nil) }
     }
 
     /// Before any read has landed the state is the starting Unknown: no purchase either.
     @Test func noPurchaseBeforeTheFirstRead() async {
         let (gate, _, storefront) = await gate(.free, read: false)
         await gate.loadOffer()
-        await gate.upgrade { _ in throw CancellationError() }
+        for tier in SubscriptionTier.allCases {
+            #expect(!gate.mayBuy(tier))
+            await gate.upgrade(to: tier, Self.refused)
+        }
         #expect(storefront.purchases == 0)
     }
 
-    @Test func noPurchaseWithoutALoadedProduct() async {
+    /// A tier whose product did not load cannot be bought, even when the
+    /// other one did.
+    @Test func noPurchaseWithoutThatTiersProduct() async {
         let storefront = ScriptedStorefront()
-        storefront.offer = nil
+        storefront.offers = StoreOffers(base: StoreOffer(displayPrice: "$2.99"), ai: nil)
         let (gate, _, _) = await gate(.free, storefront: storefront)
         await gate.loadOffer()
-        await gate.upgrade { _ in throw CancellationError() }
+        await gate.upgrade(to: .ai, Self.refused)
+        #expect(storefront.purchases == 0)
+        storefront.offers = StoreOffers(base: nil, ai: nil)
+        await gate.loadOffer()
+        await gate.upgrade(to: .base, Self.refused)
         #expect(storefront.purchases == 0)
     }
 
@@ -313,15 +424,15 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
 
     @Test func aRestoreThatFindsTheSubscriptionOpensSettings() async {
         let (gate, store, storefront) = await gate(.lapsed)
-        storefront.afterRestore = { store.reading = FixedSubscriptionStore.reading(for: .subscribed) }
+        storefront.afterRestore = { store.reading = FixedSubscriptionStore.reading(for: .base) }
         await gate.restore()
         #expect(storefront.restores == 1)
         #expect(gate.decision == .settings)
         #expect(gate.note == nil)
     }
 
-    @Test(arguments: [SubscriptionState.free, .lapsed])
-    func aRestoreThatFindsNothingSaysSo(_ state: SubscriptionState) async {
+    @Test(arguments: [SubscriptionStanding.free, .lapsed])
+    func aRestoreThatFindsNothingSaysSo(_ state: SubscriptionStanding) async {
         let (gate, _, _) = await gate(state)
         await gate.restore()
         #expect(gate.decision == .popup(state == .free ? .free : .lapsed))
@@ -373,7 +484,7 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
     /// Settings opened while Subscribed turns read-only when a later read
     /// says Lapsed, and editable again on renewal.
     @Test func settingsAccessFollowsTheState() async {
-        let (gate, store, _) = await gate(.subscribed)
+        let (gate, store, _) = await gate(.ai)
         #expect(gate.settingsAccess == .full)
         store.reading = FixedSubscriptionStore.reading(for: .lapsed)
         await gate.refreshSubscription()
@@ -383,7 +494,7 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(UpgradeWords.readOnlyNote(gate.state).hasPrefix("Your subscription isn't active"))
         #expect(!UpgradeWords.readOnlyNote(gate.state).contains("HUD"))
         #expect(!gate.settingsAccess.allows(.changeHUDColour))
-        store.reading = FixedSubscriptionStore.reading(for: .subscribed)
+        store.reading = FixedSubscriptionStore.reading(for: .base)
         await gate.refreshSubscription()
         #expect(gate.settingsAccess == .full)
     }
@@ -392,7 +503,7 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
 
     @Test(arguments: [SettingsGate.PopupKind?.none, .free, .lapsed, .unknown])
     func everyPopupOffersTheZipCode(_ kind: SettingsGate.PopupKind?) {
-        for offer in [OfferStatus.loading, .unavailable, .available(StoreOffer(displayPrice: "$2.99"))] {
+        for offer in [OfferStatus.loading, .unavailable, Self.bothOffers] {
             #expect(UpgradePopupContent.make(kind: kind, offer: offer).buttons.last == .changeZip)
         }
     }
@@ -428,10 +539,10 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         gate.setDebugState(.free)
         await gate.loadOffer()
         #expect(gate.decision == .popup(.free))
-        #expect(gate.offer == .available(StoreOffer(displayPrice: DebugStorefront.samplePrice)))
-        await gate.upgrade { _ in throw CancellationError() }
+        #expect(gate.offer == .available(StoreOffers(base: StoreOffer(displayPrice: DebugStorefront.samplePrice), ai: StoreOffer(displayPrice: DebugStorefront.sampleAIPrice))))
+        await gate.upgrade(to: .base, Self.refused)
         #expect(gate.decision == .settings)
-        #expect(gate.debugState == .subscribed)
+        #expect(gate.debugState == .base)
         #expect(gate.debugStorefrontForTests.purchases == 1)
         #expect(storefront.purchases == 0)
         // The real subscription is untouched.
@@ -441,6 +552,22 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         await gate.restore()
         #expect(storefront.restores == 0)
         #expect(gate.debugStorefrontForTests.restores == 1)
+    }
+
+    /// ADD AI SEARCH under a debug `base` stays on the debug storefront and
+    /// changes the debug state only; the real model gets no tier from it.
+    @Test func aDebugAddAISearchNeverReachesTheStoreOrTheRealModel() async {
+        let (gate, store, storefront) = await gate(.unknown)
+        gate.setDebugState(.base)
+        await gate.loadOffer()
+        #expect(gate.aiPlanUpsell?.line == "AI search is part of the \(DebugStorefront.sampleAIPrice) plan.")
+        await gate.upgrade(to: .ai, Self.refused)
+        #expect(gate.debugState == .ai)
+        #expect(gate.debugStorefrontForTests.purchasedTiers == [.ai])
+        #expect(storefront.purchases == 0)
+        #expect(gate.subscription.access.tier == nil)
+        #expect(!AIRule.mayRun(gate.subscription.access))
+        #expect(store.reading == .failed)
     }
 
     @Test func aDebugStateWithNoProductShowsTheUnreachableLine() async {
@@ -454,7 +581,7 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
 
     @Test func liveGoesBackToTheRealState() async {
         let (gate, _, _) = await gate(.lapsed)
-        gate.setDebugState(.subscribed)
+        gate.setDebugState(.ai)
         #expect(gate.decision == .settings)
         gate.setDebugState(nil)
         #expect(gate.decision == .popup(.lapsed))
@@ -465,8 +592,8 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         let suite = "SettingsGateTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        SubscriptionDebug.persist(.subscribed, in: defaults)
-        #expect(SubscriptionRules.debugNamed(defaults.string(forKey: SubscriptionDebug.key)) == .subscribed)
+        SubscriptionDebug.persist(.base, in: defaults)
+        #expect(SubscriptionRules.debugNamed(defaults.string(forKey: SubscriptionDebug.key)) == .base)
         SubscriptionDebug.persist(nil, in: defaults)
         #expect(defaults.string(forKey: SubscriptionDebug.key) == nil)
         #expect(SubscriptionDebug.key == "debugSubscription")

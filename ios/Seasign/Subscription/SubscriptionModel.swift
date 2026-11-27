@@ -27,17 +27,22 @@ protocol SubscriptionSource: AnyObject {
 /// answered `subscribed`.
 @MainActor @Observable
 final class SubscriptionModel: SubscriptionSource {
-    private(set) var state: SubscriptionState = .unknown
+    /// The state and tier as last judged (task 229).
+    private(set) var standing: SubscriptionStanding = .unknown
+    var state: SubscriptionState { standing.state }
+    /// The subscriber's tier; nil unless Subscribed.
+    var tier: SubscriptionTier? { standing.tier }
     /// A read has landed (`state` is an answer, not the starting value).
     private(set) var hasAnswered = false
     /// Sign in with Apple arrives in phase C; false until then.
     var isSignedIn = false
 
     var access: SubscriptionAccess {
-        SubscriptionAccess(state: state, isSignedIn: isSignedIn)
+        SubscriptionAccess(standing: standing, isSignedIn: isSignedIn)
     }
 
-    /// True only for `subscribed` (the hard rule; see `SubscriptionState`).
+    /// True only for `subscribed`, either tier (see `SubscriptionState`).
+    /// AI search asks `AIRule.mayRun`, which also needs the `ai` tier.
     var allowsPaidFeatures: Bool {
         access.allowsPaidFeatures
     }
@@ -80,11 +85,11 @@ final class SubscriptionModel: SubscriptionSource {
         // `.failed`, which must not replace the state already held. Its
         // caller is told Unknown, which allows nothing (task 217 review).
         guard !Task.isCancelled else {
-            return SubscriptionAccess(state: .unknown, isSignedIn: isSignedIn)
+            return SubscriptionAccess(standing: .unknown, isSignedIn: isSignedIn)
         }
         guard number > latestUsed else { return access }
         latestUsed = number
-        state = SubscriptionRules.state(from: reading, now: now())
+        standing = SubscriptionRules.standing(from: reading, now: now())
         hasAnswered = true
         let judged = access
         for handler in judgedHandlers { handler(judged) }

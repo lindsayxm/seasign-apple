@@ -10,6 +10,10 @@ import SwiftUI
 /// screen or in an accessibility value.
 struct AISettingsSection: View {
     @Environment(AISearchModel.self) private var model
+    /// The gate, for the 5.99 plan's line and ADD AI SEARCH (task 229). It
+    /// decides only what is shown to a 2.99 subscriber; whether AI search
+    /// runs is `model`'s (`AIRule`).
+    @Environment(UpgradeModel.self) private var gate
 
     @State private var keyText = ""
     @State private var isReplacingKey = false
@@ -38,7 +42,11 @@ struct AISettingsSection: View {
                 model.setMode(right ? .aiSearch : .myList)
             }
 
-            if let reason = model.precondition.message {
+            if let upsell = gate.aiPlanUpsell {
+                // A 2.99 subscriber: the 5.99 plan's line with its own price,
+                // in place of the rule's priceless message.
+                AIPlanUpsellView(upsell: upsell)
+            } else if let reason = model.precondition.message {
                 note(reason, warning: model.shownMode == .myList)
             }
             note("With Let AI Search enabled, articles are added to your feed based on your interests. This helps find information on new or emerging topics not yet on your radar. This feature requires an API key.")

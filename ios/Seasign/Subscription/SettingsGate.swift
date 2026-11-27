@@ -114,35 +114,70 @@ private struct SettingsActionGate: ViewModifier {
 
 /// A button on the upgrade popup.
 enum PopupButton: Equatable, Sendable {
-    case upgradeNow
+    /// SUBSCRIBE — <base price> A MONTH: the 2.99 tier.
+    case subscribe(price: String)
+    /// WITH AI SEARCH — <AI price> A MONTH: the 5.99 tier.
+    case subscribeWithAI(price: String)
     case tryAgain
     case restorePurchases
     case viewSettings
     case manageSubscription
     case changeZip
+
+    /// A button that buys, either tier.
+    var isPurchase: Bool {
+        switch self {
+        case .subscribe, .subscribeWithAI: true
+        default: false
+        }
+    }
 }
 
-/// The App Store's offer for the monthly subscription, as the popup needs it.
+/// The App Store's offer for one product, as the popup needs it.
 struct StoreOffer: Equatable, Sendable {
     /// The product's own localized price ("$2.99"); never hard-coded.
     var displayPrice: String
 }
 
-/// Whether the product loaded.
-enum OfferStatus: Equatable, Sendable {
-    case loading
-    case available(StoreOffer)
-    case unavailable
+/// Both products' offers (task 229); either is nil when it did not load.
+struct StoreOffers: Equatable, Sendable {
+    var base: StoreOffer?
+    var ai: StoreOffer?
+
+    func offer(for tier: SubscriptionTier) -> StoreOffer? {
+        switch tier {
+        case .base: base
+        case .ai: ai
+        }
+    }
 }
 
-/// What the popup shows, from its kind and the offer. Pure. `kind` nil is
+/// Whether the products loaded. `available` has at least one; with
+/// neither it is `unavailable`.
+enum OfferStatus: Equatable, Sendable {
+    case loading
+    case available(StoreOffers)
+    case unavailable
+
+    init(_ offers: StoreOffers) {
+        self = offers.base == nil && offers.ai == nil ? .unavailable : .available(offers)
+    }
+
+    /// `tier`'s offer, when it loaded.
+    func offer(for tier: SubscriptionTier) -> StoreOffer? {
+        guard case .available(let offers) = self else { return nil }
+        return offers.offer(for: tier)
+    }
+}
+
+/// What the popup shows, from its kind and the offers. Pure. `kind` nil is
 /// "no read has landed yet": only the checking line and the zip code.
 struct UpgradePopupContent: Equatable {
     var headline: String
     var showsDescription = false
-    /// The price and renewal terms, only from a loaded product.
-    var priceLine: String?
-    /// The App Store could not be reached for the product.
+    /// The renewal terms, only beside a loaded product's price.
+    var renewalLine: String?
+    /// The App Store could not be reached for either product.
     var storeUnreachable = false
     var showsTerms = false
     var buttons: [PopupButton]
@@ -153,8 +188,8 @@ struct UpgradePopupContent: Equatable {
         }
         switch kind {
         case .unknown:
-            // No claim that the person has no subscription, and no UPGRADE
-            // NOW: a paying customer must not be pushed to buy twice.
+            // No claim that the person has no subscription, and nothing to
+            // buy: a paying customer must not be pushed to buy twice.
             return UpgradePopupContent(headline: UpgradeWords.unknownHeadline, buttons: [.tryAgain, .restorePurchases, .changeZip])
         case .free, .lapsed:
             var content = UpgradePopupContent(
@@ -164,9 +199,12 @@ struct UpgradePopupContent: Equatable {
                 buttons: []
             )
             switch offer {
-            case .available(let offer):
-                content.priceLine = UpgradeWords.priceLine(offer.displayPrice)
-                content.buttons.append(.upgradeNow)
+            case .available(let offers):
+                // Each button only with its own product's price; one that
+                // did not load is left out rather than priced by hand.
+                if let base = offers.base { content.buttons.append(.subscribe(price: base.displayPrice)) }
+                if let ai = offers.ai { content.buttons.append(.subscribeWithAI(price: ai.displayPrice)) }
+                content.renewalLine = UpgradeWords.renewalLine
             case .unavailable:
                 content.storeUnreachable = true
                 content.buttons.append(.tryAgain)
@@ -179,6 +217,27 @@ struct UpgradePopupContent: Equatable {
             }
             content.buttons.append(.changeZip)
             return content
+        }
+    }
+}
+
+/// What the AI section of Settings shows a 2.99 subscriber (task 229): the
+/// 5.99 plan's line with its own price, and ADD AI SEARCH, which buys the
+/// AI product (an upgrade). Pure. Nil for anyone else.
+struct AIPlanUpsell: Equatable {
+    var line: String
+    /// The AI product's price did not load: no button, and the line has no price.
+    var storeUnreachable: Bool
+    var showsAddAISearch: Bool
+
+    static func make(standing: SubscriptionStanding, offer: OfferStatus) -> AIPlanUpsell? {
+        guard standing == .base else { return nil }
+        switch offer.offer(for: .ai) {
+        case .some(let ai):
+            return AIPlanUpsell(line: UpgradeWords.aiPlanLine(ai.displayPrice), storeUnreachable: false, showsAddAISearch: true)
+        case nil:
+            // Still loading is not "unreachable".
+            return AIPlanUpsell(line: UpgradeWords.aiPlanLineWithoutPrice, storeUnreachable: offer != .loading, showsAddAISearch: false)
         }
     }
 }
@@ -223,16 +282,21 @@ enum UpgradeWords {
     static let lapsedHeadline = "Your subscription isn't active."
     static let unknownHeadline = "We couldn't check your subscription. Check your connection and try again."
     static let checkingHeadline = "Checking your subscription…"
-    static let description = "A subscription lets you choose your own sites, connect your calendars, use AI search and keep everything in sync across your devices."
-    static func priceLine(_ displayPrice: String) -> String {
-        "\(displayPrice) a month. Renews monthly until you cancel."
-    }
+    /// Approved by the user on 2026-11-27.
+    static let description = "A subscription lets you choose your own sites, connect your calendars and keep everything in sync across your devices. Add AI search to find new articles on your interests."
+    static let renewalLine = "Renews monthly until you cancel."
     static let storeUnreachable = "The App Store can't be reached right now. Try again in a moment."
     static let terms = "Terms and privacy"
     static let termsURL = URL(string: "https://artisan.technology/seasign-terms")!
 
-    // Buttons (shown in capitals)
-    static let upgradeNow = "Upgrade now"
+    // Buttons (shown in capitals). The two purchase buttons are the user's
+    // approved wording (2026-11-27); the price is always the product's own.
+    static func subscribe(_ displayPrice: String) -> String {
+        "Subscribe — \(displayPrice) a month"
+    }
+    static func subscribeWithAI(_ displayPrice: String) -> String {
+        "With AI search — \(displayPrice) a month"
+    }
     static let purchasing = "Purchasing"
     static let tryAgain = "Try again"
     static let checking = "Checking"
@@ -250,6 +314,16 @@ enum UpgradeWords {
     static let purchaseNotConfirmed = "Your purchase went through, but the App Store hasn't confirmed it yet. Tap Restore purchases in a moment."
     static let restoreFoundNothing = "No active subscription was found for this Apple Account."
     static let restoreFailed = "Your purchases couldn't be checked. Check your connection and try again."
+
+    // The AI section, for a 2.99 subscriber (task 229)
+    /// The user's approved line, with the AI product's own price.
+    static func aiPlanLine(_ displayPrice: String) -> String {
+        "AI search is part of the \(displayPrice) plan."
+    }
+    /// The implementer's fallback (not approved by the user) for when the AI
+    /// product's price did not load, so no price is shown.
+    static let aiPlanLineWithoutPrice = "AI search is part of the plan with AI search."
+    static let addAISearch = "Add AI search"
 
     // The zip code sheet
     static let zipTitle = "Zip code"

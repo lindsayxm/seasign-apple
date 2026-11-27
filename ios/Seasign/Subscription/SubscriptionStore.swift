@@ -10,16 +10,17 @@ protocol SubscriptionStore: Sendable {
     func changes() -> AsyncStream<Void>
 }
 
-/// The live store: StoreKit 2.
+/// The live store: StoreKit 2. Both products are in one subscription
+/// group, so either one's `subscription.status` is the group's status; the
+/// base product's is asked first.
 struct StoreKitSubscriptionStore: SubscriptionStore {
-    var productID = SubscriptionRules.productID
+    var productIDs = SubscriptionRules.productIDs
 
     func read() async -> SubscriptionReading {
         do {
-            let products = try await Product.products(for: [productID])
-            guard let subscription = products.first(where: { $0.id == productID })?.subscription else {
-                return .failed
-            }
+            let products = try await Product.products(for: productIDs)
+            let subscription = productIDs.lazy.compactMap { id in products.first { $0.id == id }?.subscription }.first
+            guard let subscription else { return .failed }
             let statuses = try await subscription.status
             // `Transaction.all` is read only when there is no status, to tell
             // Free from a status call that answered empty.
@@ -58,26 +59,29 @@ struct StoreKitSubscriptionStore: SubscriptionStore {
         }
     }
 
-    /// Any transaction for the product, verified or not, current or not.
+    /// Any transaction for either product, verified or not, current or not.
     private func hasHistory() async -> Bool {
         for await result in Transaction.all {
             let transaction = switch result {
             case .verified(let transaction), .unverified(let transaction, _): transaction
             }
-            if transaction.productID == productID { return true }
+            if productIDs.contains(transaction.productID) { return true }
         }
         return false
     }
 
-    /// One status entry. The dates come from the transaction only when it
-    /// verified; an unverified entry never counts as subscribed anyway.
+    /// One status entry. The dates and the product come from the
+    /// transaction only when it verified; an unverified entry never counts
+    /// as subscribed anyway. The status's transaction is the latest for the
+    /// group, so after an upgrade it is the product upgraded to (task 229).
     private static func fact(_ status: Product.SubscriptionInfo.Status) -> RenewalFact {
         let transaction: Transaction? = if case .verified(let transaction) = status.transaction { transaction } else { nil }
         return RenewalFact(
             renewalState: status.state,
             isVerified: transaction != nil && isVerified(status.renewalInfo),
             expirationDate: transaction?.expirationDate,
-            revocationDate: transaction?.revocationDate
+            revocationDate: transaction?.revocationDate,
+            productID: transaction?.productID
         )
     }
 
@@ -99,9 +103,9 @@ struct FixedSubscriptionStore: SubscriptionStore {
         self.pokes = pokes
     }
 
-    /// A store whose reading gives `state`.
-    init(state: SubscriptionState) {
-        self.init(reading: Self.reading(for: state))
+    /// A store whose reading gives `standing`.
+    init(standing: SubscriptionStanding) {
+        self.init(reading: Self.reading(for: standing))
     }
 
     func read() async -> SubscriptionReading {
@@ -115,15 +119,23 @@ struct FixedSubscriptionStore: SubscriptionStore {
         }
     }
 
-    /// A reading the rules turn into `state`.
-    static func reading(for state: SubscriptionState) -> SubscriptionReading {
-        switch state {
+    /// A reading the rules turn into `standing`. Subscribed has no default
+    /// tier: the caller says `base` or `ai`.
+    static func reading(for standing: SubscriptionStanding) -> SubscriptionReading {
+        switch standing {
         case .free: .noStatus(hasHistory: false)
         // Far from any clock a test or a screenshot uses.
-        case .subscribed: .statuses([RenewalFact(renewalState: .subscribed, isVerified: true, expirationDate: .distantFuture)])
-        case .lapsed: .statuses([RenewalFact(renewalState: .expired, isVerified: true, expirationDate: .distantPast)])
+        case .base: subscribed(productID: SubscriptionTier.base.productID)
+        case .ai: subscribed(productID: SubscriptionTier.ai.productID)
+        case .lapsed: .statuses([RenewalFact(renewalState: .expired, isVerified: true, expirationDate: .distantPast, productID: SubscriptionTier.ai.productID)])
         case .unknown: .failed
         }
+    }
+
+    /// An active, verified entry for `productID` (any string: tests use a
+    /// product this build does not know).
+    static func subscribed(productID: String) -> SubscriptionReading {
+        .statuses([RenewalFact(renewalState: .subscribed, isVerified: true, expirationDate: .distantFuture, productID: productID)])
     }
 }
 #endif

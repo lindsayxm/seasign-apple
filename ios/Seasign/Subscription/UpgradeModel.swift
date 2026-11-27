@@ -28,12 +28,15 @@ final class UpgradeModel {
     private(set) var note: UpgradeNote?
 
     enum Busy: Equatable {
-        case checking, purchasing, restoring
+        case checking, restoring
+        /// Buying this tier's product.
+        case purchasing(SubscriptionTier)
     }
 
     #if DEBUG
-    /// DEBUG: the state the gate uses instead of the real one, or nil.
-    private(set) var debugState: SubscriptionState?
+    /// DEBUG: the state and tier the gate uses instead of the real one, or
+    /// nil. It never reaches AI search, a StoreKit purchase or a restore.
+    private(set) var debugState: SubscriptionStanding?
     @ObservationIgnored private let debugStorefront: DebugStorefront
     #endif
 
@@ -52,13 +55,22 @@ final class UpgradeModel {
         #endif
     }
 
-    /// The state the gate goes by.
-    var state: SubscriptionState {
+    /// The state and tier the gate and Settings go by (the AI section's
+    /// 5.99 line included). Never what AI search goes by: that reads the
+    /// subscription itself, through `AIRule`.
+    var standing: SubscriptionStanding {
         #if DEBUG
         if let debugState { return debugState }
         #endif
-        return subscription.access.state
+        let access = subscription.access
+        return SubscriptionStanding(state: access.state, tier: access.tier)
     }
+
+    /// The state the gate goes by.
+    var state: SubscriptionState { standing.state }
+
+    /// The subscriber's tier, nil unless Subscribed.
+    var tier: SubscriptionTier? { standing.tier }
 
     /// Whether the state is an answer (a read has landed, or a debug state is set).
     var hasAnswered: Bool {
@@ -92,6 +104,11 @@ final class UpgradeModel {
         UpgradePopupContent.make(kind: popupKind, offer: offer)
     }
 
+    /// The AI section's 5.99 line and ADD AI SEARCH, for a 2.99 subscriber.
+    var aiPlanUpsell: AIPlanUpsell? {
+        AIPlanUpsell.make(standing: standing, offer: offer)
+    }
+
     // MARK: Reading
 
     /// Reads the subscription again (the app coming to the foreground).
@@ -118,27 +135,41 @@ final class UpgradeModel {
     }
 
     func loadOffer() async {
-        offer = await activeStorefront.loadOffer().map(OfferStatus.available) ?? .unavailable
+        offer = OfferStatus(await activeStorefront.loadOffers())
     }
 
     // MARK: Purchase and restore
 
-    /// UPGRADE NOW. Runs the purchase only for Free or Lapsed (never for a
-    /// subscriber, nor for Unknown, which may be one; also refused before
-    /// any read has landed) and only when the product loaded; on a
-    /// verified purchase reads the subscription until it says Subscribed,
-    /// which opens Settings (`decision`). Cancel changes nothing.
-    func upgrade(_ perform: @escaping PurchasePerformer) async {
-        guard busy == nil, state == .free || state == .lapsed, case .available = offer else { return }
-        busy = .purchasing
+    /// Whether buying `tier` is allowed now (task 229): either tier for Free
+    /// or Lapsed; the AI tier also for a 2.99 subscriber (an upgrade). Never
+    /// for Unknown (it may be a subscriber), an AI subscriber, a subscriber
+    /// whose tier is not known, or before any read has landed.
+    func mayBuy(_ tier: SubscriptionTier) -> Bool {
+        guard hasAnswered else { return false }
+        switch standing {
+        case .free, .lapsed: return true
+        case .base: return tier == .ai
+        case .ai, .unknown: return false
+        }
+    }
+
+    /// SUBSCRIBE, WITH AI SEARCH and ADD AI SEARCH. Runs the purchase only
+    /// when `mayBuy(tier)` and that tier's product loaded; the storefront
+    /// gives every purchase a new purchase token. On a verified purchase
+    /// reads the subscription until it says Subscribed on that tier (for
+    /// an upgrade the state was already Subscribed, so it waits for the AI
+    /// tier), which opens Settings (`decision`). Cancel changes nothing.
+    func upgrade(to tier: SubscriptionTier, _ perform: @escaping PurchasePerformer) async {
+        guard busy == nil, mayBuy(tier), offer.offer(for: tier) != nil else { return }
+        busy = .purchasing(tier)
         note = nil
-        let outcome = await activeStorefront.purchase(perform)
+        let outcome = await activeStorefront.purchase(tier, perform)
         switch outcome {
         case .purchased:
             #if DEBUG
-            if debugState != nil { debugState = .subscribed }
+            if debugState != nil { debugState = tier == .ai ? .ai : .base }
             #endif
-            note = await readUntilSubscribed() ? nil : .purchaseNotConfirmed
+            note = await readUntil(bought: tier) ? nil : .purchaseNotConfirmed
         case .cancelled:
             break
         case .pending:
@@ -173,17 +204,27 @@ final class UpgradeModel {
 
     /// Reads until the state is Subscribed, at most `confirmReads` times.
     private func readUntilSubscribed() async -> Bool {
+        await readUntil { $0.state == .subscribed }
+    }
+
+    /// Reads until the purchase of `tier` shows: Subscribed on the AI tier
+    /// after buying it, Subscribed on either after buying the 2.99 tier.
+    private func readUntil(bought tier: SubscriptionTier) async -> Bool {
+        await readUntil { tier == .ai ? $0 == .ai : $0.state == .subscribed }
+    }
+
+    private func readUntil(_ done: (SubscriptionStanding) -> Bool) async -> Bool {
         #if DEBUG
         // A debug state does not change by waiting.
         if debugState != nil {
             await refreshSubscription()
-            return state == .subscribed
+            return done(standing)
         }
         #endif
         for attempt in 0..<confirmReads {
             if attempt > 0 { try? await Task.sleep(for: confirmDelay) }
             await refreshSubscription()
-            if state == .subscribed { return true }
+            if done(standing) { return true }
         }
         return false
     }
@@ -200,7 +241,7 @@ final class UpgradeModel {
     #if DEBUG
     /// Sets the debug state (nil: the real one) and reloads the offer from
     /// the storefront that now applies. It never touches AI search.
-    func setDebugState(_ state: SubscriptionState?, offerAvailable: Bool? = nil) {
+    func setDebugState(_ state: SubscriptionStanding?, offerAvailable: Bool? = nil) {
         debugState = state
         if let offerAvailable { debugStorefront.offerAvailable = offerAvailable }
         note = nil
@@ -224,7 +265,7 @@ enum SubscriptionDebug {
     static let productUnavailableKey = "debugProductUnavailable"
 
     /// Stores `state` for later launches (nil: Live).
-    static func persist(_ state: SubscriptionState?, in defaults: UserDefaults = .standard) {
+    static func persist(_ state: SubscriptionStanding?, in defaults: UserDefaults = .standard) {
         if let state {
             defaults.set(state.rawValue, forKey: key)
         } else {

@@ -8,8 +8,9 @@ import SwiftData
 ///
 /// Rules, all enforced here and unit-tested:
 /// - THE HARD RULE: nothing is sent and nothing AI-found is shown unless the
-///   subscription is active (`AIRule`, asked through `AIPrecondition` and
-///   `SearchGate`). Before every search the subscription is read again
+///   subscription is active on the AI tier (`AIRule`, asked through
+///   `AIPrecondition` and `SearchGate`; the 2.99 tier has no AI search,
+///   task 229). Before every search the subscription is read again
 ///   (`SubscriptionSource.refresh`) and that answer decides. The stored
 ///   choice (`mode`) is never rewritten because of the subscription: while
 ///   it is not Subscribed the toggle shows Use My List (`shownMode`) and

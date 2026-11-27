@@ -238,16 +238,19 @@ enum KeyStatus: Equatable, Sendable {
 
 /// THE HARD RULE (`memory/decisions/2026-11-24-subscription-gate-and-ai-lapse-rule.md`):
 /// no AI on anything but an active subscription, ever, so that nothing is
-/// charged once a subscription has lapsed. This is the one place that
-/// decides whether AI may run; `SearchGate` (every search, automatic or
-/// manual) and `AIPrecondition` (the toggle, its message, `isActive` and so
-/// the display of AI-found items) both ask it.
+/// charged once a subscription has lapsed. Since task 229 (two prices,
+/// `plans/2026-11-27-two-tiers-and-own-ai-key.md`) AI search is the 5.99
+/// tier's alone. This is the one place that decides whether AI may run;
+/// `SearchGate` (every search, automatic or manual), `AISearchModel.run`
+/// (on the fresh read before each send) and `AIPrecondition` (the toggle,
+/// its message, `isActive` and so the display of AI-found items) all ask it.
 enum AIRule {
-    /// True only for `subscribed`. Free, lapsed and unknown (including "not
-    /// read yet") all say no. Signing in does not change the answer yet:
-    /// phase C adds that.
+    /// True only for Subscribed AND the `ai` tier. The 2.99 tier (`base`),
+    /// free, lapsed and unknown (including "not read yet" and a product this
+    /// build does not know) all say no. Signing in does not change the
+    /// answer yet: phase C adds that.
     static func mayRun(_ access: SubscriptionAccess) -> Bool {
-        access.allowsPaidFeatures
+        access.state == .subscribed && access.tier == .ai
     }
 }
 
@@ -267,14 +270,19 @@ enum AIPrecondition: Equatable, Sendable {
     /// The subscription could not be checked, or has not been yet
     /// (`SubscriptionState.unknown`).
     case subscriptionUnchecked
+    /// Subscribed to the 2.99 tier, which has no AI search (task 229).
+    /// Settings shows the 5.99 plan's price and ADD AI SEARCH beside it.
+    case aiTierNeeded
 
     /// The subscription comes first: without it nothing else would help.
     init(subscription: SubscriptionAccess, key: KeyStatus, interests: [String]) {
         guard AIRule.mayRun(subscription) else {
-            switch subscription.state {
-            case .free: self = .subscriptionNeeded
-            case .lapsed: self = .subscriptionNotActive
-            case .unknown, .subscribed: self = .subscriptionUnchecked
+            switch (subscription.state, subscription.tier) {
+            case (.free, _): self = .subscriptionNeeded
+            case (.lapsed, _): self = .subscriptionNotActive
+            case (.subscribed, .base): self = .aiTierNeeded
+            // Unknown, and Subscribed without a tier this rule allows.
+            default: self = .subscriptionUnchecked
             }
             return
         }
@@ -297,6 +305,10 @@ enum AIPrecondition: Equatable, Sendable {
         case .subscriptionNeeded: "AI search needs a subscription."
         case .subscriptionNotActive: "AI search is off because your subscription isn't active."
         case .subscriptionUnchecked: "AI search waits until your subscription can be checked."
+        // The approved line names the 5.99 plan's own price, which this pure
+        // rule does not have; Settings shows that line
+        // (`UpgradeWords.aiPlanLine`) in place of this one whenever it can.
+        case .aiTierNeeded: UpgradeWords.aiPlanLineWithoutPrice
         case .ready: nil
         case .needsKey: "Add your API key below to let AI search."
         case .needsInterests: "Add at least one interest below to let AI search."
@@ -426,7 +438,7 @@ struct SearchGate: Equatable, Sendable {
 
     enum Decision: Equatable, Sendable {
         case send
-        /// `AIRule` says no: not subscribed (the hard rule).
+        /// `AIRule` says no: not subscribed, or not on the AI tier (the hard rule).
         case notSubscribed
         case myListMode
         case notReady(AIPrecondition)
@@ -455,7 +467,8 @@ struct SearchGate: Equatable, Sendable {
     var retryNotBefore: Date? = nil
 
     func decide(_ trigger: Trigger, now: Date) -> Decision {
-        // The hard rule: nothing is sent unless subscribed, whatever else holds.
+        // The hard rule: nothing is sent unless subscribed on the AI tier,
+        // whatever else holds.
         guard AIRule.mayRun(subscription) else { return .notSubscribed }
         // With Use My List selected nothing is ever sent, whatever else holds.
         guard mode == .aiSearch else { return .myListMode }

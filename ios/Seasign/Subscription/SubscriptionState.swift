@@ -7,7 +7,8 @@ import StoreKit
 /// HARD RULE (`memory/decisions/2026-11-24-subscription-gate-and-ai-lapse-rule.md`):
 /// no AI, nothing that costs money, unless the state is `subscribed`.
 /// `unknown` counts as not subscribed. Ask `allowsPaidFeatures`, never
-/// compare against the other cases.
+/// compare against the other cases. Since task 229 AI search also needs the
+/// `ai` tier (`SubscriptionTier`): ask `AIRule.mayRun`, never this alone.
 enum SubscriptionState: String, Sendable, CaseIterable {
     /// No subscription ever bought on this Apple account.
     case free
@@ -26,15 +27,104 @@ enum SubscriptionState: String, Sendable, CaseIterable {
     }
 }
 
+/// Which of the two products a subscriber has (task 229,
+/// `plans/2026-11-27-two-tiers-and-own-ai-key.md`): `base` is Settings, own
+/// sites, calendars and sync; `ai` adds AI search. Read from the verified
+/// transaction's product ID; a product this build does not know has no tier.
+enum SubscriptionTier: String, Sendable, CaseIterable {
+    case base
+    case ai
+
+    /// The tier of one of our two products, nil for any other product ID.
+    init?(productID: String) {
+        switch productID {
+        case SubscriptionRules.productID: self = .base
+        case SubscriptionRules.aiProductID: self = .ai
+        default: return nil
+        }
+    }
+
+    /// The App Store product that gives this tier.
+    var productID: String {
+        switch self {
+        case .base: SubscriptionRules.productID
+        case .ai: SubscriptionRules.aiProductID
+        }
+    }
+}
+
+/// The state and tier together, as one judged read gives them: the five
+/// ways the app can stand with the subscription. Subscribed always has a
+/// tier; nothing else has one.
+enum SubscriptionStanding: String, Sendable, CaseIterable {
+    case free
+    /// Subscribed to the 2.99 product: no AI search.
+    case base
+    /// Subscribed to the 5.99 product: AI search allowed.
+    case ai
+    case lapsed
+    case unknown
+
+    var state: SubscriptionState {
+        switch self {
+        case .free: .free
+        case .base, .ai: .subscribed
+        case .lapsed: .lapsed
+        case .unknown: .unknown
+        }
+    }
+
+    /// The tier, only while subscribed.
+    var tier: SubscriptionTier? {
+        switch self {
+        case .base: .base
+        case .ai: .ai
+        case .free, .lapsed, .unknown: nil
+        }
+    }
+
+    /// Subscribed with `tier`; without one, Subscribed cannot be told apart
+    /// from a product this build does not know, so it is Unknown.
+    init(state: SubscriptionState, tier: SubscriptionTier?) {
+        switch state {
+        case .free: self = .free
+        case .lapsed: self = .lapsed
+        case .unknown: self = .unknown
+        case .subscribed:
+            switch tier {
+            case .base: self = .base
+            case .ai: self = .ai
+            case nil: self = .unknown
+            }
+        }
+    }
+}
+
 /// The subscription state together with whether the person has signed in.
 /// Signing in arrives in phase C; until then `isSignedIn` is always false.
 /// It is a separate input so the account step adds to these rules rather
 /// than rewriting them.
 struct SubscriptionAccess: Equatable, Sendable {
     var state: SubscriptionState
+    /// The subscriber's tier; nil whenever `state` is not `subscribed`.
+    var tier: SubscriptionTier?
     var isSignedIn: Bool
 
-    /// True only for `subscribed`, whatever `isSignedIn` says.
+    /// No default tier: every caller says which (task 229). A tier given
+    /// with a state other than `subscribed` is dropped.
+    init(state: SubscriptionState, tier: SubscriptionTier?, isSignedIn: Bool) {
+        self.state = state
+        self.tier = state == .subscribed ? tier : nil
+        self.isSignedIn = isSignedIn
+    }
+
+    init(standing: SubscriptionStanding, isSignedIn: Bool) {
+        self.init(state: standing.state, tier: standing.tier, isSignedIn: isSignedIn)
+    }
+
+    /// True only for `subscribed` (either tier), whatever `isSignedIn`
+    /// says. Settings and everything paid except AI search ask this; AI
+    /// search asks `AIRule.mayRun`, which also needs the `ai` tier.
     var allowsPaidFeatures: Bool {
         state.allowsPaidFeatures
     }
@@ -58,6 +148,10 @@ struct RenewalFact: Equatable, Sendable {
     var expirationDate: Date?
     /// The verified transaction's revocation (refund), nil when none.
     var revocationDate: Date?
+    /// The verified transaction's product (the latest transaction for the
+    /// group: after an upgrade, the product upgraded to), nil when it did
+    /// not verify. Decides the tier.
+    var productID: String?
 }
 
 /// What one read of StoreKit gave.
@@ -65,15 +159,22 @@ enum SubscriptionReading: Equatable, Sendable {
     /// The group's status list, as StoreKit gave it.
     case statuses([RenewalFact])
     /// StoreKit's status list was empty; `hasHistory` is whether any
-    /// transaction for the product is on record (read only in this case).
+    /// transaction for either product is on record (read only in this case).
     case noStatus(hasHistory: Bool)
     /// The product did not load or the status call threw.
     case failed
 }
 
 enum SubscriptionRules {
-    /// The one product (App Store Connect, set up by the user in phase D).
+    /// The 2.99 product, no AI search (App Store Connect, set up by the
+    /// user in phase D). Level 2 of the subscription group.
     static let productID = "technology.artisan.seasign.monthly"
+    /// The 5.99 product with AI search (task 229), in the same subscription
+    /// group at the higher level of service (level 1), so buying it while
+    /// on the 2.99 product is an upgrade.
+    static let aiProductID = "technology.artisan.seasign.ai.monthly"
+    /// Both, in the order the popup offers them.
+    static let productIDs = [productID, aiProductID]
 
     /// One renewal state as the app sees it (table in
     /// `memory/notes/2026-11-24-storekit-research.md`).
@@ -109,37 +210,61 @@ enum SubscriptionRules {
         return expiry > now ? .subscribed : .lapsed
     }
 
-    /// The state from one read of StoreKit at `now`. Fails closed:
+    /// The state from one read of StoreKit at `now` (`standing(from:now:)`
+    /// without the tier).
+    static func state(from reading: SubscriptionReading, now: Date) -> SubscriptionState {
+        standing(from: reading, now: now).state
+    }
+
+    /// One entry's state and tier at `now`. A Subscribed entry takes its
+    /// tier from its verified transaction's product ID; a product this build
+    /// does not know is Unknown (fails closed for everything, AI included;
+    /// task 229's choice: the brief only demanded no AI).
+    static func standing(of fact: RenewalFact, now: Date) -> SubscriptionStanding {
+        let state = state(of: fact, now: now)
+        guard state == .subscribed else { return SubscriptionStanding(state: state, tier: nil) }
+        return SubscriptionStanding(state: .subscribed, tier: fact.productID.flatMap(SubscriptionTier.init(productID:)))
+    }
+
+    /// The state and tier from one read of StoreKit at `now`. Fails closed:
     /// - a failed read is `unknown`;
     /// - no status and no history is `free`; no status but some history is
     ///   `unknown` (StoreKit's status call answers an empty list when it
     ///   errors, task 215's experiment, so empty alone is not proof of Free);
-    /// - each entry is judged by `state(of:now:)`;
+    /// - each entry is judged by `standing(of:now:)`;
     /// - any `unknown` entry makes it `unknown`;
-    /// - entries that all agree give that state;
+    /// - entries that all agree on the state give that state;
     /// - `subscribed` beside `lapsed` is `unknown`. Family Sharing is off,
     ///   so StoreKit should give one entry for the group (a returning
-    ///   subscriber is one entry, task 215's test); two that disagree cannot
-    ///   be told apart on the phone (a stale "subscribed" beside a fresh
-    ///   "revoked" looks just like this), so nothing paid is allowed.
-    static func state(from reading: SubscriptionReading, now: Date) -> SubscriptionState {
+    ///   subscriber is one entry, task 215's test; an upgrade is one entry,
+    ///   task 229's experiment); two that disagree cannot be told apart on
+    ///   the phone (a stale "subscribed" beside a fresh "revoked" looks just
+    ///   like this), so nothing paid is allowed;
+    /// - subscribed entries that disagree on the tier are `base`: never AI
+    ///   on a doubt.
+    static func standing(from reading: SubscriptionReading, now: Date) -> SubscriptionStanding {
         switch reading {
         case .failed:
             return .unknown
         case .noStatus(let hasHistory):
             return hasHistory ? .unknown : .free
         case .statuses(let facts):
-            let states = Set(facts.map { state(of: $0, now: now) })
+            let standings = Set(facts.map { standing(of: $0, now: now) })
+            let states = Set(standings.map(\.state))
             guard states.count == 1, let only = states.first else { return .unknown }
-            return only
+            guard only == .subscribed else { return SubscriptionStanding(state: only, tier: nil) }
+            return standings == [.ai] ? .ai : .base
         }
     }
 
     #if DEBUG
-    /// The state a DEBUG launch argument names (`-debugSubscription lapsed`),
-    /// or nil.
-    static func debugNamed(_ name: String?) -> SubscriptionState? {
-        name.flatMap(SubscriptionState.init(rawValue:))
+    /// The standing a DEBUG launch argument names (`-debugSubscription
+    /// base`), or nil. `subscribed`, the name before task 229, is `ai`, so
+    /// older launch commands keep the gate as it was; it reaches only the
+    /// gate and the frozen `-debugAI` sample, never AI search.
+    static func debugNamed(_ name: String?) -> SubscriptionStanding? {
+        if name == "subscribed" { return .ai }
+        return name.flatMap(SubscriptionStanding.init(rawValue:))
     }
     #endif
 }

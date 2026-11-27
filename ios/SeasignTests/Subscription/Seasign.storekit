@@ -1,42 +1,52 @@
 {
   "identifier" : "C5DE061D-EC55-4186-9CB0-FF0D6F6FCEE1",
-  "nonRenewingSubscriptions" : [
-
-  ],
-  "products" : [
-
-  ],
+  "nonRenewingSubscriptions" : [],
+  "products" : [],
   "settings" : {
     "_failTransactionsEnabled" : false,
     "_locale" : "en_US",
     "_storefront" : "USA",
-    "_storeKitErrors" : [
-
-    ]
+    "_storeKitErrors" : []
   },
   "subscriptionGroups" : [
     {
       "id" : "21500001",
-      "localizations" : [
-
-      ],
+      "localizations" : [],
       "name" : "Seasign",
       "subscriptions" : [
         {
-          "adHocOffers" : [
-
-          ],
-          "codeOffers" : [
-
-          ],
-          "displayPrice" : "2.99",
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "5.99",
           "familyShareable" : false,
           "groupNumber" : 1,
+          "internalID" : "6500000002",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Everything in Seasign monthly, plus AI search.",
+              "displayName" : "Seasign with AI search",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "technology.artisan.seasign.ai.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Seasign AI monthly",
+          "subscriptionGroupID" : "21500001",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : []
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "2.99",
+          "familyShareable" : false,
+          "groupNumber" : 2,
           "internalID" : "6500000001",
           "introductoryOffer" : null,
           "localizations" : [
             {
-              "description" : "Settings, your own sites and calendars, and AI search.",
+              "description" : "Settings, your own sites, calendars and sync.",
               "displayName" : "Seasign monthly",
               "locale" : "en_US"
             }
@@ -46,9 +56,7 @@
           "referenceName" : "Seasign monthly",
           "subscriptionGroupID" : "21500001",
           "type" : "RecurringSubscription",
-          "winbackOffers" : [
-
-          ]
+          "winbackOffers" : []
         }
       ]
     }

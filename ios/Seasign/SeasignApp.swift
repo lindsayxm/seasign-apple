@@ -124,14 +124,15 @@ struct SeasignApp: App {
             let showAI = defaults.bool(forKey: "debugAI")
             // The subscription (task 217): the real StoreKit model, the gate
             // over it, and AI search's source (`subscriptionWiring`).
-            // `-debugSubscription free|subscribed|lapsed|unknown` (or the
-            // persistent Debug subscription control, same key) sets the
-            // gate's state, with no StoreKit calls for the popup; it reaches
-            // AI search only in the `-debugAI` sample, which is frozen and in
-            // memory. `-debugAI` and `-debugOpenSettings` without it give the
-            // gate Subscribed, said here, never by a default in the app.
+            // `-debugSubscription free|base|ai|lapsed|unknown` (`subscribed`
+            // is `ai`; or the persistent Debug subscription control, same
+            // key) sets the gate's state and tier, with no StoreKit calls for
+            // the popup; it reaches AI search only in the `-debugAI` sample,
+            // which is frozen and in memory. `-debugAI` and
+            // `-debugOpenSettings` without it give the gate Subscribed on the
+            // AI tier, said here, never by a default in the app.
             let debugSubscription = SubscriptionRules.debugNamed(defaults.string(forKey: SubscriptionDebug.key))
-                ?? (showAI || defaults.bool(forKey: "debugOpenSettings") ? .subscribed : nil)
+                ?? (showAI || defaults.bool(forKey: "debugOpenSettings") ? .ai : nil)
             let subscription = subscriptionWiring(
                 debugState: debugSubscription,
                 showAI: showAI,
@@ -202,9 +203,10 @@ struct SeasignApp: App {
     /// the gate only. AI search keeps the real model, so a debug state never
     /// decides AI search on the user's store and real Keychain; only the
     /// `-debugAI` sample (`showAI`: frozen, in memory, sends nothing) gets a
-    /// fixed model in that state (Subscribed when none is named).
+    /// fixed model in that state (Subscribed on the AI tier when none is
+    /// named, said here for the frozen sample only).
     static func subscriptionWiring(
-        debugState: SubscriptionState?,
+        debugState: SubscriptionStanding?,
         showAI: Bool,
         realStore: any SubscriptionStore,
         storefront: any SubscriptionStorefront = DebugStorefront(),
@@ -215,7 +217,7 @@ struct SeasignApp: App {
             production.gate.setDebugState(debugState, offerAvailable: offerAvailable)
         }
         guard showAI else { return production }
-        let sample = SubscriptionModel(store: FixedSubscriptionStore(state: debugState ?? .subscribed))
+        let sample = SubscriptionModel(store: FixedSubscriptionStore(standing: debugState ?? .ai))
         sample.start()
         return SubscriptionWiring(real: production.real, gate: production.gate, ai: sample)
     }

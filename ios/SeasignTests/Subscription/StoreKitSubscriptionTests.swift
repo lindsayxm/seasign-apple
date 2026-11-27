@@ -13,7 +13,10 @@ private final class TestBundleMarker {}
 /// its transactions when it ends: a later `simctl launch` of the app on the
 /// same simulator sees whatever is left (task 215, experiment 2).
 @Suite(.serialized) @MainActor struct StoreKitSubscriptionTests {
+    /// The 2.99 product (`base`).
     static let productID = SubscriptionRules.productID
+    /// The 5.99 product (`ai`), task 229.
+    static let aiProductID = SubscriptionRules.aiProductID
 
     func withSession(_ body: (SKTestSession, StoreKitSubscriptionStore) async throws -> Void) async throws {
         // `Bundle.main` is the host app; the file is in the test bundle.
@@ -48,22 +51,130 @@ private final class TestBundleMarker {}
         SubscriptionRules.state(from: await store.read(), now: Date())
     }
 
+    private func standing(_ store: StoreKitSubscriptionStore) async -> SubscriptionStanding {
+        SubscriptionRules.standing(from: await store.read(), now: Date())
+    }
+
     /// StoreKit takes a moment to report a change (on iOS 18 the status
     /// straight after a purchase is still empty), so each check waits.
     private func becomes(_ expected: SubscriptionState, _ store: StoreKitSubscriptionStore) async -> Bool {
         await pollUntil { await state(store) == expected }
     }
 
-    @Test func theTestFileHasTheMonthlyProductAt299() async throws {
+    private func becomesStanding(_ expected: SubscriptionStanding, _ store: StoreKitSubscriptionStore) async -> Bool {
+        await pollUntil { await standing(store) == expected }
+    }
+
+    /// Two monthly products in one group (task 229): 2.99 at level 2 and
+    /// 5.99 at level 1, the higher level of service, so 2.99 to 5.99 is an
+    /// upgrade.
+    @Test func theTestFileHasBothProductsInOneGroup() async throws {
         try await withSession { _, _ in
-            let products = try await Product.products(for: [Self.productID])
-            let product = try #require(products.first)
-            #expect(products.count == 1)
-            #expect(product.type == .autoRenewable)
-            #expect(product.price == Decimal(string: "2.99"))
-            #expect(product.subscription?.subscriptionPeriod.unit == .month)
-            #expect(product.subscription?.subscriptionPeriod.value == 1)
-            #expect(product.subscription?.introductoryOffer == nil)
+            let products = try await Product.products(for: SubscriptionRules.productIDs)
+            #expect(products.count == 2)
+            let base = try #require(products.first { $0.id == Self.productID })
+            let ai = try #require(products.first { $0.id == Self.aiProductID })
+            #expect(base.price == Decimal(string: "2.99"))
+            #expect(ai.price == Decimal(string: "5.99"))
+            for product in [base, ai] {
+                #expect(product.type == .autoRenewable)
+                #expect(product.subscription?.subscriptionPeriod.unit == .month)
+                #expect(product.subscription?.subscriptionPeriod.value == 1)
+                #expect(product.subscription?.introductoryOffer == nil)
+            }
+            #expect(base.subscription?.subscriptionGroupID == ai.subscription?.subscriptionGroupID)
+            #expect(ai.subscription?.groupLevel == 1)
+            #expect(base.subscription?.groupLevel == 2)
+        }
+    }
+
+    @Test func buyingTheBaseProductGivesTheBaseTier() async throws {
+        try await withSession { session, store in
+            let transaction = try await session.buyProduct(identifier: Self.productID)
+            await transaction.finish()
+            #expect(await becomesStanding(.base, store))
+        }
+    }
+
+    @Test func buyingTheAIProductGivesTheAITier() async throws {
+        try await withSession { session, store in
+            let transaction = try await session.buyProduct(identifier: Self.aiProductID)
+            await transaction.finish()
+            #expect(await becomesStanding(.ai, store))
+        }
+    }
+
+    /// 2.99 then 5.99: the upgrade takes effect at once, one status entry
+    /// whose transaction is the AI product, the same original transaction,
+    /// and the 2.99 transaction marked upgraded (task 229's experiment).
+    @Test func upgradingFromBaseToAIGivesTheAITier() async throws {
+        try await withSession { session, store in
+            let base = try await session.buyProduct(identifier: Self.productID)
+            await base.finish()
+            #expect(await becomesStanding(.base, store))
+            let ai = try await session.buyProduct(identifier: Self.aiProductID)
+            await ai.finish()
+            #expect(await becomesStanding(.ai, store))
+            guard case .statuses(let facts) = await store.read() else {
+                Issue.record("no status list")
+                return
+            }
+            #expect(facts.count == 1)
+            #expect(facts.first?.productID == Self.aiProductID)
+            #expect(ai.originalID == base.originalID)
+            let upgraded = try #require(await Transaction.latest(for: Self.productID)).payloadValue
+            #expect(upgraded.isUpgraded)
+        }
+    }
+
+    /// Each tier lapses the same way: a purchase dated 40 days ago and not
+    /// renewed is Lapsed with no tier, so AI search is off.
+    @Test(arguments: [SubscriptionRules.productID, SubscriptionRules.aiProductID])
+    func eachTierLapses(_ productID: String) async throws {
+        try await withSession { session, store in
+            let transaction = try await session.buyProduct(
+                identifier: productID,
+                options: [.purchaseDate(Date().addingTimeInterval(-40 * 86_400), renewalBehavior: .cancelImmediately)]
+            )
+            await transaction.finish()
+            #expect(await becomesStanding(.lapsed, store))
+            let model = SubscriptionModel(store: store)
+            await model.refresh()
+            #expect(model.tier == nil)
+            #expect(!AIRule.mayRun(model.access))
+        }
+    }
+
+    /// A refund of either tier is Lapsed; for the AI tier that ends AI search.
+    @Test(arguments: [SubscriptionRules.productID, SubscriptionRules.aiProductID])
+    func eachTierIsLapsedByARefund(_ productID: String) async throws {
+        try await withSession { session, store in
+            let transaction = try await session.buyProduct(identifier: productID)
+            await transaction.finish()
+            #expect(await becomes(.subscribed, store))
+            try session.refundTransaction(identifier: UInt(transaction.id))
+            #expect(await becomesStanding(.lapsed, store))
+            let model = SubscriptionModel(store: store)
+            await model.refresh()
+            #expect(!AIRule.mayRun(model.access))
+        }
+    }
+
+    /// A refund of the upgrade (the AI transaction) is Lapsed, not a step
+    /// back to the 2.99 tier with AI left on.
+    @Test func refundingTheUpgradeEndsAI() async throws {
+        try await withSession { session, store in
+            let base = try await session.buyProduct(identifier: Self.productID)
+            await base.finish()
+            #expect(await becomesStanding(.base, store))
+            let ai = try await session.buyProduct(identifier: Self.aiProductID)
+            await ai.finish()
+            #expect(await becomesStanding(.ai, store))
+            try session.refundTransaction(identifier: UInt(ai.id))
+            #expect(await pollUntil { await standing(store) != .ai })
+            let model = SubscriptionModel(store: store)
+            await model.refresh()
+            #expect(!AIRule.mayRun(model.access))
         }
     }
 
