@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: [13, 227, 229, 230]
 created: 2026-11-15T22:33:55Z
-updated: 2026-11-27T19:23:31Z
+updated: 2026-11-27T20:11:51Z
 ---
 
 ## Goal
@@ -40,3 +40,4 @@ Superseded design: read plans/2026-11-24-account-and-subscription.md (approved 2
 - 2026-11-27T19:07:49Z [lead] Lead, from task 222 and its review (sync contract for the phone): after EVERY full pull from cursor "0" (not only on reset) drop synced rows the pull did not return; store the cursor exactly as given. Sites and saved items must use UUIDv5 IDs of their URL (namespace 30e52bf9-b327-4203-8d86-34699adc1d77), so re-key existing rows and FeedItem.siteID / CachedFeedState with them; starter list items have fixed IDs and updatedAt 1600000000000 (see the task 222 entry in memory/architecture.md). Site and CalendarLink need updatedAt and local tombstones. Server limits: 10 calendar links, 50 sites, 500 list items, 1000 saved items, and field caps; cap fields before pushing (one bad row makes the whole push a 400) and handle limit_reached. Synced settings are zip, hudHue, hudLightness only; AI mode and interests are NOT synced (the user has not decided).
 - 2026-11-27T19:08:19Z [lead] Lead, from task 223 (account deletion; regenerate the spec first, it gains deleteAccount): DELETE /v1/account takes three optional headers: X-Apple-Authorization-Code (ask Sign in with Apple once more), X-Device-Token, X-Google-Token. Answer {deleted, appleAccessRevoked, subscriptionMayRenew}. A 401 after a delete attempt means deleted. When appleAccessRevoked is false show how to remove Seasign under Settings > Apple Account > Sign in with Apple; when subscriptionMayRenew is true point to Manage Subscriptions. After deletion wipe the session token and the synced state on the phone.
 - 2026-11-27T19:23:31Z [lead] Lead, from task 223's review: the phone should ALWAYS send X-Device-Token with the delete (otherwise this phone's Google watch channels survive up to 7 days and Google keeps notifying). Channels of the account's OTHER phones cannot be found by the server: each phone must call /v1/google/unwatch when it learns it is signed out (a 401). A 503 from delete may follow a deletion that did commit: retry, and read a 401 on the retry as deleted.
+- 2026-11-27T20:11:51Z [lead] Lead, from task 236: a sign-in that answers 500 internal_error left the identity token unused: retry once with the SAME token. get-session answers 503 (try again), never 500.
