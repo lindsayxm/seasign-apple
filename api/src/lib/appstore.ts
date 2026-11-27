@@ -307,17 +307,26 @@ async function askHost(environment: AppleEnvironment, token: string, transaction
  */
 export async function getAllSubscriptionStatuses(config: AppStoreConfig, transactionId: string, now = Date.now()): Promise<StatusLookup> {
   if (!TRANSACTION_ID_PATTERN.test(transactionId)) return { outcome: "not_found" };
-  let token: string;
-  try {
-    token = await appStoreToken(config, now);
-  } catch {
-    console.error("appstore: the In-App Purchase key could not be used");
-    return { outcome: "unavailable" };
-  }
+  // A new token for each request, as Apple's page asks. The first is made
+  // before any fetch, so a key that cannot be used never reaches Apple.
+  const sign = async (at: number): Promise<string | null> => {
+    try {
+      return await appStoreToken(config, at);
+    } catch {
+      console.error("appstore: the In-App Purchase key could not be used");
+      return null;
+    }
+  };
+  let token = await sign(now);
+  if (token === null) return { outcome: "unavailable" };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), appStoreDeadline.ms);
   try {
     for (const environment of ["Production", "Sandbox"] as const) {
+      if (environment === "Sandbox") {
+        token = await sign(Date.now());
+        if (token === null) return { outcome: "unavailable" };
+      }
       const answer = await askHost(environment, token, transactionId, controller.signal);
       if (answer.kind === "found") return answer.lookup;
       if (answer.kind === "not_found") return { outcome: "not_found" };

@@ -191,6 +191,9 @@ function link(bearer: string | null, body: unknown = { transactionId: TX, appAcc
 
 const rows = () => db().select().from(entitlements);
 
+/** Puts the real fetch back mid-test, leaving the console capture in place (so later calls are still checked for secrets). */
+const restoreFetch = () => (globalThis.fetch as unknown as { mockRestore?: () => void }).mockRestore?.();
+
 /** Probe routes behind the two gates, present only in this file. */
 const gates = new Hono<{ Bindings: CloudflareBindings; Variables: SessionVariables }>();
 gates.post("/v1/base-probe", requireSession, requireEntitlement, (c) => c.json({ ok: true }));
@@ -243,7 +246,7 @@ describe("POST /v1/subscription/link: Apple's states", () => {
     const stored = await rows();
     expect(stored).toHaveLength(1);
     expect(stored[0]).toMatchObject({ originalTransactionId: ORIGINAL, userId, productId: SUBSCRIPTION_PRODUCT_ID, environment: "Production", state: "active", revokedAt: null });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/base-probe", bearer)).status).toBe(200);
     const ai = await probe("/v1/ai-probe", bearer);
     expect(ai.status).toBe(403);
@@ -258,7 +261,7 @@ describe("POST /v1/subscription/link: Apple's states", () => {
     expect(await response.json()).toMatchObject({ active: true, tier: "ai", state: "active" });
     const check = await activeEntitlement(db(), userId, Date.now());
     expect(check).toMatchObject({ status: "active", tier: "ai" });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/base-probe", bearer)).status).toBe(200);
     expect((await probe("/v1/ai-probe", bearer)).status).toBe(200);
   });
@@ -282,7 +285,7 @@ describe("POST /v1/subscription/link: Apple's states", () => {
       expect(stored).toHaveLength(1);
       expect(stored[0]).toMatchObject({ userId, state });
       expect(await activeEntitlement(db(), userId, Date.now())).toEqual({ status: "inactive" });
-      vi.restoreAllMocks();
+      restoreFetch();
       const base = await probe("/v1/base-probe", bearer);
       expect(base.status).toBe(403);
       expect(await base.json()).toEqual(SUBSCRIPTION_REQUIRED);
@@ -297,7 +300,7 @@ describe("POST /v1/subscription/link: Apple's states", () => {
     stubApple(() => appleJson(statusResponse([item({ status: 1, expiresAt: Date.now() - 1000, productId: AI_SUBSCRIPTION_PRODUCT_ID })])));
     const response = await link(bearer);
     expect(await response.json()).toMatchObject({ active: false, state: "active", tier: "ai" });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/ai-probe", bearer)).status).toBe(403);
   });
 
@@ -313,7 +316,7 @@ describe("POST /v1/subscription/link: Apple's states", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ active: true, tier: "ai", environment: "Sandbox" });
     expect((await rows())[0]).toMatchObject({ userId, environment: "Sandbox" });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/ai-probe", bearer)).status).toBe(200);
   });
 
@@ -324,6 +327,7 @@ describe("POST /v1/subscription/link: Apple's states", () => {
     expect(apple.problems).toEqual([]);
     expect(apple.calls).toHaveLength(2);
     expect(apple.calls.every((call) => call.authorization?.startsWith("Bearer "))).toBe(true);
+    expect(apple.calls[0]!.authorization).not.toBe(apple.calls[1]!.authorization);
   });
 
   it("compares the purchase token without regard to case", async () => {
@@ -398,7 +402,7 @@ describe("POST /v1/subscription/link: refusals", () => {
     expect(stored).toHaveLength(1);
     expect(stored[0]!.userId).toBe(first.userId);
     expect(await activeEntitlement(db(), second.userId, Date.now())).toEqual({ status: "inactive" });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/ai-probe", second.bearer)).status).toBe(403);
     expect((await probe("/v1/ai-probe", first.bearer)).status).toBe(200);
   });
@@ -421,7 +425,7 @@ describe("POST /v1/subscription/link: upgrades, renewals and stale answers", () 
     const stored = await rows();
     expect(stored).toHaveLength(1);
     expect(stored[0]).toMatchObject({ originalTransactionId: ORIGINAL, userId, productId: AI_SUBSCRIPTION_PRODUCT_ID });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/ai-probe", bearer)).status).toBe(200);
   });
 
@@ -430,7 +434,7 @@ describe("POST /v1/subscription/link: upgrades, renewals and stale answers", () 
     const now = Date.now();
     stubApple(() => appleJson(statusResponse([item({ signedAt: now - 10 * DAY })])));
     expect((await link(bearer)).status).toBe(200);
-    vi.restoreAllMocks();
+    restoreFetch();
     stubApple(() =>
       appleJson(
         statusResponse([
@@ -453,14 +457,14 @@ describe("POST /v1/subscription/link: upgrades, renewals and stale answers", () 
     let answer = statusResponse([item({ status: 2, expiresAt: now - 5 * DAY, signedAt: now - 5 * DAY })]);
     stubApple(() => appleJson(answer));
     expect(await (await link(bearer)).json()).toMatchObject({ active: false, state: "expired" });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/base-probe", bearer)).status).toBe(403);
     answer = statusResponse([item({ status: 1, expiresAt: now + 30 * DAY, signedAt: now - 60_000 })]);
     stubApple(() => appleJson(answer));
     const response = await link(bearer);
     expect(await response.json()).toMatchObject({ active: true, state: "active" });
     expect((await rows())[0]).toMatchObject({ userId, state: "active", expiresAt: now + 30 * DAY });
-    vi.restoreAllMocks();
+    restoreFetch();
     expect((await probe("/v1/base-probe", bearer)).status).toBe(200);
   });
 
