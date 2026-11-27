@@ -4,7 +4,7 @@
 //
 // Nothing here imports `cloudflare:*`, so the spec writer can load it in Node.
 import { sql } from "drizzle-orm";
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 /**
  * One Google Calendar push channel (task 156, plan
@@ -227,3 +227,46 @@ export const entitlements = sqliteTable(
 );
 
 export type Entitlement = typeof entitlements.$inferSelect;
+
+// ───────────────────────── AI searches (task 224) ─────────────────────────
+
+/**
+ * One AI search per account per UTC day (plan plans/2026-11-27-two-tiers-and-
+ * own-ai-key.md, "The daily limit"). The row is the day's reservation and,
+ * once Anthropic has answered, the day's kept result.
+ *
+ * - The reservation is one `INSERT ... ON CONFLICT DO NOTHING RETURNING` on
+ *   the primary key (user_id, day), made before Anthropic is called, so two
+ *   requests at once cannot both pass.
+ * - It is deleted (given back) only when Anthropic returned no billable
+ *   answer: the request never got a status line because the connection
+ *   failed, or the status was not 2xx. Anything else keeps it.
+ * - `result` holds the items returned that day (which name the person's
+ *   interests), so the row is keyed by the session's user ID only, never
+ *   logged, and deleted with the account (cascade). A user's earlier days are
+ *   deleted when a new day is reserved.
+ *
+ * Written and read only by src/lib/ai-searches.ts.
+ */
+export const aiSearches = sqliteTable(
+  "ai_searches",
+  {
+    /** The account (the session's user ID). Deleting the user deletes its rows. */
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** The UTC day of the search, YYYY-MM-DD, from the server's clock (never the phone's time zone). */
+    day: text("day").notNull(),
+    /** "reserved" while the search runs (or after one whose outcome is unknown), "done" once its result is kept. */
+    state: text("state").notNull(),
+    /** The kept answer, JSON `{items, searchedAt}`, once state is "done"; null before. */
+    result: text("result"),
+    /** When the reservation was made, Unix milliseconds. */
+    createdAt: integer("created_at").notNull(),
+    /** When the row last changed, Unix milliseconds. */
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.day] })],
+);
+
+export type AiSearch = typeof aiSearches.$inferSelect;

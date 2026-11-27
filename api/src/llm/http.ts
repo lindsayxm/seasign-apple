@@ -1,5 +1,9 @@
 import { DiscoverFailure, type Adapter, type ProviderOutput, type SearchQuery } from "./types.ts";
 
+// The one call to Anthropic. Its failures say whether Anthropic may have
+// charged for it (DiscoverFailure.billable), so the route gives the day's
+// reservation back only when no 2xx status line ever arrived.
+
 /** Time for one provider call, from sending the request to the end of the body. */
 export const PROVIDER_TIMEOUT_MS = 25_000;
 /** The largest successful provider body read. A search answer is a few tens of KB. */
@@ -22,7 +26,12 @@ export const providerDeadline = { ms: PROVIDER_TIMEOUT_MS };
  * - One deadline covers the request and the whole body; when it passes the
  *   call is aborted and the result is `timeout`.
  * - The body is counted while it is read and dropped past the cap.
- * - Every failure is a DiscoverFailure with a fixed code. Nothing the
+ * - Every failure is a DiscoverFailure with a fixed code, marked not
+ *   billable only when no 2xx status line arrived: the connection failed
+ *   before any answer, or the status was not 2xx (3xx included). A passed
+ *   deadline with no answer yet is billable: the request was sent and
+ *   Anthropic may be working on it.
+ * - Nothing the
  *   provider sent (status text, error message, headers) and nothing of the
  *   key is ever put into an error, a log line or a return value, except the
  *   parsed 2xx body handed to the adapter.
@@ -46,24 +55,26 @@ export async function callProvider(adapter: Adapter, key: string, query: SearchQ
         signal: controller.signal,
       });
     } catch {
-      throw new DiscoverFailure(controller.signal.aborted ? "timeout" : "provider_error");
+      // A connection that failed gave no answer to bill; a passed deadline may have one coming.
+      throw controller.signal.aborted ? new DiscoverFailure("timeout") : new DiscoverFailure("provider_error", false);
     }
 
     if (response.status < 200 || response.status >= 300) {
       if (response.status >= 300 && response.status < 400) {
         void response.body?.cancel().catch(() => {});
-        throw new DiscoverFailure("provider_error");
+        throw new DiscoverFailure("provider_error", false);
       }
+      // An error status is not billed, whatever happens while its body is read.
       // The body is read only to tell quota from rate limit and the like.
       let parsed: unknown = null;
       try {
         parsed = JSON.parse(new TextDecoder().decode(await readCapped(response, ERROR_MAX_BYTES, controller.signal)));
       } catch (error) {
-        if (controller.signal.aborted) throw new DiscoverFailure("timeout");
-        if (!(error instanceof SyntaxError) && !(error instanceof DiscoverFailure)) throw new DiscoverFailure("provider_error");
+        if (controller.signal.aborted) throw new DiscoverFailure("timeout", false);
+        if (!(error instanceof SyntaxError) && !(error instanceof DiscoverFailure)) throw new DiscoverFailure("provider_error", false);
         // Unreadable or too large: classify by the status alone.
       }
-      throw new DiscoverFailure(adapter.classifyError(response.status, parsed));
+      throw new DiscoverFailure(adapter.classifyError(response.status, parsed), false);
     }
 
     let text: string;

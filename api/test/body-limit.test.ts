@@ -7,9 +7,6 @@ startWorker();
 
 const TOO_LARGE = { error: "invalid_request", message: "The request body is too large" };
 
-/** An obviously fake LLM key, for the route that needs one. */
-const FAKE_KEY = "fake-llm-key-for-tests-0000";
-
 /**
  * Every route that reads a body, with a body that would be valid if it were
  * small, the headers it needs, and how it answers a valid body when the host
@@ -19,7 +16,8 @@ const routes: [string, (padding: string) => unknown, Record<string, string>, [nu
   ["/v1/calendar/events", (padding) => ({ links: ["https://calendar.example.com/a.ics"], padding }), {}, [200, "fetch_failed"]],
   ["/v1/sites/resolve", (padding) => ({ url: "https://news.example.com/", padding }), {}, [200, "fetch_failed"]],
   ["/v1/feed", (padding) => ({ sites: [{ url: "https://news.example.com/", mode: "links" }], padding }), {}, [200, "fetch_failed"]],
-  ["/v1/discover", (padding) => ({ provider: "openai", interests: ["tide pools"], padding }), { "x-llm-key": FAKE_KEY }, [502, "provider_error"]],
+  // Without a session the route answers 401 once the body has been counted (its gate and search are in test/discover.test.ts).
+  ["/v1/discover", (padding) => ({ interests: ["tide pools"], padding }), {}, [401, "unauthorized"]],
   ["/v1/google/events", (padding) => ({ calendars: ["primary"], padding }), { "x-google-token": "ya29.fake-google-token-for-tests" }, [200, "fetch_failed"]],
 ];
 

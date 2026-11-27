@@ -1,28 +1,38 @@
-// Shared types for the AI search adapters (`POST /v1/discover`).
+// Shared types for AI search (`POST /v1/discover`, task 224).
 //
-// The user's own LLM key passes through here. It is a credential that costs
-// the user money: it is put only in the chosen provider's auth header, and is
-// never logged, stored, cached, echoed or put in an error message. Errors in
-// this folder carry a fixed code and fixed text, never anything a provider
-// said, because some providers quote part of the key back in their errors.
-
-export const PROVIDERS = ["anthropic", "openai", "gemini", "perplexity"] as const;
-export type ProviderId = (typeof PROVIDERS)[number];
+// AI search runs on Seasign's own Claude API key, the Worker secret
+// ANTHROPIC_API_KEY (plan plans/2026-11-27-two-tiers-and-own-ai-key.md). It is
+// a credential that costs the project money: it is put only in Anthropic's
+// auth header, and is never logged, stored, cached, echoed or put in an error
+// message. Errors in this folder carry a fixed code and fixed text, never
+// anything Anthropic said.
 
 export const DISCOVER_ERRORS = ["invalid_key", "rate_limited", "quota_exceeded", "provider_error", "timeout"] as const;
 export type DiscoverErrorCode = (typeof DISCOVER_ERRORS)[number];
 
-/** A provider call failed. The message is the code: nothing from the provider and nothing of the key. */
+/**
+ * A call to Anthropic failed. The message is the code: nothing from Anthropic
+ * and nothing of the key.
+ *
+ * `billable` says whether Anthropic may have charged for the call. It is false
+ * only when no 2xx status line ever arrived: the connection failed before any
+ * answer, or Anthropic answered with an error status (non-2xx). A deadline
+ * that passed while waiting, and anything that went wrong after a 2xx (a body
+ * too large, stalled, unreadable, or every web search failed inside it), are
+ * billable. The route gives the day's reservation back only when it is false.
+ */
 export class DiscoverFailure extends Error {
   readonly code: DiscoverErrorCode;
-  constructor(code: DiscoverErrorCode) {
+  readonly billable: boolean;
+  constructor(code: DiscoverErrorCode, billable = true) {
     super(code);
     this.name = "DiscoverFailure";
     this.code = code;
+    this.billable = billable;
   }
 }
 
-/** What an adapter is asked for. The interests are user text and go into the prompt only as data. */
+/** What the adapter is asked for. The interests are user text and go into the prompt only as data. */
 export type SearchQuery = {
   interests: string[];
   /** Today's date in the user's time zone, YYYY-MM-DD. */
@@ -31,35 +41,35 @@ export type SearchQuery = {
   timezone?: string;
 };
 
-/** A page the provider's search returned or cited: provider metadata, not model text. */
+/** A page the search returned or cited: Anthropic's metadata, not model text. */
 export type Citation = {
   url: string;
   title?: string;
-  /** When the provider says the page was first published, as it gave it (Perplexity `date`). */
+  /** When the page was first published, as given. Anthropic does not give it; kept for the result reader. */
   published?: string;
-  /** When the provider says the page was last updated, as it gave it (Anthropic `page_age`). */
+  /** When Anthropic says the page was last updated, as it gave it (`page_age`). */
   updated?: string;
 };
 
-/** What an adapter reads out of a successful provider response. */
+/** What the adapter reads out of a successful response. */
 export type ProviderOutput = {
   /** The model's answer text, all of it, in order. */
   text: string;
-  /** Every URL the provider's own metadata says was found or cited. */
+  /** Every URL Anthropic's own metadata says was found or cited. */
   citations: Citation[];
 };
 
 export type ProviderRequest = { url: string; headers: Record<string, string>; body: unknown };
 
 export type Adapter = {
-  id: ProviderId;
+  id: "anthropic";
   /** The one host this adapter ever calls. */
   host: string;
-  /** The model asked for. One constant per adapter. */
+  /** The model asked for. One constant. */
   model: string;
   /** The request to send. `key` goes into a header here and nowhere else. */
   buildRequest(key: string, query: SearchQuery): ProviderRequest;
-  /** Reads a 2xx body. Throws DiscoverFailure("provider_error") when the envelope is not what the provider documents. */
+  /** Reads a 2xx body. Throws DiscoverFailure("provider_error") when the envelope is not what Anthropic documents. */
   readResponse(body: unknown): ProviderOutput;
   /**
    * Maps a non-2xx answer to our code. `body` is the parsed error body (or

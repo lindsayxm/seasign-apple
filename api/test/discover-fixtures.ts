@@ -1,11 +1,10 @@
-// Provider responses for the /v1/discover tests, written by hand in the shape
-// each provider documents (read 2026-11-15): Anthropic's web search tool page,
-// OpenAI's web search guide and Responses reference, Gemini's Grounding with
-// Google Search page and Interactions reference, Perplexity's Agent API
-// quickstart and web search page. No provider was called and no key is real.
-import type { ProviderId } from "../src/llm/types.ts";
+// Anthropic responses for the /v1/discover tests, written by hand in the shape
+// Anthropic documents (read 2026-11-15): the web search tool page and the
+// errors page. Anthropic was never called and no key is real. The other three
+// providers were removed with task 224 (AI search runs on Seasign's own Claude
+// key).
 
-/** An obviously fake key. Its tail is checked too, since some providers quote the end of a key. */
+/** An obviously fake ANTHROPIC_API_KEY, given to the Worker as a binding in the tests. Its tail is checked too. */
 export const FAKE_KEY = "fake-llm-key-NOT-REAL-0000-tail9k7q";
 export const KEY_TAIL = "tail9k7q";
 export const KEY_PREFIX = "fake-llm";
@@ -13,16 +12,12 @@ export const KEY_PREFIX = "fake-llm";
 /** Monday 16 November 2026, 15:00 UTC. */
 export const NOW = new Date("2026-11-16T15:00:00Z");
 
-export const HOSTS: Record<ProviderId, string> = {
-  anthropic: "https://api.anthropic.com/v1/messages",
-  openai: "https://api.openai.com/v1/responses",
-  gemini: "https://generativelanguage.googleapis.com/v1beta/interactions",
-  perplexity: "https://api.perplexity.ai/v1/agent",
-};
+/** The one URL the Worker may send a search to. */
+export const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 
 export type Cite = { url: string; title: string; date?: string };
 
-/** What the providers' searches found, as their metadata gives it. */
+/** What the web search found, as Anthropic's metadata gives it (`date` is `page_age`). */
 export const CITES: Cite[] = [
   { url: "https://news.example.com/science/tide-pools-warming", title: "Tide pools are warming faster than expected - Example News", date: "2026-11-14" },
   { url: "https://observatory.example.org/news/first-light/", title: "First light for the new telescope", date: "2026-11-15" },
@@ -108,7 +103,7 @@ export const EXPECTED_ITEMS = [
 export const modelJson = (items: unknown[] = MODEL_ITEMS) => JSON.stringify({ items });
 
 // ---------------------------------------------------------------------------
-// Success bodies, one builder per provider
+// The success body
 
 export function anthropicBody(text: string, cites: Cite[] = CITES): unknown {
   // Citations split the answer into several text blocks; the JSON is split across two here.
@@ -154,128 +149,13 @@ export function anthropicBody(text: string, cites: Cite[] = CITES): unknown {
   };
 }
 
-export function openaiBody(text: string, cites: Cite[] = CITES): unknown {
-  return {
-    id: "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
-    object: "response",
-    created_at: 1771891641,
-    status: "completed",
-    error: null,
-    incomplete_details: null,
-    model: "gpt-6-luna",
-    output: [
-      {
-        type: "web_search_call",
-        id: "ws_67c9fa0502748190b7dd390736892e100be649c1a5ff9609",
-        status: "completed",
-        action: { type: "search", query: "tide pools news this week", sources: cites.map((cite) => ({ type: "url", url: cite.url })) },
-      },
-      {
-        id: "msg_67c9fa077e288190af08fdffda2e34f20be649c1a5ff9609",
-        type: "message",
-        status: "completed",
-        role: "assistant",
-        content: [
-          {
-            type: "output_text",
-            text,
-            annotations: cites.slice(0, 1).map((cite) => ({ type: "url_citation", start_index: 0, end_index: 10, url: cite.url, title: cite.title })),
-          },
-        ],
-      },
-    ],
-    store: false,
-    usage: { input_tokens: 9000, output_tokens: 1200, total_tokens: 10200 },
-  };
-}
-
-export function geminiBody(text: string, cites: Cite[] = CITES, withResults = true): unknown {
-  return {
-    created: "2026-11-16T15:00:00Z",
-    id: "v1_ChdPU0F4YWFtNkFwS2kxZThQZ05lbXdROBIXT1NBeGFhbTZBcEtpMWU4UGdOZW13UTg",
-    model: "gemini-3.5-flash-lite",
-    object: "interaction",
-    status: "completed",
-    steps: [
-      { type: "thought", summary: [{ type: "text", text: "I need to search for recent news." }], signature: "CoMDAXLI2nynRYojJIy6B1Jh9os2crpWLfB0..." },
-      { type: "google_search_call", id: "search_call_19201", arguments: { queries: ["tide pools news this week"] } },
-      withResults
-        ? { type: "google_search_result", call_id: "search_call_19201", result: cites.map((cite) => ({ title: cite.title, url: cite.url, snippet: "…" })) }
-        : { type: "google_search_result", call_id: "search_call_19201", result: [{ search_suggestions: "<!-- HTML and CSS for the search widget -->" }] },
-      {
-        type: "model_output",
-        content: [
-          {
-            type: "text",
-            text,
-            annotations: cites.map((cite) => ({ type: "url_citation", url: cite.url, title: new URL(cite.url).hostname, start_index: 0, end_index: 10 })),
-          },
-        ],
-      },
-    ],
-    updated: "2026-11-16T15:00:00Z",
-    usage: { total_input_tokens: 7000, total_output_tokens: 900 },
-  };
-}
-
-export function perplexityBody(text: string, cites: Cite[] = CITES): unknown {
-  return {
-    background: false,
-    completed_at: 1771891641,
-    created_at: 1771891641,
-    error: null,
-    id: "resp_aca2bace-3782-4d81-be45-a82c24cfff9d",
-    incomplete_details: null,
-    max_output_tokens: 4096,
-    model: "openai/gpt-6-luna",
-    object: "response",
-    output: [
-      {
-        queries: ["tide pools news", "telescope first light"],
-        results: cites.map((cite, index) => ({
-          date: cite.date ?? null,
-          id: index + 1,
-          last_updated: "2026-11-16T12:12:34",
-          snippet: "",
-          source: "web",
-          title: cite.title,
-          url: cite.url,
-        })),
-        type: "search_results",
-      },
-      {
-        content: [{ annotations: [], logprobs: [], text, type: "output_text" }],
-        id: "msg_1140f2e2-5bdb-4be8-a4c8-9d56bf61f35f",
-        role: "assistant",
-        status: "completed",
-        type: "message",
-      },
-    ],
-    status: "completed",
-    store: false,
-    usage: { input_tokens: 12088, output_tokens: 2743, tool_calls_details: { search_web: { invocation: 1 } }, total_tokens: 14831 },
-  };
-}
-
-export const SUCCESS: Record<ProviderId, (text: string, cites?: Cite[]) => unknown> = {
-  anthropic: anthropicBody,
-  openai: openaiBody,
-  gemini: geminiBody,
-  perplexity: perplexityBody,
-};
-
 // ---------------------------------------------------------------------------
-// Error bodies, as each provider documents them (read again 2026-11-16 for
-// task 20; the URLs are in each adapter's classifyError), some quoting part of
-// the key. Where a page gives the code but no body, the body is the provider's
-// usual envelope with that code.
+// Error bodies, as Anthropic documents them (read again 2026-11-16; the URLs
+// are in the adapter's classifyError), one quoting the key.
 
 type ErrorCase = { status: number; body: unknown };
 
-const openaiError = (code: string, type: string | null, message: string) => ({ error: { message, type, param: null, code } });
-
-export const ERRORS: Record<ProviderId, { invalidKey: ErrorCase; rateLimited: ErrorCase[]; quota: ErrorCase[]; server: ErrorCase }> = {
-  anthropic: {
+export const ERRORS: { invalidKey: ErrorCase; rateLimited: ErrorCase[]; quota: ErrorCase[]; server: ErrorCase } = {
     invalidKey: { status: 401, body: { type: "error", error: { type: "authentication_error", message: `invalid x-api-key ${FAKE_KEY}` } } },
     rateLimited: [
       { status: 429, body: { type: "error", error: { type: "rate_limit_error", message: "Number of request tokens has exceeded your per-minute rate limit" } } },
@@ -323,48 +203,4 @@ export const ERRORS: Record<ProviderId, { invalidKey: ErrorCase; rateLimited: Er
       },
     ],
     server: { status: 529, body: { type: "error", error: { type: "overloaded_error", message: "Overloaded" } } },
-  },
-  openai: {
-    invalidKey: {
-      status: 401,
-      body: { error: { message: `Incorrect API key provided: fake-llm**********${KEY_TAIL}.`, type: "invalid_request_error", param: null, code: "invalid_api_key" } },
-    },
-    rateLimited: [
-      { status: 429, body: openaiError("rate_limit_exceeded", "requests", "Rate limit reached for requests") },
-      { status: 429, body: openaiError("slow_down", "rate_limit_error", "Your request rate increased too quickly.") },
-    ],
-    quota: [
-      { status: 429, body: openaiError("credit_balance_exhausted", "insufficient_quota", "Your organization has no prepaid credits remaining.") },
-      { status: 429, body: openaiError("organization_spend_limit_exceeded", null, "Your organization reached its enforced spend limit.") },
-      { status: 429, body: openaiError("project_spend_limit_exceeded", null, "Your project reached its enforced spend limit.") },
-      { status: 429, body: openaiError("organization_usage_limit_exceeded", null, "Your organization reached its OpenAI-assigned usage limit.") },
-      { status: 429, body: openaiError("insufficient_quota", "insufficient_quota", "You exceeded your current quota.") },
-    ],
-    server: { status: 500, body: { error: { message: "The server had an error while processing your request.", type: "server_error", param: null, code: null } } },
-  },
-  gemini: {
-    invalidKey: { status: 401, body: { error: { code: "authentication", message: `API key not valid: ${FAKE_KEY}` } } },
-    rateLimited: [
-      { status: 429, body: { error: { code: "rate_limit_exceeded", message: "You have exceeded the per-minute or per-second request or token limit." } } },
-      { status: 429, body: { error: { code: "too_many_requests", message: "Too many requests in a short period." } } },
-      // The daily quota resets: try later, not top up.
-      { status: 429, body: { error: { code: "quota_exceeded", message: "You have exceeded your daily quota." } } },
-      // The legacy generateContent shape, in case it is ever answered.
-      { status: 429, body: { error: { code: 429, message: "Resource has been exhausted (e.g. check quota).", status: "RESOURCE_EXHAUSTED" } } },
-    ],
-    quota: [{ status: 402, body: { error: { code: "payment_required", message: "Your Prepay credit balance is depleted." } } }],
-    server: { status: 503, body: { error: { code: "service_unavailable", message: "The model is overloaded." } } },
-  },
-  perplexity: {
-    invalidKey: { status: 401, body: { error: { message: `Invalid API key ...${KEY_TAIL}`, type: "invalid_api_key", code: 401 } } },
-    rateLimited: [
-      {
-        status: 429,
-        body: { error: { message: "Token rate limit exceeded (TPM). Retry after the Retry-After interval.", type: "token_rate_limit_exceeded", code: 429 } },
-      },
-      { status: 429, body: { error: { message: "Request rate limit exceeded, please try again later.", type: "request_rate_limit_exceeded", code: 429 } } },
-    ],
-    quota: [{ status: 402, body: { error: { message: "Insufficient credits", type: "insufficient_credits", code: 402 } } }],
-    server: { status: 500, body: { error: { message: "Internal server error", type: "server_error", code: 500 } } },
-  },
 };

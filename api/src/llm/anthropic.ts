@@ -1,4 +1,6 @@
-// Anthropic Messages API with the server-side web search tool.
+// Anthropic Messages API with the server-side web search tool. Since task 224
+// the key is Seasign's own (the Worker secret ANTHROPIC_API_KEY), sent for
+// accounts on the AI plan only; the request shape is unchanged.
 // Docs (read 2026-11-15): https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
 // and .../tool-use/tool-reference, .../tool-use/server-tools.
 import { DiscoverFailure, type Adapter, type Citation, type DiscoverErrorCode } from "./types.ts";

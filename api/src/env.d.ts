@@ -36,4 +36,14 @@ interface CloudflareBindings {
   APPSTORE_KEY_ID?: string;
   /** The Issuer ID shown on App Store Connect's Keys page (a UUID). */
   APPSTORE_ISSUER_ID?: string;
+  /**
+   * Seasign's own Claude API key from the Anthropic Console (task 224; plan
+   * plans/2026-11-27-two-tiers-and-own-ai-key.md). POST /v1/discover sends it
+   * to Anthropic, only in the `x-api-key` header, for accounts on the AI
+   * plan; it is never logged, stored or echoed. Without it (or with a value
+   * that is not 16 to 512 printable characters) POST /v1/discover answers 503
+   * search_unavailable and nothing is sent to Anthropic. Set a monthly spend
+   * limit on it in the Anthropic Console as the final stop.
+   */
+  ANTHROPIC_API_KEY?: string;
 }
