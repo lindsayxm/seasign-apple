@@ -26,7 +26,9 @@
 // point could leave a user row without its account row (task 13's
 // invariant); inside one, a failure anywhere leaves everything as it was
 // (test: a trigger that aborts the last statement), and the phone may retry
-// with the same session.
+// with the same session. A batch error can also mean the batch committed and
+// only D1's answer was lost (task 234), so the 503 never says nothing was
+// deleted: a retry then gets 401, which means the account is gone.
 //
 // Kept on purpose: the marks of used Apple identity tokens in
 // `verification` (task 226). They hold no user ID and only a hash of a
@@ -145,12 +147,12 @@ const deleteAccount = createRoute({
     429: { ...errorResponse("rate_limited: too many requests from this network"), headers: retryAfterHeader(true) },
     500: errorResponse("internal_error: something went wrong in the API"),
     503: errorResponse(
-      "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. deletion_unavailable: the account could not be deleted now (a storage error); nothing was deleted. Try again",
+      "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. deletion_unavailable: a storage error, so the deletion is not confirmed: usually nothing was deleted, but the deletion may have gone through with only its answer lost. Try again with the same session; a 401 then means the account is gone",
     ),
   },
 });
 
-const DELETION_UNAVAILABLE = { error: "deletion_unavailable" as const, message: "Your account could not be deleted right now. Nothing was deleted; try again" };
+const DELETION_UNAVAILABLE = { error: "deletion_unavailable" as const, message: "We could not confirm that your account was deleted. Try again; if you are then asked to sign in, it was deleted" };
 const INTERNAL_ERROR = { error: "internal_error" as const, message: "Something went wrong" };
 const UNAUTHORIZED = { error: "unauthorized" as const, message: "Sign in again" };
 
@@ -216,7 +218,7 @@ account.openapi(deleteAccount, async (c) => {
     const results = await db.batch(statements);
     if (deviceToken) channels = results[channelIndex]!.results as { id: string; resourceId: string }[];
   } catch {
-    console.error("account-delete: database failed; nothing deleted");
+    console.error("account-delete: database failed; deletion not confirmed");
     return c.json(DELETION_UNAVAILABLE, 503);
   }
 

@@ -736,9 +736,10 @@ const ACCOUNT_INSERT = /insert into "account"/i;
 /**
  * env.DB, except that after the first statement matching `match` has
  * finished, `between` runs before its result reaches the caller: a second
- * request made to order in that gap.
+ * request made to order in that gap. `base` is the database it wraps (another
+ * test double, for example; task 234).
  */
-function dbPausingAfter(match: RegExp, between: () => Promise<void>) {
+function dbPausingAfter(match: RegExp, between: () => Promise<void>, base: D1Database = env.DB) {
   let paused = false;
   const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
     new Proxy(statement, {
@@ -757,7 +758,7 @@ function dbPausingAfter(match: RegExp, between: () => Promise<void>) {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
-  return new Proxy(env.DB, {
+  return new Proxy(base, {
     get(target, prop) {
       if (prop === "prepare") return (sql: string) => (match.test(sql) ? wrap(target.prepare(sql)) : target.prepare(sql));
       const value = Reflect.get(target, prop);
@@ -1244,6 +1245,129 @@ describe("each identity token signs in once: checked before Better Auth runs (ta
     expect(again.status).toBe(401);
     expect(await again.json()).toEqual(AUTH_TOKEN_USED);
     expect(await db().select().from(session).all()).toHaveLength(1);
+  });
+});
+
+describe("a replay that gets past the broken check leaves no account behind (task 234)", () => {
+  const USED_CHECK = /SELECT 1 FROM verification/i;
+  const SESSION_INSERT = /insert into "session"/i;
+  const userIdOf = async (response: Response) => ((await response.json()) as { user: { id: string } }).user.id;
+  /** What the session route says about this sign-in's bearer token. */
+  const probeAs = async (signedIn: Response) => (await askProbe({ authorization: `Bearer ${signedIn.headers.get("set-auth-token")!}` })).json();
+  const counts = async () => {
+    const all = await rowCounts();
+    return { user: all.user, account: all.account, session: all.session };
+  };
+
+  it("after the account was deleted, a replay while the check fails is 401 token_used and leaves no user, account or session", async () => {
+    mockApple();
+    const lines = captureConsole();
+    const token = await idToken();
+    expect((await signIn(token)).status).toBe(200);
+    // As DELETE /v1/account does: the user and everything that cascades from it; the mark stays.
+    await db().delete(user);
+    expect(await counts()).toEqual({ user: 0, account: 0, session: 0 });
+
+    const replay = await signIn(token, testEnv({ DB: dbFailing(USED_CHECK) }));
+    expect(replay.status).toBe(401);
+    expect(await replay.json()).toEqual(AUTH_TOKEN_USED);
+    expect(replay.headers.get("set-auth-token")).toBeNull();
+    expect(lines.join("\n")).toContain("auth: could not check for a used identity token; sign-in goes on");
+    expect(await counts()).toEqual({ user: 0, account: 0, session: 0 });
+    expect(await env.DB.prepare("SELECT count(*) AS n FROM user WHERE email = ?1").bind(accountEmail(SUB)).first<{ n: number }>()).toEqual({ n: 0 });
+
+    // A fresh token is a new, whole account.
+    const fresh = await signIn(await idToken());
+    expect(fresh.status).toBe(200);
+    expect(await counts()).toEqual({ user: 1, account: 1, session: 1 });
+  });
+
+  it("never removes an account that existed before the request, even one with no session and no data left", async () => {
+    mockApple();
+    const token = await idToken();
+    const first = await signIn(token);
+    const id = await userIdOf(first.clone());
+    // Signed out everywhere: only "this request did not make it" protects the account now.
+    await db().delete(session);
+    const replay = await signIn(token, testEnv({ DB: dbFailing(USED_CHECK) }));
+    expect(replay.status).toBe(401);
+    expect((await db().select().from(user).all()).map((row) => row.id)).toEqual([id]);
+    expect((await db().select().from(account).all()).map((row) => row.userId)).toEqual([id]);
+    expect(await db().select().from(session).all()).toHaveLength(0);
+    // And with a live session, the account and that session stay too.
+    const live = await signIn(await idToken());
+    expect(await userIdOf(live.clone())).toBe(id);
+    expect((await signIn(token, testEnv({ DB: dbFailing(USED_CHECK) }))).status).toBe(401);
+    expect(await probeAs(live)).toEqual({ userId: id });
+  });
+
+  it("keeps the user it made when the same token, used at the same moment, has signed in to it", async () => {
+    mockApple();
+    const token = await idToken();
+    let winner: Response | undefined;
+    // This request makes the user and account; in the gap after its session insert the same token signs in again and wins the mark.
+    const loser = await signIn(
+      token,
+      testEnv({
+        DB: dbPausingAfter(SESSION_INSERT, async () => {
+          winner = await signIn(token);
+        }),
+      }),
+    );
+    expect(winner!.status).toBe(200);
+    expect(loser.status).toBe(401);
+    expect(await loser.json()).toEqual(AUTH_TOKEN_USED);
+    const id = await userIdOf(winner!.clone());
+    expect((await db().select().from(user).all()).map((row) => row.id)).toEqual([id]);
+    expect((await db().select().from(account).all()).map((row) => row.userId)).toEqual([id]);
+    expect((await db().select().from(session).all()).map((row) => row.userId)).toEqual([id]);
+    expect(await probeAs(winner!)).toEqual({ userId: id });
+  });
+
+  it("keeps the user it made when a legitimate first sign-in with another token for the same Apple ID has signed in to it", async () => {
+    mockApple();
+    const used = await idToken();
+    expect((await signIn(used)).status).toBe(200);
+    await db().delete(user);
+    let legitimate: Response | undefined;
+    const replay = await signIn(
+      used,
+      testEnv({
+        DB: dbPausingAfter(
+          SESSION_INSERT,
+          async () => {
+            legitimate = await signIn(await idToken());
+          },
+          dbFailing(USED_CHECK),
+        ),
+      }),
+    );
+    expect(legitimate!.status).toBe(200);
+    expect(replay.status).toBe(401);
+    expect(await replay.json()).toEqual(AUTH_TOKEN_USED);
+    const id = await userIdOf(legitimate!.clone());
+    expect((await db().select().from(user).all()).map((row) => row.id)).toEqual([id]);
+    expect((await db().select().from(account).all()).map((row) => row.userId)).toEqual([id]);
+    expect((await db().select().from(session).all()).map((row) => row.userId)).toEqual([id]);
+    expect(await probeAs(legitimate!)).toEqual({ userId: id });
+  });
+
+  it("when the removal fails, the user and its account stay together and only the session goes; the next sign-in uses them", async () => {
+    mockApple();
+    const lines = captureConsole();
+    const token = await idToken();
+    expect((await signIn(token)).status).toBe(200);
+    await db().delete(user);
+    const replay = await signIn(token, testEnv({ DB: dbFailing(/SELECT 1 FROM verification|DELETE FROM user WHERE id/, 2) }));
+    expect(replay.status).toBe(401);
+    expect(lines.join("\n")).toContain("auth: could not remove the account a refused sign-in made");
+    const users = await db().select().from(user).all();
+    expect(users).toHaveLength(1);
+    expect((await db().select().from(account).all()).map((row) => row.userId)).toEqual([users[0]!.id]);
+    expect(await db().select().from(session).all()).toHaveLength(0);
+    const next = await signIn(await idToken());
+    expect(next.status).toBe(200);
+    expect(await userIdOf(next)).toBe(users[0]!.id);
   });
 });
 

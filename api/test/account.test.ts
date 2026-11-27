@@ -358,12 +358,13 @@ describe("DELETE /v1/account: a failure in the middle", () => {
       await env.DB.prepare("DROP TRIGGER t223_abort_user_delete").run();
     }
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: "deletion_unavailable", message: "Your account could not be deleted right now. Nothing was deleted; try again" });
+    // Task 234: the text is true whether the batch failed or only its answer was lost.
+    expect(await response.json()).toEqual({ error: "deletion_unavailable", message: "We could not confirm that your account was deleted. Try again; if you are then asked to sign in, it was deleted" });
     expect(await holdings(first.userId, DEVICE)).toEqual(before);
     expect((await env.DB.prepare("SELECT id FROM ai_search_marks ORDER BY id").all()).results).toEqual(marksBefore);
     // Both sessions still work.
     for (const bearer of [first.bearer, second.bearer]) expect(((await (await getSession(bearer)).json()) as { user: { id: string } }).user.id).toBe(first.userId);
-    expect(logs.text()).toContain("account-delete: database failed; nothing deleted");
+    expect(logs.text()).toContain("account-delete: database failed; deletion not confirmed");
     expect(logs.text()).not.toContain("test abort 223");
 
     const retry = await deleteAccount(second.bearer, { "x-device-token": DEVICE });
@@ -392,6 +393,37 @@ describe("DELETE /v1/account: a failure in the middle", () => {
     // The user row and its account row came back together: never a user without its account.
     expect(await holdings(person.userId, DEVICE)).toEqual(before);
     expect(((await (await getSession(person.bearer)).json()) as { user: { id: string } }).user.id).toBe(person.userId);
+  });
+});
+
+describe("DELETE /v1/account: the batch commits but its answer is lost (task 234)", () => {
+  it("answers the 503 whose text stays true, and the retry's 401 shows the account is gone", async () => {
+    const person = await signInAs(nextSub());
+    await populate(person.userId, DEVICE);
+    stubWorld();
+    captureConsole();
+    const real = env.DB;
+    let batches = 0;
+    const db = new Proxy(real, {
+      get(target, property) {
+        // The second batch is the deletion: it runs for real, then its answer is lost.
+        if (property === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            const results = await target.batch(statements);
+            if (++batches === 2) throw new Error("connection lost (test)");
+            return results;
+          };
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const response = await deleteAccount(person.bearer, {}, testEnv(true, { DB: db }));
+    expect(response.status).toBe(503);
+    const { message } = (await response.json()) as { message: string };
+    expect(message).not.toMatch(/nothing was deleted/i);
+    const left = await holdings(person.userId, DEVICE);
+    for (const table of ["user", ...USER_TABLES]) expect(left[table], table).toBe(0);
+    expect((await deleteAccount(person.bearer)).status).toBe(401);
   });
 });
 
@@ -539,6 +571,77 @@ describe("DELETE /v1/account: revoking Sign in with Apple", () => {
       for (const secret of [CODE, REFRESH, ACCESS, sub]) expect(logs.text()).not.toContain(secret);
       vi.restoreAllMocks();
     }
+  });
+});
+
+describe("DELETE /v1/account: Apple's answer body never ends (task 234)", () => {
+  /** A 200-or-other answer whose body sends a first piece and then nothing, ever; `cancelled` says whether the reader gave up on it. */
+  function endlessAnswer(status: number) {
+    const state = { cancelled: false };
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"access_token":"'));
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    });
+    return { state, response: new Response(body, { status, headers: { "content-type": "application/json" } }) };
+  }
+
+  /** The request, or a failure after `ms` if it has not answered by then (without the fix it never answers). */
+  async function answersWithin(request: Promise<Response> | Response, ms = 3000): Promise<Response> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`DELETE /v1/account did not answer within ${ms} ms`)), ms);
+    });
+    try {
+      return await Promise.race([request, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  it("answers within the deadline when the token answer's body never ends, says not revoked, and cancels the body", async () => {
+    appleRevokeDeadline.ms = 50;
+    const sub = nextSub();
+    const person = await signInAs(sub);
+    const endless = endlessAnswer(200);
+    const world = stubWorld({ token: () => endless.response, revoke: () => new Response(null, { status: 200 }) });
+    const logs = captureConsole();
+    const response = await answersWithin(deleteAccount(person.bearer, { "x-apple-authorization-code": CODE }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: false });
+    expect(world.calls.map((call) => call.url)).toEqual(["https://appleid.apple.com/auth/token"]);
+    expect(endless.state.cancelled).toBe(true);
+    expect(logs.text()).toContain("account-delete: apple timed out");
+    expect((await holdings(person.userId, DEVICE)).user).toBe(0);
+  });
+
+  it("answers within the deadline when a refused revocation's body never ends", async () => {
+    appleRevokeDeadline.ms = 50;
+    const sub = nextSub();
+    const person = await signInAs(sub);
+    const endless = endlessAnswer(400);
+    stubWorld({ token: () => tokenAnswer(sub), revoke: () => endless.response });
+    const logs = captureConsole();
+    const response = await answersWithin(deleteAccount(person.bearer, { "x-apple-authorization-code": CODE }));
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { appleAccessRevoked: boolean }).appleAccessRevoked).toBe(false);
+    expect(endless.state.cancelled).toBe(true);
+    expect(logs.text()).toContain("account-delete: apple timed out");
+  });
+
+  it("counts Apple's 200 to the revocation as revoked without waiting for its body", async () => {
+    appleRevokeDeadline.ms = 50;
+    const sub = nextSub();
+    const person = await signInAs(sub);
+    const endless = endlessAnswer(200);
+    stubWorld({ token: () => tokenAnswer(sub), revoke: () => endless.response });
+    const response = await answersWithin(deleteAccount(person.bearer, { "x-apple-authorization-code": CODE }));
+    expect(response.status).toBe(200);
+    expect(((await response.json()) as { appleAccessRevoked: boolean }).appleAccessRevoked).toBe(true);
+    expect(endless.state.cancelled).toBe(true);
   });
 });
 

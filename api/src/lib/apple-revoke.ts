@@ -35,8 +35,10 @@
 // this one's deletion (it was read straight from Apple over TLS, so its
 // signature is not checked again).
 //
-// Fixed host, no redirects followed, one 8 s deadline for both calls, answers
-// capped at 64 KB. Nothing of the code, the tokens, the secret or the key is
+// Fixed host, no redirects followed, one 8 s deadline for both calls and the
+// reading of their answers (task 234: a body that never ends is cancelled
+// when it fires, so DELETE /v1/account always answers), answers capped at
+// 64 KB. Nothing of the code, the tokens, the secret or the key is
 // ever logged or returned: log lines carry the step, the HTTP status and
 // Apple's error word when it is one of the six above. Never throws.
 import { pemBytes, signEs256Jwt } from "./apns.ts";
@@ -82,26 +84,46 @@ function clientSecret(config: SignInWithAppleConfig, now: number): Promise<strin
   );
 }
 
-/** The body as text, at most MAX_ANSWER_BYTES, or null when larger or unreadable. */
-async function readCapped(response: Response): Promise<string | null> {
+/** Thrown by readCapped when the deadline ends the body read; the caller's catch logs "timed out". */
+class DeadlinePassed extends Error {}
+
+/**
+ * The body as text, at most MAX_ANSWER_BYTES, or null when larger or
+ * unreadable. The deadline's signal covers the read as well as the fetch
+ * (task 234): an answer whose body stalls or never ends is cancelled when it
+ * fires, and DeadlinePassed is thrown.
+ */
+async function readCapped(response: Response, signal: AbortSignal): Promise<string | null> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
     void response.body?.cancel().catch(() => {});
     return null;
   }
   if (!response.body) return "";
+  if (signal.aborted) {
+    void response.body.cancel().catch(() => {});
+    throw new DeadlinePassed();
+  }
   const reader = response.body.getReader();
+  const onAbort = () => void reader.cancel().catch(() => {});
+  signal.addEventListener("abort", onAbort);
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_ANSWER_BYTES) {
-      await reader.cancel().catch(() => {});
-      return null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      // A read cut short by the cancel above can resolve as done: never take that for the whole body.
+      if (signal.aborted) throw new DeadlinePassed();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_ANSWER_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
@@ -176,7 +198,7 @@ export async function revokeAppleAccess(config: SignInWithAppleConfig, code: str
   const timer = setTimeout(() => controller.abort(), appleRevokeDeadline.ms);
   try {
     const exchange = await post(TOKEN_URL, { client_id: config.clientId, client_secret: secret, code, grant_type: "authorization_code" }, controller.signal);
-    const exchangeText = await readCapped(exchange);
+    const exchangeText = await readCapped(exchange, controller.signal);
     if (exchange.status !== 200 || exchangeText === null) {
       logFailure("token", exchange, exchangeText);
       return "failed";
@@ -206,12 +228,15 @@ export async function revokeAppleAccess(config: SignInWithAppleConfig, code: str
       { client_id: config.clientId, client_secret: secret, token, token_type_hint: refresh ? "refresh_token" : "access_token" },
       controller.signal,
     );
-    const revokeText = await readCapped(revoke);
-    if (revoke.status !== 200) {
-      logFailure("revoke", revoke, revokeText);
-      return "failed";
+    if (revoke.status === 200) {
+      // Apple's 200 is the confirmation, and its body is empty: it is not
+      // read, so a body that stalls after the 200 cannot turn a revocation
+      // that happened into "failed".
+      void revoke.body?.cancel().catch(() => {});
+      return "revoked";
     }
-    return "revoked";
+    logFailure("revoke", revoke, await readCapped(revoke, controller.signal));
+    return "failed";
   } catch {
     console.warn(`account-delete: apple ${controller.signal.aborted ? "timed out" : "unreachable"}`);
     return "failed";

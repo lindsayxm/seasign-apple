@@ -175,7 +175,21 @@ function verifiedTokenClaims(token: string): Record<string, unknown> | null {
   }
 }
 
-function buildAuth(env: AuthBindings, secret: string) {
+/**
+ * What one request's auth instance inserted (task 234): the ID of the user
+ * row it created and the user ID of the account row it created, each set by
+ * a create.after hook only once this instance's own insert has succeeded.
+ * The instance is made per request, so a value here can only be a row this
+ * very request made, never one that existed before it or that another
+ * request made. Better Auth awaits these hooks before its handler answers
+ * (with-hooks.mjs and context/transaction.mjs in 1.7.28: queued after-commit
+ * hooks run at once without a transaction, or when the work ends).
+ */
+export type AuthCreations = { userId: string | null; accountUserId: string | null };
+
+export const noCreations = (): AuthCreations => ({ userId: null, accountUserId: null });
+
+function buildAuth(env: AuthBindings, secret: string, creations: AuthCreations) {
   return betterAuth({
     secret,
     baseURL: env.BETTER_AUTH_URL,
@@ -214,10 +228,22 @@ function buildAuth(env: AuthBindings, secret: string) {
       accountLinking: { enabled: false },
     },
     databaseHooks: {
+      user: {
+        create: {
+          after: async (row) => {
+            creations.userId = row.id;
+          },
+        },
+      },
       account: {
         // The identity token has done its job once checked; it carries the
         // email and is not needed again, so no token column is filled.
-        create: { before: async (row) => ({ data: { ...row, idToken: null, accessToken: null, refreshToken: null } }) },
+        create: {
+          before: async (row) => ({ data: { ...row, idToken: null, accessToken: null, refreshToken: null } }),
+          after: async (row) => {
+            creations.accountUserId = row.userId;
+          },
+        },
         update: {
           before: async (row) => {
             const { idToken: _id, accessToken: _access, refreshToken: _refresh, ...rest } = row;
@@ -260,14 +286,15 @@ export type Auth = ReturnType<typeof buildAuth>;
  * too short: Better Auth would otherwise fall back to its public default
  * secret outside production, and anyone could sign session tokens with it.
  * Also null when BETTER_AUTH_SECRETS is set, which would replace the secret
- * (see ROTATING_SECRETS).
+ * (see ROTATING_SECRETS). `creations`, when given, is filled with the rows
+ * this instance creates (see AuthCreations).
  */
-export function createAuth(env: AuthBindings): Auth | null {
+export function createAuth(env: AuthBindings, creations: AuthCreations = noCreations()): Auth | null {
   if (hasRotatingSecrets(env)) {
     console.error("auth: BETTER_AUTH_SECRETS is set; accounts are off until it is removed");
     return null;
   }
   const secret = env.BETTER_AUTH_SECRET;
   if (typeof secret !== "string" || secret.length < MIN_SECRET_LENGTH) return null;
-  return buildAuth(env, secret);
+  return buildAuth(env, secret, creations);
 }
