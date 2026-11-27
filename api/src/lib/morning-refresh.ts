@@ -4,7 +4,8 @@
 // What it does: fetches the followed sites that subscribed accounts have
 // synced (table sync_sites) and writes them to the same KV entries that
 // POST /v1/feed reads, so an app opened soon after a run is answered from the
-// cache. Nothing else.
+// cache. The same run also removes expired AI-use marks
+// (`clearExpiredUseMarks`, below: housekeeping on anonymous rows, no AI).
 //
 // THE RULES IT KEEPS
 //
@@ -76,6 +77,33 @@ const MAX_CURSOR = 10_000_000;
 
 /** The same clock rule as entitlements.ts: whole Unix milliseconds, not before 2020-09-13, before the year 2286. */
 const isUsableClock = (now: number) => Number.isInteger(now) && now >= 1.6e12 && now < 1e13;
+
+/**
+ * Removes the expired rows of `ai_search_marks` (src/lib/ai-use-marks.ts):
+ * marks are ignored once `expires_at` is not later than now, but until this
+ * run only the next account deletion removed them. One DELETE of anonymous
+ * rows (a mark's ID is a keyed hash, its only other column the expiry); the
+ * same statement the deletion's batch runs. Nothing about AI search is read
+ * or decided here, and nothing is called. Skipped with an unusable clock (a
+ * wrong "now" could remove live marks). Never throws; returns the number of
+ * rows removed, or null when nothing was done.
+ */
+export async function clearExpiredUseMarks(db: D1Database, nowMs: number): Promise<number | null> {
+  if (!isUsableClock(nowMs)) {
+    console.error("morning-refresh: clock unusable");
+    return null;
+  }
+  try {
+    const result = await db.prepare("DELETE FROM ai_search_marks WHERE expires_at <= ?1").bind(nowMs).run();
+    const removed = typeof result.meta?.changes === "number" ? result.meta.changes : 0;
+    console.log(`morning-refresh: ${removed} expired use marks cleared`);
+    return removed;
+  } catch {
+    // Never the error's text.
+    console.error("morning-refresh: use marks not cleared");
+    return null;
+  }
+}
 
 /** One followed site as synced, before it is checked. */
 export type SyncedSite = { url: string; mode: string; feedUrl: string | null };

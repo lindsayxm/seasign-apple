@@ -10,7 +10,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID, isActive } from "../src/lib/entitlements.ts";
-import { MAX_SITES_PER_RUN, REFRESH_CURSOR_KEY, morningRefresh, subscribedSitesPage } from "../src/lib/morning-refresh.ts";
+import { MAX_SITES_PER_RUN, REFRESH_CURSOR_KEY, clearExpiredUseMarks, morningRefresh, subscribedSitesPage } from "../src/lib/morning-refresh.ts";
 import { siteCacheKey, type SiteSource } from "../src/lib/site-reader.ts";
 import moduleText from "../src/lib/morning-refresh.ts?raw";
 import { ANTHROPIC_HOST } from "../src/llm/anthropic.ts";
@@ -433,6 +433,66 @@ describe("bounds", () => {
   });
 });
 
+describe("expired AI-use marks", () => {
+  const addMark = (id: string, expiresAt: number) => env.DB.prepare("INSERT INTO ai_search_marks (id, expires_at) VALUES (?, ?)").bind(id, expiresAt).run();
+  const markIds = async () => (await env.DB.prepare("SELECT id FROM ai_search_marks ORDER BY id").all<{ id: string }>()).results.map((row) => row.id);
+
+  beforeEach(async () => {
+    await env.DB.prepare("DELETE FROM ai_search_marks").run();
+  });
+
+  it("the scheduled run deletes marks whose expiry is not later than now, and keeps the rest", async () => {
+    const calls = mockWeb(web);
+    await addMark("a-expired-yesterday", NOW_MS - DAY);
+    await addMark("b-expires-now", NOW_MS);
+    await addMark("c-expires-in-a-millisecond", NOW_MS + 1);
+    await addMark("d-expires-tomorrow", NOW_MS + DAY);
+    const logs = captureLogs();
+
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController({ scheduledTime: NOW }), env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect(await markIds()).toEqual(["c-expires-in-a-millisecond", "d-expires-tomorrow"]);
+    expect(logs).toContain("morning-refresh: 2 expired use marks cleared");
+    expect(calls).toEqual([]); // no subscribers here, and the delete calls nothing
+  });
+
+  it("removes nothing with a clock it cannot trust", async () => {
+    await addMark("a", NOW_MS - DAY);
+    captureLogs();
+    for (const clock of [Number.NaN, 0, Math.floor(NOW_MS / 1000), NOW_MS + 0.5]) {
+      expect(await clearExpiredUseMarks(env.DB, clock)).toBeNull();
+    }
+    expect(await markIds()).toEqual(["a"]);
+  });
+
+  it("a failing delete does not stop the site refresh before it", async () => {
+    const calls = mockWeb(web);
+    await account([ACTIVE_BASE], [NEWS]);
+    const logs = captureLogs();
+    // A database that refuses only statements naming ai_search_marks.
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("ai_search_marks")) throw new Error("D1_ERROR: no such table secret-225");
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const ctx = createExecutionContext();
+    await expect(worker.scheduled(createScheduledController({ scheduledTime: NOW }), { ...env, DB: db } as unknown as CloudflareBindings, ctx)).resolves.toBeUndefined();
+    await waitOnExecutionContext(ctx);
+    expect(calls).toEqual([NEWS.feedUrl]);
+    expect(logs).toContain("morning-refresh: use marks not cleared");
+    expect(logs.join("\n")).not.toContain("secret-225");
+  });
+});
+
 describe("failures never stop the run", () => {
   it("a site that errors or cannot be reached does not stop the others", async () => {
     const calls = mockWeb({
@@ -460,7 +520,7 @@ describe("failures never stop the run", () => {
     await expect(worker.scheduled(createScheduledController({ scheduledTime: NOW }), { ...env, DB: brokenDb } as unknown as CloudflareBindings, ctx)).resolves.toBeUndefined();
     await waitOnExecutionContext(ctx);
     expect(calls).toEqual([]);
-    expect(logs).toEqual(["morning-refresh: site list unreadable"]);
+    expect(logs).toEqual(["morning-refresh: site list unreadable", "morning-refresh: use marks not cleared"]);
   });
 
   it("a KV store that fails every call still lets the run finish", async () => {
