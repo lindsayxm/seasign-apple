@@ -19,14 +19,20 @@ export const UNAUTHORIZED = { error: "unauthorized" as const, message: "Sign in 
 /** The fixed answer while the server has no auth secret. */
 export const AUTH_UNAVAILABLE = { error: "auth_unavailable" as const, message: "Accounts are not set up on this server" };
 
+// Its refusals say Cache-Control: no-store (task 226), whatever the route
+// behind it sets: an answer about one caller's credentials is never cached.
+// A session in use is renewed here too (90 days, at most once a day; see
+// src/auth.ts), since auth.api.getSession is Better Auth's get-session.
+const NO_STORE = { "cache-control": "no-store" };
+
 export const requireSession = createMiddleware<{ Bindings: CloudflareBindings; Variables: SessionVariables }>(async (c, next) => {
   const auth = createAuth(c.env);
-  if (!auth) return c.json(AUTH_UNAVAILABLE, 503);
+  if (!auth) return c.json(AUTH_UNAVAILABLE, 503, NO_STORE);
   const authorization = c.req.header("authorization");
-  if (!authorization) return c.json(UNAUTHORIZED, 401);
+  if (!authorization) return c.json(UNAUTHORIZED, 401, NO_STORE);
   // Only the Authorization header is handed on, so no cookie can stand in for it.
   const found = await auth.api.getSession({ headers: new Headers({ authorization }) });
-  if (!found) return c.json(UNAUTHORIZED, 401);
+  if (!found) return c.json(UNAUTHORIZED, 401, NO_STORE);
   c.set("userId", found.user.id);
   await next();
 });

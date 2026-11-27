@@ -51,6 +51,27 @@ export type AuthBindings = Pick<CloudflareBindings, "DB" | "APPLE_APP_BUNDLE_ID"
 /** Better Auth warns below this; a shorter secret is treated as missing. */
 export const MIN_SECRET_LENGTH = 32;
 
+/** How long a session lasts after its last renewal, in seconds: 90 days. */
+export const SESSION_EXPIRES_IN = 90 * 24 * 60 * 60;
+
+/** How old a renewal must be before a use renews the session again, in seconds: 1 day. */
+export const SESSION_UPDATE_AGE = 24 * 60 * 60;
+
+/**
+ * Better Auth's variable for rotating secrets. When it is set, Better Auth
+ * takes its secrets from it in place of the `secret` passed below, so the
+ * length check here would not apply (create-context.mjs in 1.7.28:
+ * `options.secrets ?? parseSecretsEnv(env.BETTER_AUTH_SECRETS)`). It reads
+ * it from `process.env`, which the Workers runtime fills from the bindings.
+ * A binding of this name turns accounts off (503) instead.
+ */
+const ROTATING_SECRETS = "BETTER_AUTH_SECRETS";
+
+function hasRotatingSecrets(env: AuthBindings): boolean {
+  const processEnv = (globalThis as { process?: { env?: Record<string, unknown> } }).process?.env;
+  return ROTATING_SECRETS in env || (processEnv !== undefined && processEnv[ROTATING_SECRETS] !== undefined);
+}
+
 /**
  * The value in Better Auth's `user.email` for the Apple account `sub`: made
  * from the sub alone, so it is unique per Apple account and can never match
@@ -197,6 +218,12 @@ function buildAuth(env: AuthBindings, secret: string) {
         },
       },
     },
+    // The user's choice (2026-11-27): a session lasts 90 days and is renewed
+    // on use. Better Auth moves the expiry to now + expiresIn on the first use
+    // after updateAge has passed (get-session and requireSession alike), so a
+    // session is renewed at most once a day, saving a D1 write on every other
+    // request, and ends after 89 to 90 days without use.
+    session: { expiresIn: SESSION_EXPIRES_IN, updateAge: SESSION_UPDATE_AGE },
     advanced: {
       // No client address is stored with a session.
       ipAddress: { disableIpTracking: true },
@@ -224,8 +251,14 @@ export type Auth = ReturnType<typeof buildAuth>;
  * The auth instance for one request, or null when the secret is missing or
  * too short: Better Auth would otherwise fall back to its public default
  * secret outside production, and anyone could sign session tokens with it.
+ * Also null when BETTER_AUTH_SECRETS is set, which would replace the secret
+ * (see ROTATING_SECRETS).
  */
 export function createAuth(env: AuthBindings): Auth | null {
+  if (hasRotatingSecrets(env)) {
+    console.error("auth: BETTER_AUTH_SECRETS is set; accounts are off until it is removed");
+    return null;
+  }
   const secret = env.BETTER_AUTH_SECRET;
   if (typeof secret !== "string" || secret.length < MIN_SECRET_LENGTH) return null;
   return buildAuth(env, secret);

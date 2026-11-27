@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { app } from "../src/app.ts";
 import { account, session, user, verification } from "../src/db/schema.ts";
 import { AUTH_INVALID_REQUEST, AUTH_NOT_FOUND } from "../src/routes/auth.ts";
-import { accountEmail } from "../src/auth.ts";
+import { SESSION_EXPIRES_IN, SESSION_UPDATE_AGE, accountEmail, createAuth } from "../src/auth.ts";
 import { AUTH_UNAVAILABLE, UNAUTHORIZED, requireSession, type SessionVariables } from "../src/lib/session.ts";
 import { startWorker } from "./start-worker.ts";
 
@@ -961,5 +961,99 @@ describe("requireSession", () => {
     const response = await askProbe({ authorization: `Bearer ${bearer}` }, testEnv({ BETTER_AUTH_SECRET: undefined }));
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual(AUTH_UNAVAILABLE);
+  });
+
+  it("says Cache-Control: no-store on every refusal, even on a route with no cache middleware of its own", async () => {
+    const { bearer, userId } = await signedIn();
+    const refusals = [
+      await askProbe(),
+      await askProbe({ authorization: "Bearer not-a-session" }),
+      await askProbe({ authorization: `Bearer ${bearer}` }, testEnv({ BETTER_AUTH_SECRET: undefined })),
+    ];
+    await db().delete(session).where(eq(session.userId, userId));
+    refusals.push(await askProbe({ authorization: `Bearer ${bearer}` }));
+    expect(refusals.map((answer) => answer.status)).toEqual([401, 401, 503, 401]);
+    for (const answer of refusals) expect(answer.headers.get("cache-control"), String(answer.status)).toBe("no-store");
+  });
+});
+
+describe("session length: 90 days, renewed on use (the user's choice, 2026-11-27)", () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const NINETY_DAYS = 90 * DAY;
+
+  async function signedIn() {
+    mockApple();
+    const response = await signIn(await idToken());
+    expect(response.status).toBe(200);
+    return { bearer: response.headers.get("set-auth-token")!, userId: ((await response.json()) as { user: { id: string } }).user.id };
+  }
+  const expiresAt = async (userId: string) => (await db().select().from(session).where(eq(session.userId, userId)).get())!.expiresAt.getTime();
+  const setExpiry = (userId: string, at: number) => db().update(session).set({ expiresAt: new Date(at) }).where(eq(session.userId, userId));
+  /** Expects a time within a minute of `expected`. */
+  const near = (actual: number, expected: number) => expect(Math.abs(actual - expected)).toBeLessThan(60_000);
+
+  it("is configured as 90 days, renewed at most once a day", () => {
+    expect(SESSION_EXPIRES_IN).toBe(90 * 24 * 60 * 60);
+    expect(SESSION_UPDATE_AGE).toBe(24 * 60 * 60);
+    expect(createAuth(testEnv())!.options.session).toMatchObject({ expiresIn: SESSION_EXPIRES_IN, updateAge: SESSION_UPDATE_AGE });
+  });
+
+  it("a new session ends 90 days after sign-in", async () => {
+    const { userId } = await signedIn();
+    near(await expiresAt(userId), Date.now() + NINETY_DAYS);
+  });
+
+  it("a use through requireSession after more than a day moves the end to 90 days from now, with the same bearer token", async () => {
+    const { bearer, userId } = await signedIn();
+    // As if last renewed ten days ago.
+    await setExpiry(userId, Date.now() + 80 * DAY);
+    const response = await askProbe({ authorization: `Bearer ${bearer}` });
+    expect(response.status).toBe(200);
+    near(await expiresAt(userId), Date.now() + NINETY_DAYS);
+    // The phone's token still works after the renewal.
+    expect((await askProbe({ authorization: `Bearer ${bearer}` })).status).toBe(200);
+  });
+
+  it("a use through GET /api/auth/get-session renews it the same way", async () => {
+    const { bearer, userId } = await signedIn();
+    await setExpiry(userId, Date.now() + 80 * DAY);
+    const response = await app.request(`${BASE}/api/auth/get-session`, { headers: { authorization: `Bearer ${bearer}` } }, testEnv());
+    expect(response.status).toBe(200);
+    near(await expiresAt(userId), Date.now() + NINETY_DAYS);
+  });
+
+  it("a use within a day of the last renewal leaves the end where it is (no D1 write on every request)", async () => {
+    const { bearer, userId } = await signedIn();
+    const endIfRenewedTwelveHoursAgo = Date.now() + NINETY_DAYS - DAY / 2;
+    await setExpiry(userId, endIfRenewedTwelveHoursAgo);
+    expect((await askProbe({ authorization: `Bearer ${bearer}` })).status).toBe(200);
+    expect(await expiresAt(userId)).toBe(endIfRenewedTwelveHoursAgo);
+  });
+
+  it("a session unused for 90 days is over: 401, and the phone signs in again", async () => {
+    const { bearer, userId } = await signedIn();
+    await setExpiry(userId, Date.now() - 1000);
+    expect((await askProbe({ authorization: `Bearer ${bearer}` })).status).toBe(401);
+  });
+});
+
+describe("configuration locks (task 226)", () => {
+  it("account linking is off in the built instance", () => {
+    // Not observable by behaviour alone: with Better Auth emails made from the
+    // sub nothing matches another account, and email_verified is false.
+    expect(createAuth(testEnv())!.options.account?.accountLinking?.enabled).toBe(false);
+  });
+
+  it("a BETTER_AUTH_SECRETS binding, which would replace the checked secret, turns accounts off with 503", async () => {
+    mockApple();
+    captureConsole();
+    const rotating = testEnv({ BETTER_AUTH_SECRETS: `1:${"s".repeat(40)}` });
+    expect(createAuth(rotating)).toBeNull();
+    const before = await rowCounts();
+    const response = await signIn(await idToken(), rotating);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(AUTH_UNAVAILABLE);
+    expect(await rowCounts()).toEqual(before);
+    expect((await askProbe({ authorization: "Bearer x.y" }, rotating)).status).toBe(503);
   });
 });
