@@ -1,0 +1,31 @@
+---
+id: 235
+title: API morning refresh: follow-ups from the task 225 review
+status: backlog
+owner: 
+depends_on: []
+created: 2026-11-27T19:42:18Z
+updated: 2026-11-27T19:42:18Z
+---
+
+## Goal
+
+From task 225's review (passed; all low). (1) morning-refresh.ts 141-142 and 233: the 12 slots of a run are filled by rows, not by sites the run can fetch; sync accepts http:// addresses and several spellings of one site, so one account with 50 junk rows delayed another account's one good site to 1 run in 5 (reviewer ran it). Fill the slots with fetchable, distinct sites only (skip rows the reader would refuse without spending a slot; one slot per cache key across the page), and consider refusing http:// in the sync routes' site address rule. (2) memory/architecture.md task 225 entry: the mark delete runs first, and the cache stays warm only with 12 or fewer distinct sites. (3) Add a test for the deferred path (the 60 s budget running out). (4) Waits on the user: Alaska and Hawaii mornings fall outside 10:00-17:00 UTC although the app takes their zip codes; and whether the 30-minute feed cache should be longer so fewer runs are needed. (5) Also from task 233: the URL patterns reach the spec with a trailing /i inside the pattern string, so they never match; and google-create.ts and sync.ts should share one hidden-character rule.
+
+## Acceptance criteria
+
+- [ ] Items 1 to 3 and 5 fixed with tests; item 4 recorded with the user's answer or left open
+- [ ] npm test and npx tsc --noEmit pass
+
+## Relevant files
+
+- api/src/lib/morning-refresh.ts
+- api/src/routes/sync.ts
+- api/test
+
+## What's been tried
+
+
+## Log
+
+- 2026-11-27T19:42:18Z [lead] created (backlog)
