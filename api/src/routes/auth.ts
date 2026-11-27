@@ -19,8 +19,10 @@
 //
 // Each Apple identity token signs in once (task 226): after Better Auth has
 // verified it, its hash is recorded, and a second sign-in with the same token
-// is 401 `token_used`, its session removed. A phone that lost the answer to a
-// successful sign-in must ask Apple for a new token.
+// is 401 `token_used`: refused before Better Auth runs when the mark is
+// already there, or, for the loser of two simultaneous uses, with its new
+// session removed. A phone that lost the answer to a successful sign-in must
+// ask Apple for a new token.
 //
 // Not in the OpenAPI spec: these are Better Auth's own endpoints.
 import { Hono, type Context } from "hono";
@@ -102,13 +104,20 @@ authRoutes.post(SIGN_IN, async (c) => {
     return invalid();
   }
   const { token, nonce } = parsed.idToken;
+  const mark = await usedTokenMark(token);
+  // A token already used is refused before Better Auth runs, so a replay
+  // writes nothing: without this, a replay after the user was deleted would
+  // make the user and account again before the mark below refused it. A read
+  // only; the insert after Better Auth's 200 is what makes a token single-use
+  // when two requests race.
+  if (await isTokenUsed(c.env.DB, mark)) return c.json(AUTH_TOKEN_USED, 401);
   const body = JSON.stringify({ provider: "apple", idToken: nonce === undefined ? { token } : { token, nonce } });
   const response = await toBetterAuth(c, { path: SIGN_IN, method: "POST", body });
   if (response.status !== 200) return response;
   // A 200 means Better Auth verified this token in this request and made a
   // session. The token now counts as used; if it already was, or that cannot
   // be recorded, the new session is removed and never handed out.
-  const used = await useIdentityToken(c.env.DB, token);
+  const used = await useIdentityToken(c.env.DB, mark);
   if (used !== "first") {
     await removeSession(c.env.DB, response);
     return used === "again" ? c.json(AUTH_TOKEN_USED, 401) : c.json(AUTH_SIGN_IN_FAILED, 500);
@@ -133,6 +142,32 @@ export const USED_TOKEN_IDENTIFIER = "apple-id-token-used";
  */
 export const USED_TOKEN_MEMORY_MS = 65 * 60 * 1000;
 
+/** The `verification.id` that marks this identity token as used: see useIdentityToken. */
+async function usedTokenMark(token: string): Promise<string> {
+  const dot = token.lastIndexOf(".");
+  const signedPart = dot === -1 ? token : token.slice(0, dot);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signedPart)));
+  return `${USED_TOKEN_IDENTIFIER}:${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * Whether this token's mark exists (task 226 rework). An expired mark can
+ * only belong to a token Better Auth no longer accepts, so it counts too.
+ * On a D1 error it answers false and the sign-in goes on: this read only
+ * spares a replay from writing rows, while what keeps a token single-use is
+ * the insert after Better Auth's 200 (useIdentityToken), which fails closed.
+ * It runs before the token is verified, so it must not turn every sign-in
+ * into a 500 while D1 has trouble that Better Auth's own reads may not meet.
+ */
+async function isTokenUsed(db: D1Database, id: string): Promise<boolean> {
+  try {
+    return (await db.prepare("SELECT 1 FROM verification WHERE id = ?1").bind(id).first()) !== null;
+  } catch {
+    console.error("auth: could not check for a used identity token; sign-in goes on");
+    return false;
+  }
+}
+
 /**
  * Marks a verified identity token as used (task 226): Apple's token is good
  * for an hour, and without this anyone holding a copy could make new
@@ -148,10 +183,7 @@ export const USED_TOKEN_MEMORY_MS = 65 * 60 * 1000;
  * Called only after a 200, so a sign-in that failed for another reason (a
  * race or a D1 error, which the phone retries once) leaves its token usable.
  */
-async function useIdentityToken(db: D1Database, token: string): Promise<"first" | "again" | "failed"> {
-  const signedPart = token.slice(0, token.lastIndexOf("."));
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signedPart)));
-  const id = `${USED_TOKEN_IDENTIFIER}:${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+async function useIdentityToken(db: D1Database, id: string): Promise<"first" | "again" | "failed"> {
   const now = Date.now();
   try {
     const [, inserted] = await db.batch([

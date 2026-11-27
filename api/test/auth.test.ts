@@ -8,7 +8,7 @@ import { app } from "../src/app.ts";
 import { account, session, user, verification } from "../src/db/schema.ts";
 import { AUTH_INVALID_REQUEST, AUTH_NOT_FOUND, AUTH_SIGN_IN_FAILED, AUTH_TOKEN_USED, USED_TOKEN_IDENTIFIER, USED_TOKEN_MEMORY_MS } from "../src/routes/auth.ts";
 import { SESSION_EXPIRES_IN, SESSION_UPDATE_AGE, accountEmail, createAuth } from "../src/auth.ts";
-import { AUTH_UNAVAILABLE, UNAUTHORIZED, requireSession, type SessionVariables } from "../src/lib/session.ts";
+import { AUTH_UNAVAILABLE, SESSION_UNAVAILABLE, UNAUTHORIZED, requireSession, type SessionVariables } from "../src/lib/session.ts";
 import { startWorker } from "./start-worker.ts";
 
 startWorker();
@@ -101,12 +101,25 @@ function mockApple() {
   return { calls, spy, keyFetches: () => calls.filter((url) => url === APPLE_KEYS).length };
 }
 
+/** An error as text with its own fields (Drizzle puts a query's params there) and its causes, as deep as they go. */
+function errorText(error: Error, depth = 0): string {
+  let fields = "";
+  try {
+    fields = JSON.stringify(error);
+  } catch {
+    fields = "";
+  }
+  const cause = (error as { cause?: unknown }).cause;
+  const causeText = depth > 5 || cause === undefined ? "" : cause instanceof Error ? errorText(cause, depth + 1) : String(JSON.stringify(cause));
+  return `${error.message} ${error.stack ?? ""} ${fields} ${causeText}`;
+}
+
 /** Every console line, flattened to text, so a test can say what was never printed. */
 function captureConsole() {
   const lines: string[] = [];
   for (const level of ["log", "info", "warn", "error", "debug", "trace"] as const) {
     vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
-      lines.push(args.map((arg) => (arg instanceof Error ? `${arg.message} ${arg.stack ?? ""}` : typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
+      lines.push(args.map((arg) => (arg instanceof Error ? errorText(arg) : typeof arg === "string" ? arg : JSON.stringify(arg))).join(" "));
     });
   }
   return lines;
@@ -694,6 +707,30 @@ function dbFailing(fail: RegExp, times = 1) {
   });
 }
 
+/**
+ * env.DB, except that a statement whose SQL matches `fail` fails when it runs
+ * (not when it is prepared), as a real D1 error does: Drizzle then wraps it
+ * in an error that lists the query's parameters.
+ */
+function dbFailingOnRun(fail: RegExp) {
+  const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(statement, {
+      get(target, prop) {
+        if (prop === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
+        if (prop === "run" || prop === "all" || prop === "first" || prop === "raw") return async () => Promise.reject(new Error("D1_ERROR: failed (test)"));
+        const value = Reflect.get(target, prop);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  return new Proxy(env.DB, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql: string) => (fail.test(sql) ? wrap(target.prepare(sql)) : target.prepare(sql));
+      const value = Reflect.get(target, prop);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 const ACCOUNT_INSERT = /insert into "account"/i;
 
 /**
@@ -1170,5 +1207,91 @@ describe("each identity token signs in once (task 226)", () => {
     const mark = rows.find((row) => row.identifier === USED_TOKEN_IDENTIFIER)!;
     expect(JSON.stringify(mark)).not.toContain(token.split(".")[2]!);
     expect(Math.abs(mark.expiresAt.getTime() - (now + USED_TOKEN_MEMORY_MS))).toBeLessThan(60_000);
+  });
+});
+
+describe("each identity token signs in once: checked before Better Auth runs (task 226 rework)", () => {
+  it("a replay after the user was deleted is 401 token_used and makes no user, account or session again", async () => {
+    const apple = mockApple();
+    const token = await idToken();
+    expect((await signIn(token)).status).toBe(200);
+    // As account deletion will do (tasks 223, 225): the user and everything that cascades from it.
+    await db().delete(user);
+    expect(await db().select().from(account).all()).toHaveLength(0);
+    const fetchesBefore = apple.keyFetches();
+    const before = await rowCounts();
+    const again = await signIn(token);
+    expect(again.status).toBe(401);
+    expect(await again.json()).toEqual(AUTH_TOKEN_USED);
+    expect(await rowCounts()).toEqual(before);
+    expect(before.user).toBe(0);
+    expect(before.account).toBe(0);
+    expect(before.session).toBe(0);
+    // Better Auth never ran: Apple's key list was not even fetched.
+    expect(apple.keyFetches()).toBe(fetchesBefore);
+  });
+
+  it("a D1 error on that check lets the sign-in go on (the insert after Better Auth still makes the token single-use)", async () => {
+    mockApple();
+    const lines = captureConsole();
+    const token = await idToken();
+    const served = await signIn(token, testEnv({ DB: dbFailing(/SELECT 1 FROM verification/i) }));
+    expect(served.status).toBe(200);
+    expect(lines.join("\n")).toContain("auth: could not check for a used identity token; sign-in goes on");
+    expect(lines.join("\n")).not.toContain(token);
+    // A replay while the check still fails is refused by the insert, with its session removed.
+    const again = await signIn(token, testEnv({ DB: dbFailing(/SELECT 1 FROM verification/i) }));
+    expect(again.status).toBe(401);
+    expect(await again.json()).toEqual(AUTH_TOKEN_USED);
+    expect(await db().select().from(session).all()).toHaveLength(1);
+  });
+});
+
+describe("requireSession when reading the session throws (task 226 rework)", () => {
+  async function signedIn() {
+    mockApple();
+    const response = await signIn(await idToken());
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { token: string; user: { id: string } };
+    return { bearer: response.headers.get("set-auth-token")!, rawToken: body.token, userId: body.user.id };
+  }
+
+  it("a D1 error on the session read is 503 auth_unavailable with no-store, and prints neither token", async () => {
+    const { bearer, rawToken } = await signedIn();
+    const lines = captureConsole();
+    const response = await askProbe({ authorization: `Bearer ${bearer}` }, testEnv({ DB: dbFailingOnRun(/from "session"/i) }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual(SESSION_UNAVAILABLE);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const printed = lines.join("\n");
+    expect(printed).toContain("auth: could not read the session; answered 503");
+    expect(printed).not.toContain(rawToken);
+    expect(printed).not.toContain(bearer);
+  });
+
+  it("a D1 error on the daily renewal is 503 the same way, printing neither token", async () => {
+    const { bearer, rawToken, userId } = await signedIn();
+    await db().update(session).set({ expiresAt: new Date(Date.now() + 80 * 24 * 60 * 60 * 1000) }).where(eq(session.userId, userId));
+    const lines = captureConsole();
+    const response = await askProbe({ authorization: `Bearer ${bearer}` }, testEnv({ DB: dbFailingOnRun(/update "session"/i) }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const printed = lines.join("\n");
+    expect(printed).not.toContain(rawToken);
+    expect(printed).not.toContain(bearer);
+  });
+
+  it("a session deleted while its renewal runs (a sign-out racing the request) is 401 with no-store", async () => {
+    const { bearer, rawToken, userId } = await signedIn();
+    await db().update(session).set({ expiresAt: new Date(Date.now() + 80 * 24 * 60 * 60 * 1000) }).where(eq(session.userId, userId));
+    const lines = captureConsole();
+    const racing = dbPausingAfter(/from "session"/i, async () => {
+      await env.DB.prepare("DELETE FROM session").run();
+    });
+    const response = await askProbe({ authorization: `Bearer ${bearer}` }, testEnv({ DB: racing }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual(UNAUTHORIZED);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(lines.join("\n")).not.toContain(rawToken);
   });
 });

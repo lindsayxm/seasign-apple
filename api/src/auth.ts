@@ -62,8 +62,10 @@ export const SESSION_UPDATE_AGE = 24 * 60 * 60;
  * takes its secrets from it in place of the `secret` passed below, so the
  * length check here would not apply (create-context.mjs in 1.7.28:
  * `options.secrets ?? parseSecretsEnv(env.BETTER_AUTH_SECRETS)`). It reads
- * it from `process.env`, which the Workers runtime fills from the bindings.
- * A binding of this name turns accounts off (503) instead.
+ * it from `globalThis.process.env` when that exists; the Workers runtime fills
+ * `process.env` from the bindings only with the nodejs_compat flag, which
+ * api/wrangler.jsonc does not set today. Both places are checked, so a
+ * binding of this name turns accounts off (503) either way.
  */
 const ROTATING_SECRETS = "BETTER_AUTH_SECRETS";
 
