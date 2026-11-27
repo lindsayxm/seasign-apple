@@ -467,7 +467,7 @@ describe("expired AI-use marks", () => {
     expect(await markIds()).toEqual(["a"]);
   });
 
-  it("a failing delete does not stop the site refresh before it", async () => {
+  it("runs before the site refresh, and a failing delete does not stop the refresh after it", async () => {
     const calls = mockWeb(web);
     await account([ACTIVE_BASE], [NEWS]);
     const logs = captureLogs();
@@ -488,7 +488,8 @@ describe("expired AI-use marks", () => {
     await expect(worker.scheduled(createScheduledController({ scheduledTime: NOW }), { ...env, DB: db } as unknown as CloudflareBindings, ctx)).resolves.toBeUndefined();
     await waitOnExecutionContext(ctx);
     expect(calls).toEqual([NEWS.feedUrl]);
-    expect(logs).toContain("morning-refresh: use marks not cleared");
+    expect(logs[0]).toBe("morning-refresh: use marks not cleared");
+    expect(logs).toContain("morning-refresh: 1 sites, 1 refreshed, 0 not cached, 0 failed, 0 invalid, 0 deferred");
     expect(logs.join("\n")).not.toContain("secret-225");
   });
 });
@@ -520,7 +521,7 @@ describe("failures never stop the run", () => {
     await expect(worker.scheduled(createScheduledController({ scheduledTime: NOW }), { ...env, DB: brokenDb } as unknown as CloudflareBindings, ctx)).resolves.toBeUndefined();
     await waitOnExecutionContext(ctx);
     expect(calls).toEqual([]);
-    expect(logs).toEqual(["morning-refresh: site list unreadable", "morning-refresh: use marks not cleared"]);
+    expect(logs).toEqual(["morning-refresh: use marks not cleared", "morning-refresh: site list unreadable"]);
   });
 
   it("a KV store that fails every call still lets the run finish", async () => {
