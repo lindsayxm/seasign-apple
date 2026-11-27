@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T20:59:47Z
-updated: 2026-11-27T21:21:03Z
+updated: 2026-11-27T21:39:00Z
 ---
 
 ## Goal
@@ -34,3 +34,5 @@ From task 230's review (passed; this must land before a session token can exist 
 - 2026-11-27T21:21:03Z [lead] status: backlog → todo
 - 2026-11-27T21:21:03Z [implementer-2] status: todo → in-progress — claimed by implementer-2
 - 2026-11-27T21:21:03Z [lead] Lead: task 14 is committed (6d70b83, 71735ff, 137013c, 7361477, a3e1950) and in review; AccountModel is now the only code that changes the session token and a 401 from discover ends the session through it (so item 5 here may already be covered: check). From task 14's implementer, add here: Google push is not tied to a session, so after an ended session a connected Google sets its watch up again at the next open; the plan says the Google Calendar push pauses on lapse: pause the watch while the person is not Subscribed (either tier) and resume on renewal, with tests. Not here: the daily session check for phones that never call a session route (a later task).
+- 2026-11-27T21:39:00Z [implementer-2] AI waits: Settings gains aiNextSearchAt (server's wait, never shortened, restored only if ahead and <= 90,000 s), aiServerRefusalRaw (403 kept across relaunches; cleared by a 200 or an answered non-ai read followed by Subscribed/ai, never by a first read after relaunch), aiInvalidRequestHold (400 until the parsed interests change or a 200). Try-later (500/502/503/network): memory-only backoff 15m doubling to 6h cap, reset by a 200; gate notBefore = later of the two waits. 401 with an undeletable token: sessionRefused (memory) reads the session as absent until the Keychain reads empty. Scene: AISearchModel.isAppActive starts false, set from TodayView (onAppear, .task, onChange scenePhase); refreshIfDue returns while false and run re-checks after the subscription read. Item 4: asksConfirmationToTurnOn (not confirmed and precondition ready). Item 3: tests for the discover guard alone (store empty at first read only), fresh read vs access both ways, Keychain attributes via storedAttributes() (synchronizable any).
+- 2026-11-27T21:39:00Z [implementer-2] Google push permit (lead's note): GooglePushPermit allowed (Subscribed either tier + session present) / paused (free or lapsed, or session absent: one unwatch when channels may be left, no watch, isLive false) / held (subscription unknown or Keychain unreadable: nothing sent, not even an unwatch). Keeper starts held; SeasignApp.wireGooglePush sets it from the REAL SubscriptionModel and AccountModel.sessionStatus (new onSessionStatusChange from readSession). stopPushAfterSessionEnded now pauses too, so an ended session unwatches once. Consequence: with no ASC product and no session, push is held/paused on every real phone today.
