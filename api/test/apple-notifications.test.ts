@@ -963,3 +963,57 @@ describe("task 227's review: a per-account limit on calls to Apple", () => {
     expect(perUser.keys).toEqual([]);
   });
 });
+
+describe("an older answer more closed than an active row does not confirm it", () => {
+  const cases: [string, Item][] = [
+    ["revoked", { status: 5, revokedAt: Date.now() - 3 * HOUR }],
+    ["expired", { status: 2 }],
+    ["the base product", {}],
+    ["upgraded", { isUpgraded: true }],
+  ];
+  for (const [name, spec] of cases) {
+    it(`Apple answers ${name}, signed before the stored active AI row: 503, the row and its confirmation time unchanged; refresh unavailable`, async () => {
+      const now = Date.now();
+      const stored = await linkRow({ productId: AI_SUBSCRIPTION_PRODUCT_ID, signedAt: now - HOUR, confirmedAt: now - 2 * HOUR });
+      stubApple(() => appleJson(statusResponse([item({ productId: name === "the base product" ? SUBSCRIPTION_PRODUCT_ID : AI_SUBSCRIPTION_PRODUCT_ID, signedAt: now - 2 * HOUR, ...spec })])));
+      await expectUnavailable(await notify());
+      expect(await rows()).toEqual([stored]);
+      expect(await refreshFromApple(db(), config(), OWNER, now, { confirmedBefore: now - HOUR })).toEqual({ outcome: "unavailable" });
+      expect(await rows()).toEqual([stored]);
+    });
+  }
+
+  it("an older answer that agrees with the active row confirms it", async () => {
+    const now = Date.now();
+    await linkRow({ productId: AI_SUBSCRIPTION_PRODUCT_ID, signedAt: now - HOUR, confirmedAt: now - 2 * HOUR });
+    stubApple(() => appleJson(statusResponse([item({ productId: AI_SUBSCRIPTION_PRODUCT_ID, signedAt: now - 2 * HOUR })])));
+    expect(await refreshFromApple(db(), config(), OWNER, now)).toEqual({ outcome: "refreshed" });
+    expect(await rowOf(ORIGINAL)).toMatchObject({ signedAt: now - HOUR, confirmedAt: now });
+  });
+
+  it("an older answer about a row that already grants nothing confirms it (nothing to vouch for)", async () => {
+    const now = Date.now();
+    await linkRow({ state: "expired", expiresAt: now - DAY, signedAt: now - HOUR, confirmedAt: now - 2 * HOUR });
+    stubApple(() => appleJson(statusResponse([item({ signedAt: now - 2 * HOUR })])));
+    expect(await refreshFromApple(db(), config(), OWNER, now)).toEqual({ outcome: "refreshed" });
+    expect(await rowOf(ORIGINAL)).toMatchObject({ state: "expired", confirmedAt: now });
+  });
+
+  it("the link's record: a stale, more closed answer stays stale and leaves the confirmation time", async () => {
+    const now = Date.now();
+    await linkRow({ productId: AI_SUBSCRIPTION_PRODUCT_ID, signedAt: now - HOUR, confirmedAt: now - 2 * HOUR });
+    const older: VerifiedSubscriptionFacts = {
+      originalTransactionId: ORIGINAL,
+      productId: AI_SUBSCRIPTION_PRODUCT_ID,
+      environment: "Production",
+      state: "revoked",
+      expiresAt: now + DAY,
+      revokedAt: now - 3 * HOUR,
+      signedAt: now - 2 * HOUR,
+    };
+    expect(await recordVerifiedSubscription(db(), OWNER, older, now)).toEqual({ outcome: "stale" });
+    expect(await rowOf(ORIGINAL)).toMatchObject({ state: "active", confirmedAt: now - 2 * HOUR });
+    expect(await recordRecheckedSubscription(db(), OWNER, older, now)).toEqual({ outcome: "unconfirmed" });
+    expect(await recordVerifiedSubscription(db(), OTHER, older, now)).toEqual({ outcome: "other_account" });
+  });
+});

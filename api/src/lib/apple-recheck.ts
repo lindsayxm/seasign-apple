@@ -149,8 +149,9 @@ async function applyAnswer(
       now,
     );
     // "invalid" (an unknown product, a time out of range, a signedDate far
-    // ahead of this clock) is not a confirmation; "gone" needs none.
-    if (recorded.outcome !== "invalid") confirmed.add(subscription.originalTransactionId);
+    // ahead of this clock) and "unconfirmed" (an older answer more closed
+    // than the active row) are not confirmations; "gone" needs none.
+    if (recorded.outcome === "stored" || recorded.outcome === "stale" || recorded.outcome === "gone") confirmed.add(subscription.originalTransactionId);
   }
   return confirmed;
 }

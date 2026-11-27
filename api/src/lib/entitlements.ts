@@ -21,7 +21,7 @@
 // ai-key.md): the base tier (2.99) and the AI tier (5.99). The tier is read
 // from the stored product ID; AI search needs an active row of the AI tier
 // (`requireAiEntitlement`).
-import { and, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { createMiddleware } from "hono/factory";
 import { entitlements, type Entitlement } from "../db/schema.ts";
@@ -266,9 +266,9 @@ export async function recordVerifiedSubscription(db: DrizzleD1Database, userId: 
     // Nothing written: the row exists and is either this user's (newer, or a
     // tie that would not close anything) or another account's. Apple has
     // still just answered about this user's row, so its confirmation time
-    // moves (task 228); scoped by the user ID too, so another account's row
-    // is never touched.
-    return { outcome: (await confirm(db, userId, facts.originalTransactionId, now)) ? "stale" : "other_account" };
+    // moves when the answer agrees with it (task 228); scoped by the user ID
+    // too, so another account's row is never touched.
+    return { outcome: (await confirm(db, userId, facts, now)) === "absent" ? "other_account" : "stale" };
   } catch {
     throw new Error("entitlements: write failed");
   }
@@ -314,23 +314,48 @@ function supersedes(facts: VerifiedSubscriptionFacts) {
   );
 }
 
-/** Moves the confirmation time of `userId`'s row (never backwards). True when the row exists and is theirs. */
-async function confirm(db: DrizzleD1Database, userId: string, originalTransactionId: string, now: number): Promise<boolean> {
-  const own = await db
+/**
+ * After an answer from Apple that did not replace `userId`'s row (it was not
+ * newer): moves the row's confirmation time (never backwards) only when the
+ * answer agrees with the row on state, product and revocation, or the row
+ * already grants nothing. An older answer that is more closed than an active
+ * row must not stand as Apple vouching for that row (task 228): the row
+ * stays unconfirmed and the re-check reports it. "absent": the user has no
+ * such row.
+ */
+async function confirm(db: DrizzleD1Database, userId: string, facts: VerifiedSubscriptionFacts, now: number): Promise<"confirmed" | "disagrees" | "absent"> {
+  const scope = and(eq(entitlements.originalTransactionId, facts.originalTransactionId), eq(entitlements.userId, userId));
+  const agrees = or(
+    and(
+      eq(entitlements.state, facts.state),
+      eq(entitlements.productId, facts.productId),
+      facts.revokedAt === null ? isNull(entitlements.revokedAt) : isNotNull(entitlements.revokedAt),
+    ),
+    ne(entitlements.state, SUBSCRIBED),
+    isNotNull(entitlements.revokedAt),
+    isNull(entitlements.expiresAt),
+    lte(entitlements.expiresAt, now),
+  );
+  const confirmed = await db
     .update(entitlements)
     .set({ confirmedAt: sql`max(coalesce(${entitlements.confirmedAt}, 0), ${now})` })
-    .where(and(eq(entitlements.originalTransactionId, originalTransactionId), eq(entitlements.userId, userId)))
+    .where(and(scope, agrees))
     .returning({ userId: entitlements.userId });
-  return own.length > 0;
+  if (confirmed.length > 0) return "confirmed";
+  const own = await db.select({ userId: entitlements.userId }).from(entitlements).where(scope);
+  return own.length > 0 ? "disagrees" : "absent";
 }
 
 /**
- * stored: written. stale: Apple's facts are not newer than the row (only the
- * confirmation time moved). gone: the user has no such row any more (the
- * account was deleted, for example); nothing written. invalid: the facts are
- * not well formed; nothing written.
+ * stored: written. stale: Apple's facts are not newer than the row but agree
+ * with it, or the row already grants nothing (only the confirmation time
+ * moved). unconfirmed: Apple's facts are older than the row and more closed
+ * than it (another state, product or revocation on an active row); nothing
+ * written, the row NOT confirmed. gone: the user has no such row any more
+ * (the account was deleted, for example); nothing written. invalid: the facts
+ * are not well formed; nothing written.
  */
-export type RecheckOutcome = { outcome: "stored" | "stale" | "gone" | "invalid" };
+export type RecheckOutcome = { outcome: "stored" | "stale" | "unconfirmed" | "gone" | "invalid" };
 
 /**
  * Record what Apple answered on a re-check (task 228: a notification or
@@ -339,7 +364,7 @@ export type RecheckOutcome = { outcome: "stored" | "stale" | "gone" | "invalid" 
  * linked (it has not passed the link route's purchase-token check) is never
  * linked here. The same ordering as `recordVerifiedSubscription` (later
  * signedAt wins; a tie fails closed), and the confirmation time moves on
- * every answer, also a stale one. `userId` is the owner found by the
+ * every answer that is stored or agrees with the row (see `confirm`). `userId` is the owner found by the
  * original transaction ID or the session's user, never request input. D1
  * errors are thrown as the fixed Error "entitlements: write failed".
  */
@@ -352,7 +377,8 @@ export async function recordRecheckedSubscription(db: DrizzleD1Database, userId:
       .where(and(eq(entitlements.originalTransactionId, facts.originalTransactionId), eq(entitlements.userId, userId), supersedes(facts)))
       .returning({ userId: entitlements.userId });
     if (written.length > 0) return { outcome: "stored" };
-    return { outcome: (await confirm(db, userId, facts.originalTransactionId, now)) ? "stale" : "gone" };
+    const confirmed = await confirm(db, userId, facts, now);
+    return { outcome: confirmed === "confirmed" ? "stale" : confirmed === "disagrees" ? "unconfirmed" : "gone" };
   } catch {
     throw new Error("entitlements: write failed");
   }
