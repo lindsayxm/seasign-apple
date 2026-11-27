@@ -89,10 +89,11 @@ struct AISettingsSection: View {
             // not switched off halfway through.
             if !InterestList.parse(draft).interests.isEmpty { commitInterests() }
         }
-        .confirmationDialog(
+        // An alert, not a confirmation dialog: on iOS 26 a dialog shows as a
+        // popover with no visible way to say no.
+        .alert(
             Text(verbatim: AISharingNotice.title),
-            isPresented: $confirming,
-            titleVisibility: .visible
+            isPresented: $confirming
         ) {
             Button {
                 model.confirmSharing()

@@ -58,23 +58,11 @@ struct SettingsView: View {
 
 #if DEBUG
 extension View {
-    /// Debug-only: `-debugSettingsSection <name>` scrolls Settings to the
-    /// section marked with that name when it opens, for screenshots taken
-    /// with launch arguments alone.
+    /// Debug-only: marks a section that `-debugSettingsSection <name>`
+    /// scrolls to when Settings opens (`SheetScaffold`), for screenshots
+    /// taken with launch arguments alone.
     func debugScrollsIntoView(when name: String) -> some View {
-        let wanted = UserDefaults.standard.string(forKey: "debugSettingsSection") == name
-        return id("debugSettingsSection." + name)
-            .background {
-                if wanted {
-                    ScrollViewReader { proxy in
-                        Color.clear.onAppear {
-                            DispatchQueue.main.async {
-                                proxy.scrollTo("debugSettingsSection." + name, anchor: .top)
-                            }
-                        }
-                    }
-                }
-            }
+        id("debugSettingsSection." + name)
     }
 }
 

@@ -11,24 +11,37 @@ struct SheetScaffold<Content: View>: View {
     @Environment(\.hudAccent) private var accent
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .center) {
-                    Text(caps: title)
-                        .hudText(.title)
-                        .foregroundStyle(accent)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    CloseMark { dismiss() }
-                        .padding(.trailing, -12)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack(alignment: .center) {
+                        Text(caps: title)
+                            .hudText(.title)
+                            .foregroundStyle(accent)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        CloseMark { dismiss() }
+                            .padding(.trailing, -12)
+                    }
+                    HUDRule(accent: true)
+                    content
                 }
-                HUDRule(accent: true)
-                content
+                .padding(.horizontal, 35)
+                .padding(.top, 24)
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 35)
-            .padding(.top, 24)
-            .padding(.bottom, 40)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            #if DEBUG
+            .onAppear {
+                // `-debugSettingsSection <name>`: scroll to the section marked
+                // with `debugScrollsIntoView(when:)`, for screenshots taken with
+                // launch arguments alone.
+                guard let name = UserDefaults.standard.string(forKey: "debugSettingsSection") else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    proxy.scrollTo("debugSettingsSection." + name, anchor: .top)
+                }
+            }
+            #endif
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Palette.hudPlate.ignoresSafeArea())
