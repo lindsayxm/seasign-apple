@@ -1,11 +1,11 @@
 ---
 id: 238
 title: iOS AI search: keep the wait and the server's refusal across launches; wait after 'try later' failures
-status: backlog
-owner: 
-depends_on: [14]
+status: in-progress
+owner: implementer-2
+depends_on: []
 created: 2026-11-27T20:59:47Z
-updated: 2026-11-27T20:59:47Z
+updated: 2026-11-27T21:21:03Z
 ---
 
 ## Goal
@@ -30,3 +30,7 @@ From task 230's review (passed; this must land before a session token can exist 
 ## Log
 
 - 2026-11-27T20:59:47Z [lead] created (backlog)
+- 2026-11-27T21:21:03Z [lead] depends on: #14 → none
+- 2026-11-27T21:21:03Z [lead] status: backlog → todo
+- 2026-11-27T21:21:03Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-27T21:21:03Z [lead] Lead: task 14 is committed (6d70b83, 71735ff, 137013c, 7361477, a3e1950) and in review; AccountModel is now the only code that changes the session token and a 401 from discover ends the session through it (so item 5 here may already be covered: check). From task 14's implementer, add here: Google push is not tied to a session, so after an ended session a connected Google sets its watch up again at the next open; the plan says the Google Calendar push pauses on lapse: pause the watch while the person is not Subscribed (either tier) and resume on renewal, with tests. Not here: the daily session check for phones that never call a session route (a later task).
