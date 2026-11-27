@@ -6,7 +6,7 @@ import { Hono } from "hono";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app.ts";
 import { account, session, user, verification } from "../src/db/schema.ts";
-import { AUTH_INVALID_REQUEST, AUTH_NOT_FOUND } from "../src/routes/auth.ts";
+import { AUTH_INVALID_REQUEST, AUTH_NOT_FOUND, AUTH_SIGN_IN_FAILED, AUTH_TOKEN_USED, USED_TOKEN_IDENTIFIER, USED_TOKEN_MEMORY_MS } from "../src/routes/auth.ts";
 import { SESSION_EXPIRES_IN, SESSION_UPDATE_AGE, accountEmail, createAuth } from "../src/auth.ts";
 import { AUTH_UNAVAILABLE, UNAUTHORIZED, requireSession, type SessionVariables } from "../src/lib/session.ts";
 import { startWorker } from "./start-worker.ts";
@@ -55,10 +55,18 @@ beforeAll(async () => {
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
+/**
+ * Makes each token unique: an identity token signs in only once (task 226),
+ * and two tokens with the same claims in the same second would be the same
+ * bytes. Apple's own tokens differ by iat, auth_time and nonce.
+ */
+let tokenSerial = 0;
+
 /** The claims of a good identity token for the app, first sign-in (email present). */
 function claims(extra: Record<string, unknown> = {}): Record<string, unknown> {
   const now = nowSeconds();
   return {
+    test_serial: ++tokenSerial,
     iss: ISSUER,
     aud: BUNDLE_ID,
     sub: SUB,
@@ -550,7 +558,8 @@ describe("/api/auth/* lets through only the phone's three calls", () => {
     });
     expect(response.status).toBe(200);
     expect(response.headers.get("location")).toBeNull();
-    expect(await db().select().from(verification).all()).toHaveLength(0);
+    // No state row of Better Auth's redirect flow: the one row is the mark that this token was used.
+    expect((await db().select().from(verification).all()).map((row) => row.identifier)).toEqual([USED_TOKEN_IDENTIFIER]);
     const rows = await db().select().from(account).all();
     expect(rows[0]!.accessToken).toBeNull();
     expect(rows[0]!.refreshToken).toBeNull();
@@ -606,8 +615,9 @@ describe("/api/auth/* lets through only the phone's three calls", () => {
     // `%2D` is `-` by URL rules (an encoded unreserved character), so Hono
     // routes it to the sign-in handler, which forwards the fixed path: the plain sign-in.
     expect((await post("/api/auth/sign%2Din/social", body)).status).toBe(200);
-    // A query string is dropped on the way to Better Auth: the plain sign-in happens.
-    const withQuery = await post("/api/auth/sign-in/social?callbackURL=https://evil.example/&disableRedirect=false", body);
+    // A query string is dropped on the way to Better Auth: the plain sign-in
+    // happens (with a fresh token: each signs in once).
+    const withQuery = await post("/api/auth/sign-in/social?callbackURL=https://evil.example/&disableRedirect=false", { provider: "apple", idToken: { token: await idToken() } });
     expect(withQuery.status).toBe(200);
     expect(withQuery.headers.get("location")).toBeNull();
     const bearer = withQuery.headers.get("set-auth-token")!;
@@ -1075,5 +1085,75 @@ describe("configuration locks (task 226)", () => {
     expect(await response.json()).toEqual(AUTH_UNAVAILABLE);
     expect(await rowCounts()).toEqual(before);
     expect((await askProbe({ authorization: "Bearer x.y" }, rotating)).status).toBe(503);
+  });
+});
+
+describe("each identity token signs in once (task 226)", () => {
+  const sessions = async () => (await db().select().from(session).all()).length;
+
+  it("a second sign-in with the same token is 401 token_used, hands out no session and leaves none behind", async () => {
+    mockApple();
+    const token = await idToken();
+    const first = await signIn(token);
+    expect(first.status).toBe(200);
+    const before = await rowCounts();
+    const again = await signIn(token);
+    expect(again.status).toBe(401);
+    expect(await again.json()).toEqual(AUTH_TOKEN_USED);
+    expect(again.headers.get("set-auth-token")).toBeNull();
+    expect(again.headers.get("cache-control")).toBe("no-store");
+    expect(await rowCounts()).toEqual(before);
+    // The first sign-in's session still works, and a new token signs in.
+    expect((await askProbe({ authorization: `Bearer ${first.headers.get("set-auth-token")!}` })).status).toBe(200);
+    expect((await signIn(await idToken())).status).toBe(200);
+  });
+
+  it("a token used at the same moment by several requests wins once", async () => {
+    mockApple();
+    // A returning user, so the first-sign-in race (tested above) is not in play.
+    expect((await signIn(await idToken())).status).toBe(200);
+    const token = await idToken();
+    const answers = await Promise.all([1, 2, 3].map(() => signIn(token)));
+    expect(answers.map((answer) => answer.status).sort()).toEqual([200, 401, 401]);
+    expect(await sessions()).toBe(2);
+  });
+
+  it("a sign-in refused for another reason does not use the token up: the retry works", async () => {
+    mockApple();
+    const raw = "n-0S6_WzA2Mj";
+    const token = await idToken(claims({ nonce: raw }));
+    expect((await signIn(token, testEnv(), { nonce: "a-different-nonce" })).status).toBe(401);
+    expect((await signIn(token, testEnv(), { nonce: raw })).status).toBe(200);
+  });
+
+  it("when the token cannot be recorded (D1 error) the sign-in is 500 with no session, and the same token works next time", async () => {
+    mockApple();
+    const lines = captureConsole();
+    const token = await idToken();
+    const failed = await signIn(token, testEnv({ DB: dbFailing(/INSERT INTO verification/i) }));
+    expect(failed.status).toBe(500);
+    expect(await failed.json()).toEqual(AUTH_SIGN_IN_FAILED);
+    expect(failed.headers.get("set-auth-token")).toBeNull();
+    expect(await sessions()).toBe(0);
+    expect(lines.join("\n")).toContain("auth: could not record a used identity token; sign-in refused");
+    expect(lines.join("\n")).not.toContain(token);
+    expect((await signIn(token)).status).toBe(200);
+  });
+
+  it("remembers a used token for longer than Better Auth accepts it, keyed by its hash, and clears expired marks only", async () => {
+    expect(USED_TOKEN_MEMORY_MS).toBeGreaterThan((60 * 60 + 60) * 1000);
+    mockApple();
+    const now = Date.now();
+    await db().insert(verification).values([
+      { id: `${USED_TOKEN_IDENTIFIER}:old`, identifier: USED_TOKEN_IDENTIFIER, value: "", expiresAt: new Date(now - 1000) },
+      { id: "someone-else", identifier: "other", value: "x", expiresAt: new Date(now - 1000) },
+    ]);
+    const token = await idToken();
+    expect((await signIn(token)).status).toBe(200);
+    const rows = await db().select().from(verification).all();
+    expect(rows.map((row) => row.id).sort()).toEqual([expect.stringMatching(new RegExp(`^${USED_TOKEN_IDENTIFIER}:[0-9a-f]{64}$`)), "someone-else"].sort());
+    const mark = rows.find((row) => row.identifier === USED_TOKEN_IDENTIFIER)!;
+    expect(JSON.stringify(mark)).not.toContain(token.split(".")[2]!);
+    expect(Math.abs(mark.expiresAt.getTime() - (now + USED_TOKEN_MEMORY_MS))).toBeLessThan(60_000);
   });
 });

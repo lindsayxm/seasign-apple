@@ -17,6 +17,11 @@
 // is the one credential. The rate limit (RATE_LIMIT_AUTH) and the 64 KB body
 // cap run before this, in src/app.ts.
 //
+// Each Apple identity token signs in once (task 226): after Better Auth has
+// verified it, its hash is recorded, and a second sign-in with the same token
+// is 401 `token_used`, its session removed. A phone that lost the answer to a
+// successful sign-in must ask Apple for a new token.
+//
 // Not in the OpenAPI spec: these are Better Auth's own endpoints.
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -99,10 +104,77 @@ authRoutes.post(SIGN_IN, async (c) => {
   const { token, nonce } = parsed.idToken;
   const body = JSON.stringify({ provider: "apple", idToken: nonce === undefined ? { token } : { token, nonce } });
   const response = await toBetterAuth(c, { path: SIGN_IN, method: "POST", body });
-  // A 200 means Better Auth verified this token in this request.
-  if (response.status === 200) await recordAppleEmail(c.env.DB, token);
+  if (response.status !== 200) return response;
+  // A 200 means Better Auth verified this token in this request and made a
+  // session. The token now counts as used; if it already was, or that cannot
+  // be recorded, the new session is removed and never handed out.
+  const used = await useIdentityToken(c.env.DB, token);
+  if (used !== "first") {
+    await removeSession(c.env.DB, response);
+    return used === "again" ? c.json(AUTH_TOKEN_USED, 401) : c.json(AUTH_SIGN_IN_FAILED, 500);
+  }
+  await recordAppleEmail(c.env.DB, token);
   return response;
 });
+
+/** The fixed answer for an identity token that has already signed in once. */
+export const AUTH_TOKEN_USED = { error: "token_used" as const, message: "This sign-in was already used; sign in with Apple again" };
+
+/** The fixed answer when a verified sign-in could not be recorded (a D1 error); trying again may work. */
+export const AUTH_SIGN_IN_FAILED = { error: "internal_error" as const, message: "Could not finish signing in; try again" };
+
+/** The `verification.identifier` of the rows that mark identity tokens as used. */
+export const USED_TOKEN_IDENTIFIER = "apple-id-token-used";
+
+/**
+ * How long a used token is remembered: longer than Better Auth accepts one
+ * (`iat` at most 1 hour old, 30 s of clock skew each way), so a remembered
+ * token has always stopped verifying before its row is cleared.
+ */
+export const USED_TOKEN_MEMORY_MS = 65 * 60 * 1000;
+
+/**
+ * Marks a verified identity token as used (task 226): Apple's token is good
+ * for an hour, and without this anyone holding a copy could make new
+ * sessions with it until then. The row's primary key is the token's SHA-256,
+ * so the insert either adds it (the first use) or changes nothing (a replay),
+ * in one statement; two simultaneous uses of one token cannot both win.
+ * Rows go in Better Auth's `verification` table, which the ID-token sign-in
+ * does not otherwise use; expired ones are cleared in the same batch.
+ * Called only after a 200, so a sign-in that failed for another reason (a
+ * race or a D1 error, which the phone retries once) leaves its token usable.
+ */
+async function useIdentityToken(db: D1Database, token: string): Promise<"first" | "again" | "failed"> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+  const id = `${USED_TOKEN_IDENTIFIER}:${[...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  const now = Date.now();
+  try {
+    const [, inserted] = await db.batch([
+      db.prepare("DELETE FROM verification WHERE identifier = ?1 AND expires_at < ?2").bind(USED_TOKEN_IDENTIFIER, now),
+      db
+        .prepare("INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at) VALUES (?1, ?2, '', ?3, ?4, ?4) ON CONFLICT (id) DO NOTHING")
+        .bind(id, USED_TOKEN_IDENTIFIER, now + USED_TOKEN_MEMORY_MS, now),
+    ]);
+    return inserted!.meta.changes === 1 ? "first" : "again";
+  } catch {
+    console.error("auth: could not record a used identity token; sign-in refused");
+    return "failed";
+  }
+}
+
+/**
+ * Deletes the session a refused sign-in made, found by the bare token in
+ * Better Auth's answer. If that fails the row is harmless: the phone never
+ * got the signed token, and the bare one is refused as a bearer.
+ */
+async function removeSession(db: D1Database, response: Response): Promise<void> {
+  try {
+    const { token } = (await response.json()) as { token?: unknown };
+    if (typeof token === "string" && token) await db.prepare("DELETE FROM session WHERE token = ?1").bind(token).run();
+  } catch {
+    console.error("auth: could not remove the session of a refused sign-in");
+  }
+}
 
 authRoutes.get(GET_SESSION, (c) => toBetterAuth(c, { path: GET_SESSION, method: "GET" }));
 
