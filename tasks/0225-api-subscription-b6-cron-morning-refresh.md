@@ -1,11 +1,11 @@
 ---
 id: 225
 title: API subscription B6: Cron morning refresh for subscribed accounts only
-status: review
+status: done
 owner: implementer-1
 depends_on: []
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T19:30:25Z
+updated: 2026-11-27T19:42:18Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 
 ## Acceptance criteria
 
-- [ ] Tests: an account without an active entitlement is skipped and costs no fetch
-- [ ] npm test and npx tsc --noEmit pass
+- [x] Tests: an account without an active entitlement is skipped and costs no fetch
+- [x] npm test and npx tsc --noEmit pass
 
 ## Relevant files
 
@@ -40,3 +40,7 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 - 2026-11-27T19:27:30Z [implementer-1] Verified: npx tsc --noEmit exit 0; npm test 'Test Files 29 passed (29)', 'Tests 2410 passed (2410)'; test/morning-refresh.test.ts 22 tests. Mutation check: loosening the expiry or state clause in the SQL fails the skip, parity and never-Apple tests. Local wrangler dev --test-scheduled: GET /cdn-cgi/local/scheduled?cron=*/30+10-16+*+*+* answered {outcome: ok}, logged 'morning-refresh: 0 sites, ...' and 'morning-refresh: 0 expired use marks cleared' (empty local D1). worker-configuration.d.ts unchanged by npm run cf-typegen (triggers add no binding). No migration, no route, spec unchanged. Not verifiable here: real CPU per run on Cloudflare (Free's 10 ms will end runs), real cron firing, KV/D1 daily counts in production.
 - 2026-11-27T19:27:30Z [implementer-1] status: in-progress → review
 - 2026-11-27T19:30:25Z [implementer-1] Advisor review: the mark DELETE now runs before the site refresh (a CPU kill during a parse on Free cannot be caught, so the cheap delete goes first); tests updated (order checked). wrangler.jsonc comment corrected: the cache stays warm through 10:00-17:00 UTC only with up to 12 distinct sites; with N sites each is refreshed every ceil(N/12) runs (warm 30 min of every ceil(N/12) x 30). D1 rows read: the page query sorts the whole eligible set before LIMIT, so each run reads rows in proportion to all synced sites of subscribers (14-28 queries a day, against Free's 5 million rows/day). Rerun: tsc exit 0; morning-refresh.test.ts 22 passed; full suite 2409 passed, 1 failed in test/account.test.ts (task 234's in-progress, uncommitted account.ts/account.test.ts edits by another implementer; a different account test failed on the rerun; nothing in #225 touches account).
+- 2026-11-27T19:41:27Z [implementer-1] criterion 1 met: Tests: an account without an active entitlement is skipped and costs no fetch
+- 2026-11-27T19:41:33Z [implementer-1] criterion 2 met: npm test and npx tsc --noEmit pass
+- 2026-11-27T19:41:39Z [implementer-1] review: PASS (reviewer, 2026-11-27). Reviewed HEAD 861c890 from a clean git archive export with a fresh npm ci. npx tsc --noEmit exit 0; npm test: Test Files 29 passed (29), Tests 2410 passed (2410). C1 verified: the skip test passes; changing the SQL (dropping state = 'active', turning expires_at > into >=, dropping revoked_at IS NULL) makes the skip and parity tests fail; a probe of 37 odd stored rows (text, real, blob and infinite expiries, seconds, revoked 0 or '' or blob, state case and spaces, blob state or product, unknown or __proto__ product, upgraded) found the SQL never looser or stricter than activeEntitlement. C2 verified as above. Hard rule held: a run issues only the mark DELETE and the site SELECT (statement log), imports only the entitlements.ts constants and site-reader.ts, and sends no auth headers. The DELETE uses <= against the read path's >, with a usable-clock guard; marks matter only on their own day and expire 2 days later, so the delete cannot race a live lookup. Cache entries equal the feed route's (same key, value and TTL); a private ?token= feed URL is absent from keys and logs. Measured worst case per run: 48 fetches, 6 in flight, 25 KV puts, 2 D1 statements. Low findings, none blocking: (1) raw rows, not distinct fetchable sites, fill the 12 slots, so one account's 50 http:// or respelled rows add about 4 runs to every cycle and a site can be fetched again on a later page (bounded delay, not starvation); (2) the task-225 entry in memory/architecture.md is stale: it says the mark delete runs after the refresh (it runs first since 4d4133f) and that the cache stays warm 10:00-17:00 UTC without the 12-site qualifier; (3) the schedule misses Alaska and Hawaii mornings; (4) a far-future but usable clock (e.g. 9e12) would clear live marks; the guard is the same as entitlements.ts and the source is Date.now(), so informational. The cross-user D1 read is an accepted exception to per-session scoping (it returns no user IDs). The Free-plan 10 ms CPU claim was not verified by me (no Cloudflare docs tool in this session).
+- 2026-11-27T19:42:18Z [lead] status: review → done
