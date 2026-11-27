@@ -97,7 +97,8 @@ export const DEFAULT_PULL_ROWS = 100;
 /**
  * The most bytes of row JSON one pull page carries (task 233): a page stops
  * before the row that would pass it, and always carries at least one row (a
- * single row is at most about 23 KB, see src/routes/sync.ts).
+ * single row is at most about 26 KB of JSON: a saved item at every field's
+ * cap, see src/routes/sync.ts).
  */
 export const MAX_PULL_PAGE_BYTES = 512 * 1024;
 /** Row IDs per in-batch lookup statement: with the user ID, 91 bound parameters (D1 allows 100 per statement). */
