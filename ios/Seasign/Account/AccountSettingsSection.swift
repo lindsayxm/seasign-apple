@@ -106,8 +106,8 @@ struct AccountSubscriptionRows: View {
                 .buttonStyle(.hudLink)
                 .disabled(account.busy != nil)
                 .settingsAction(.deleteAccount)
-            } else if account.note == .sessionEnded, !account.offersSignIn {
-                HUDNote(text: AccountNote.sessionEnded.text, warning: true)
+            } else if let note = account.note, note.isAboutEndedSession, !account.offersSignIn {
+                HUDNote(text: note.text, warning: true)
             }
             if let deletion = account.deletion {
                 HUDNote(text: AccountWords.deleted)

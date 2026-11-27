@@ -35,6 +35,21 @@ final class AccountStub: ClientTransport, CustomReflectable, @unchecked Sendable
     private let lock = NSLock()
     private var answers: [String: [Answer]] = [:]
     private var recorded: [Recorded] = []
+    /// Requests to these paths wait for `release()` (task 239).
+    private var heldPaths: Set<String> = []
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    func hold(_ path: String) { lock.withLock { _ = heldPaths.insert(path) } }
+    var waitingCount: Int { lock.withLock { held.count } }
+    func release() {
+        let waiting = lock.withLock {
+            heldPaths = []
+            let list = held
+            held = []
+            return list
+        }
+        for continuation in waiting { continuation.resume() }
+    }
 
     static let signIn = AuthClient.signInPath
     static let signOut = AuthClient.signOutPath
@@ -65,6 +80,11 @@ final class AccountStub: ClientTransport, CustomReflectable, @unchecked Sendable
             let next = queue.count > 1 ? queue.removeFirst() : queue[0]
             answers[path] = queue
             return next
+        }
+        if lock.withLock({ heldPaths.contains(path) }) {
+            await withCheckedContinuation { continuation in
+                lock.withLock { held.append(continuation) }
+            }
         }
         if answer.fails { throw URLError(.networkConnectionLost) }
         var fields = HTTPFields()
@@ -113,16 +133,41 @@ let samplePurchaseLink = PurchaseLink(
     appAccountToken: UUID(uuidString: "7D3C1F0A-2B4E-4C6D-8E9F-0A1B2C3D4E5F")!
 )
 
+/// A clock the account tests can move (the owed link's wait, task 239).
+final class AccountClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = Date(timeIntervalSince1970: 1_795_000_000)
+    var now: Date { lock.withLock { value } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { value = value.addingTimeInterval(seconds) } }
+}
+
+/// The purchase `StoreKitStorefront.currentPurchaseLink` would give, which a
+/// test can change (an upgrade in Apple's sheet, task 239).
+@MainActor
+final class PurchaseBox {
+    var link: PurchaseLink?
+    private(set) var reads = 0
+    init(_ link: PurchaseLink?) { self.link = link }
+    func read() -> PurchaseLink? {
+        reads += 1
+        return link
+    }
+}
+
 @MainActor
 struct AccountHarness {
     let account: AccountModel
     let stub: AccountStub
-    let store: InMemorySessionTokenStore
+    let store: any SessionTokenStore
+    /// The in-memory store under `store` (the same one unless `store` was given).
+    let memory: InMemorySessionTokenStore
     let apple: FakeAppleSignIn
     let subscription: TestSubscription
     let google: FakeAccountGoogle
     let appleUsers: InMemoryAppleUserStore
     let defaults: UserDefaults
+    let clock: AccountClock
+    let purchase: PurchaseBox
 
     init(
         _ standing: SubscriptionStanding = .ai,
@@ -130,16 +175,23 @@ struct AccountHarness {
         apple answers: [Result<AppleCredential, AppleSignInFailure>] = [.success(.sample(1)), .success(.sample(2))],
         link: PurchaseLink? = samplePurchaseLink,
         stub: AccountStub = AccountStub(),
-        store: InMemorySessionTokenStore? = nil
+        store: InMemorySessionTokenStore? = nil,
+        wrap: ((InMemorySessionTokenStore, UserDefaults) -> any SessionTokenStore)? = nil,
+        defaults given: UserDefaults? = nil
     ) {
         self.stub = stub
-        self.store = store ?? InMemorySessionTokenStore(token)
+        memory = store ?? InMemorySessionTokenStore(token)
         apple = FakeAppleSignIn(answers)
         subscription = TestSubscription(standing)
         google = FakeAccountGoogle()
         appleUsers = InMemoryAppleUserStore()
-        defaults = UserDefaults(suiteName: "seasign.tests.account." + UUID().uuidString)!
+        defaults = given ?? UserDefaults(suiteName: "seasign.tests.account." + UUID().uuidString)!
+        self.store = wrap?(memory, defaults) ?? memory
+        clock = AccountClock()
+        let purchase = PurchaseBox(link)
+        self.purchase = purchase
         let server = URL(string: "https://example.test")!
+        let clock = self.clock
         account = AccountModel(
             store: self.store,
             appleUsers: appleUsers,
@@ -147,9 +199,10 @@ struct AccountHarness {
             api: SeasignAPI(serverURL: server, transport: stub, keyNeedsHTTPS: true, session: self.store),
             apple: apple,
             subscription: subscription,
-            purchaseLink: { link },
+            purchaseLink: { purchase.read() },
             defaults: defaults,
-            retryDelay: .zero
+            retryDelay: .zero,
+            now: { clock.now }
         )
         account.google = google
     }
@@ -181,7 +234,7 @@ struct AccountHarness {
         #expect(h.subscription.reads == 1)
         #expect(h.apple.requests.isEmpty)
         #expect(h.stub.requests.isEmpty)
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         await h.account.purchaseCompleted()
         #expect(!h.account.showsSetup)
     }
@@ -235,7 +288,7 @@ struct AccountHarness {
         h.account.onSessionChange = { told += 1 }
         await h.account.signIn()
 
-        #expect(h.store.stored?.secret == AccountStub.bearer)
+        #expect(h.memory.stored?.secret == AccountStub.bearer)
         #expect(h.account.isSignedIn)
         #expect(told == 1)
         #expect(h.appleUsers.read() == AppleCredential.sample(1).userID)
@@ -272,14 +325,14 @@ struct AccountHarness {
         await h.account.signIn()
         #expect(stub.requests(AccountStub.signIn).count == 1)
         #expect(h.apple.requests.count == 1)
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(h.account.note == .tokenUsed)
         #expect(stub.requests(AccountStub.link).isEmpty)
         // The next attempt asks Apple for a new token.
         await h.account.signIn()
         let tokens = stub.requests(AccountStub.signIn).compactMap { ($0.json?["idToken"] as? [String: String])?["token"] }
         #expect(tokens == ["fake-identity-token-1", "fake-identity-token-2"])
-        #expect(h.store.stored?.secret == AccountStub.bearer)
+        #expect(h.memory.stored?.secret == AccountStub.bearer)
     }
 
     /// A 500 is retried once with the same token and nonce; a second 500 stops.
@@ -292,14 +345,14 @@ struct AccountHarness {
         #expect(signIns.count == 2)
         #expect(signIns[0].body == signIns[1].body)
         #expect(h.apple.requests.count == 1)
-        #expect(h.store.stored?.secret == AccountStub.bearer)
+        #expect(h.memory.stored?.secret == AccountStub.bearer)
 
         let twice = AccountStub()
         twice.answer(AccountStub.signIn, AccountStub.error(500, "internal_error"))
         let h2 = AccountHarness(stub: twice)
         await h2.account.signIn()
         #expect(twice.requests(AccountStub.signIn).count == 2)
-        #expect(h2.store.stored == nil)
+        #expect(h2.memory.stored == nil)
         #expect(h2.account.note == .signInRejected)
     }
 
@@ -319,7 +372,7 @@ struct AccountHarness {
             let h = AccountHarness(stub: stub)
             await h.account.signIn()
             #expect(stub.requests(AccountStub.signIn).count == 1, "\(note)")
-            #expect(h.store.stored == nil)
+            #expect(h.memory.stored == nil)
             #expect(h.account.note == note)
         }
     }
@@ -398,6 +451,8 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
             (AccountStub.linked, nil, false),
             (AccountStub.error(409, "already_linked"), .alreadyLinked, false),
             (AccountStub.error(422, "not_linkable"), .notLinkable, false),
+            // Task 239: a 400 would be refused again, so it is not owed.
+            (AccountStub.error(400, "invalid_request"), .notLinkable, false),
             (AccountStub.error(429, "rate_limited"), .linkLater, true),
             (AccountStub.error(503, "verification_unavailable"), .linkLater, true),
             (AccountStub.error(503, "auth_unavailable"), .linkLater, true),
@@ -414,7 +469,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
             #expect(h.account.linkOwed == owed, "\(answer.status)")
             #expect(h.defaults.bool(forKey: AccountModel.linkOwedKey) == owed)
             // 503 and the rest keep the session.
-            #expect(h.store.stored == .sample, "\(answer.status)")
+            #expect(h.memory.stored == .sample, "\(answer.status)")
             #expect(h.account.isSignedIn)
         }
     }
@@ -429,7 +484,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         h.account.onSessionChange = { told += 1 }
         await h.account.linkNow()
         await h.account.pushStop?.value
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(!h.account.isSignedIn)
         #expect(told == 1)
         #expect(h.google.stops == 1)
@@ -437,13 +492,15 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         #expect(!h.account.linkOwed)
     }
 
-    /// An owed link is tried again when the app opens, and on Try again.
+    /// An owed link is tried again when the app opens once its wait has
+    /// passed (task 239), and on Try again.
     @Test func anOwedLinkIsTriedAgain() async {
         let stub = AccountStub()
         stub.answer(AccountStub.link, AccountStub.error(503, "verification_unavailable"), AccountStub.linked)
         let h = AccountHarness(token: .sample, stub: stub)
         await h.account.purchaseCompleted()
         #expect(h.account.linkOwed)
+        h.clock.advance(AccountModel.firstLinkWait)
         await h.account.appBecameActive()
         #expect(stub.requests(AccountStub.link).count == 2)
         #expect(!h.account.linkOwed)
@@ -531,7 +588,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         h.account.onSessionChange = { told += 1 }
         await h.account.signOut()
         await h.account.pushStop?.value
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(!h.account.isSignedIn)
         #expect(told == 1)
         #expect(h.google.stops == 1)
@@ -546,7 +603,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         stub.answer(AccountStub.signOut, AccountStub.error(503, "auth_unavailable"))
         let h = AccountHarness(token: .sample, stub: stub)
         await h.account.signOut()
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
     }
 
     /// Removed under Settings > Apple Account > Sign in with Apple: signed
@@ -555,10 +612,10 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         let h = AccountHarness(token: .sample)
         h.appleUsers.save("000000.sample")
         await h.account.appBecameActive()
-        #expect(h.store.stored == .sample)
+        #expect(h.memory.stored == .sample)
         h.apple.state = .revoked
         await h.account.appBecameActive()
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(h.appleUsers.read() == nil)
     }
 }
@@ -586,7 +643,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         #expect(request.header("x-google-token") == "ya29.fake/google+token=")
         #expect(h.apple.requests.first?.wantsEmail == false)
 
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(told == 1)
         #expect(h.account.deletion == .init(appleAccessRevoked: false, subscriptionMayRenew: true))
         #expect(h.google.forgets == 1)
@@ -604,27 +661,30 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         let sent = stub.requests(AccountStub.account)
         #expect(sent.count == 2)
         #expect(sent[0].header("x-apple-authorization-code") == sent[1].header("x-apple-authorization-code"))
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(h.account.deletion == .init(appleAccessRevoked: false, subscriptionMayRenew: true))
         #expect(h.apple.requests.count == 1)
     }
 
-    /// 503 twice: not confirmed, the session kept. The person's next try
-    /// that gets a 401 reads it as deleted.
+    /// 503 twice: not confirmed, the session kept. Task 239: nothing of it
+    /// carries over, so the person's next, separate try that gets a 401 is
+    /// an ended session, not a deletion.
     @Test func twoUnconfirmedAttemptsKeepTheSession() async {
         let stub = AccountStub()
         stub.answer(AccountStub.account, AccountStub.error(503, "deletion_unavailable"))
         let h = AccountHarness(token: .sample, stub: stub)
         await h.account.deleteAccount()
         #expect(stub.requests(AccountStub.account).count == 2)
-        #expect(h.store.stored == .sample)
+        #expect(h.memory.stored == .sample)
         #expect(h.account.note == .deletionUnconfirmed)
         #expect(h.account.deletion == nil)
 
         stub.answer(AccountStub.account, AccountStub.error(401, "unauthorized"))
         await h.account.deleteAccount()
-        #expect(h.store.stored == nil)
-        #expect(h.account.deletion != nil)
+        #expect(stub.requests(AccountStub.account).count == 3)
+        #expect(h.memory.stored == nil)
+        #expect(h.account.deletion == nil)
+        #expect(h.account.note == .sessionEnded)
     }
 
     /// A 401 with no unconfirmed attempt before: the session ended, not
@@ -636,7 +696,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         await h.account.deleteAccount()
         await h.account.pushStop?.value
         #expect(stub.requests(AccountStub.account).count == 1)
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(h.account.deletion == nil)
         #expect(h.account.note == .sessionEnded)
         #expect(h.google.stops == 1)
@@ -650,7 +710,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
             let h = AccountHarness(token: .sample, stub: stub)
             await h.account.deleteAccount()
             #expect(stub.requests(AccountStub.account).count == 1)
-            #expect(h.store.stored == .sample)
+            #expect(h.memory.stored == .sample)
             #expect(h.account.note == note)
         }
     }
@@ -661,13 +721,13 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         let cancelled = AccountHarness(token: .sample, apple: [.failure(.cancelled)])
         await cancelled.account.deleteAccount()
         #expect(cancelled.stub.requests.isEmpty)
-        #expect(cancelled.store.stored == .sample)
+        #expect(cancelled.memory.stored == .sample)
 
         let failed = AccountHarness(token: .sample, apple: [.failure(.failed)])
         await failed.account.deleteAccount()
         let request = try #require(failed.stub.requests(AccountStub.account).first)
         #expect(request.header("x-apple-authorization-code") == nil)
-        #expect(failed.store.stored == nil)
+        #expect(failed.memory.stored == nil)
     }
 
     /// No device token known: none sent, and the channels are stopped by unwatch instead.
@@ -718,6 +778,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         )
         ai.setAppActive(true)
         h.account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
+        h.account.onAIRefusalMayBeStale = { [weak ai] in ai?.forgetServerRefusal() }
         ai.sessionEnded = { [weak account = h.account] in account?.sessionDidEnd() }
         return (h, ai)
     }
@@ -739,7 +800,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
     @Test func theBaseTierStillSendsNothing() async throws {
         let (h, ai) = try pair(.base, token: nil)
         await h.account.signIn()
-        #expect(h.store.stored != nil)
+        #expect(h.memory.stored != nil)
         await ai.searchNow()
         #expect(discover.count == 0)
     }
@@ -761,7 +822,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         stub.answer(path, AccountStub.error(401, "unauthorized"))
         let (h, ai) = try pair(token: .sample, stub: stub)
         if path == AccountStub.link { await h.account.linkNow() } else { await h.account.deleteAccount() }
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(!ai.isActive)
         await ai.searchNow()
         #expect(discover.count == 0)
@@ -800,7 +861,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         await ai.searchNow()
         #expect(discover.count == 1)
         await h.account.pushStop?.value
-        #expect(h.store.stored == nil)
+        #expect(h.memory.stored == nil)
         #expect(!h.account.isSignedIn)
         #expect(h.google.stops == 1)
         await ai.searchNow()

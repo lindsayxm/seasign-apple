@@ -53,7 +53,11 @@ import SwiftData
 ///   tier (free, lapsed, the 2.99 tier; the hard rule stops AI then
 ///   anyway), so a renewal or an upgrade that follows, in this run or a
 ///   later one, is not locked out by an old refusal. A read that says the
-///   AI tier clears nothing: the 403 came while the phone said so.
+///   AI tier clears nothing: the 403 came while the phone said so. Since
+///   task 239 also cleared by a new sign-in and by a subscription link the
+///   server answers active on the AI tier (`forgetServerRefusal`, from the
+///   account): that only forgets the refusal; the four checks above and
+///   the server still decide every search.
 @MainActor
 @Observable
 final class AISearchModel {
@@ -129,7 +133,7 @@ final class AISearchModel {
     init(
         api: SeasignAPI? = nil,
         context: ModelContext,
-        sessionStore: any SessionTokenStore = KeychainSessionTokenStore(),
+        sessionStore: any SessionTokenStore = SessionTokenStores.app,
         feed: FeedModel,
         subscription: any SubscriptionSource,
         now: @escaping @Sendable () -> Date = { Date() },
@@ -373,6 +377,15 @@ final class AISearchModel {
     /// run or after a relaunch, is then not locked out by the old refusal.
     /// A read that says the AI tier (a first read after a relaunch
     /// included) clears nothing: the 403 came while the phone said so.
+    /// The account says a remembered 403 may be stale (task 239): a new
+    /// sign-in, or a link the server answered active on the AI tier. Only
+    /// the refusal goes; nothing is turned on and nothing is sent here.
+    func forgetServerRefusal() {
+        guard !isFrozen else { return }
+        setServerRefusal(nil)
+        updateVisibility()
+    }
+
     private func judged(_ access: SubscriptionAccess) {
         if serverRefusal != nil, access.state != .unknown, !AIRule.mayRun(access) {
             setServerRefusal(nil)

@@ -179,7 +179,7 @@ struct SeasignApp: App {
             let ai = sample.ai ?? (showAI
                 ? AISearchModel.debugFallback(feed: sample.feed, context: container.mainContext, subscription: aiSubscription)
                 : AISearchModel(context: container.mainContext, feed: sample.feed, subscription: aiSubscription, zone: zone))
-            // `-debugAccount signedIn|signedOut|setupSheet|deleted`: a frozen
+            // `-debugAccount signedIn|signedOut|setupSheet|deleted|endedUnconfirmed`: a frozen
             // account sample (a fake session in memory, Subscribed on the AI
             // tier, no Apple sheet, nothing sent); `setupSheet` opens the
             // sheet offered after a purchase (Settings must be open:
@@ -193,7 +193,8 @@ struct SeasignApp: App {
                     signedIn: named == "signedIn",
                     confirmingDeletion: defaults.bool(forKey: "debugAccountDelete"),
                     showingSetup: named == "setupSheet",
-                    deleted: named == "deleted"
+                    deleted: named == "deleted",
+                    endedUnconfirmed: named == "endedUnconfirmed"
                 )
             } else {
                 account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
@@ -234,6 +235,7 @@ struct SeasignApp: App {
         )
         account.google = google
         account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
+        account.onAIRefusalMayBeStale = { [weak ai] in ai?.forgetServerRefusal() }
         ai.sessionEnded = { [weak account] in account?.sessionDidEnd() }
         subscription.gate.afterPurchase = { [weak account] in await account?.purchaseCompleted() }
         wireGooglePush(subscription: subscription.real, account: account, google: google)

@@ -108,21 +108,24 @@ struct TodayView: View {
         }
         #endif
         .task {
+            // Only while the scene is active: the app has the
+            // remote-notification background mode, and a launch for a push
+            // can put this scene up in the background (task 238). Nothing
+            // here is wanted in the background (task 239: the feed included;
+            // a push launch is for Google Calendar only). If the scene is
+            // not active yet, the change to active below does all of it.
+            ai.setAppActive(scenePhase == .active)
+            guard scenePhase == .active else { return }
             // Headlines at launch and on return to the foreground only (at
             // most every 15 minutes, see `FeedModel.refreshInterval`), not on
             // the minute loop below.
             Task { await feed.refresh() }
             // AI search on the same cadence, in its own task: a slow or
             // failing search never holds up or blanks the followed sites.
-            // It sends nothing unless AI search is on and a search is due,
-            // and only while the scene is active: the app has the
-            // remote-notification background mode, and a launch for a push
-            // can put this scene up in the background (task 238). If the
-            // scene is not active yet, the change to active below searches.
-            ai.setAppActive(scenePhase == .active)
-            if scenePhase == .active {
-                Task { await ai.refreshIfDue() }
-            }
+            // It sends nothing unless AI search is on and a search is due.
+            // Apple is asked first whether the sign-in still stands (task
+            // 239), so a revoked Sign in with Apple sends no search.
+            Task { await ForegroundSteps.run(account: account, ai: ai) }
         }
         // Refresh at launch, then whenever the sky (10 minutes) or the
         // pasted-link events (5 minutes, `EventsModel.refreshInterval`)
@@ -188,15 +191,15 @@ struct TodayView: View {
                 // could not be read at launch (before the first unlock) may
                 // be readable now.
                 ai.refreshSessionStatus()
-                Task { await ai.refreshIfDue() }
+                // Apple is asked whether the sign-in still stands, THEN AI
+                // search runs (task 239: a revoked Sign in with Apple sends
+                // no search), beside a purchase still to be linked (task 14).
+                Task { await ForegroundSteps.run(account: account, ai: ai) }
                 // Google push channels with under two days left are replaced.
                 google.appOpened()
                 // The subscription is read again (a renewal StoreKit had not
                 // reported yet, or a purchase made elsewhere).
                 Task { await gate.refreshSubscription() }
-                // The account: Apple is asked whether the sign-in still
-                // stands, and a purchase still to be linked is linked (task 14).
-                Task { await account.appBecameActive() }
             }
         }
         // Events are asked for in the zip's time zone; when that changes (a

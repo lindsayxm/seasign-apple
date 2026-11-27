@@ -44,22 +44,35 @@ protocol AccountGoogleHooks: AnyObject {
 ///   and `signIn()` reads the subscription again before it shows Apple's
 ///   sheet: never without a subscription.
 /// - Each attempt asks Apple for a new identity token and sends it with a
-///   random nonce. `token_used` is never retried; a 500 (and a 401 that is
-///   not `token_used`) is retried once with the same token; 503, 429 and no
-///   answer stop with a note (a token whose answer was lost is never sent
-///   again).
+///   random nonce. `token_used` is never retried; a 500 is retried once with
+///   the same token (task 236: the token is still unused); any other 401,
+///   503, 429 and no answer stop with a note (a token whose answer was lost
+///   is never sent again; task 239: a plain 401 is not retried, it gains
+///   nothing and spends the 20-a-minute auth budget).
 /// - The bearer is the sign-in's `set-auth-token`, kept only in the
 ///   Keychain store (`SessionTokenStore`); it never reaches a log, a
-///   message or SwiftData.
-/// - After sign-in, and after every purchase, upgrade or restore while
-///   signed in, the purchase is linked (`POST /v1/subscription/link`). A
-///   link that could not be made now (503, 429, no answer) is owed and
-///   tried again when the app opens or on Try again.
+///   message or SwiftData. A token the Keychain will not delete is retired
+///   (`RetiringSessionTokenStore`), so it is never sent again.
+/// - After sign-in, after every purchase, upgrade or restore while signed
+///   in, and when a subscription read that lands shows a current
+///   transaction or product other than the one last linked (an upgrade in
+///   Apple's Manage Subscription sheet; task 239), the purchase is linked
+///   (`POST /v1/subscription/link`): one attempt per change. A link that
+///   could not be made now (503, 500, 429, no answer) is owed and tried
+///   again when the app opens, but not before its wait (15 minutes,
+///   doubling to 6 hours; a 429's own wait if longer); Try again does not
+///   wait. A 400, 409 or 422 settles it: not tried again for that purchase.
 /// - Only a 401 ends the session; 503 anywhere keeps it.
+/// - Apple saying the sign-in was revoked ends the session on this phone at
+///   once, whatever else is running (task 239).
 /// - Deletion asks Sign in with Apple once more for a fresh authorization
 ///   code and sends it with this phone's device token and Google token.
-///   A 503 or no answer is tried once more with the same code; a 401 after
-///   that means the account is gone.
+///   A 503 or no answer is tried once more with the same code. A 401 on
+///   that retry means the account is gone only when the first answer was
+///   503 `deletion_unavailable` or no answer at all (task 239): after
+///   `auth_unavailable` nothing was deleted, so it is an ended session; a
+///   503 whose code cannot be read is never read as a deletion. Nothing of
+///   this outlives the tap.
 @MainActor
 @Observable
 final class AccountModel {
@@ -93,6 +106,12 @@ final class AccountModel {
     /// however it was noticed (an action, the app becoming active, Settings
     /// opening): Google push's permit (task 238, `SeasignApp.wireGooglePush`).
     @ObservationIgnored var onSessionStatusChange: (@MainActor (SessionStatus) -> Void)?
+    /// Called after a new sign-in, and after a link whose answer says the
+    /// subscription is active on the AI tier (task 239): AI search forgets
+    /// a remembered 403 (`AISearchModel.forgetServerRefusal`). It turns
+    /// nothing on: the hard rule's four checks and the server still decide
+    /// every search.
+    @ObservationIgnored var onAIRefusalMayBeStale: (@MainActor () -> Void)?
 
     @ObservationIgnored private let store: any SessionTokenStore
     @ObservationIgnored private let appleUsers: any AppleUserStore
@@ -107,13 +126,15 @@ final class AccountModel {
     @ObservationIgnored private let defaults: UserDefaults
     /// The wait before deletion's one retry.
     @ObservationIgnored private let retryDelay: Duration
-    /// The last deletion attempt was not confirmed (503 or no answer): a
-    /// 401 now means the account is gone. Memory only.
-    @ObservationIgnored private(set) var deletionUnconfirmed = false
+    /// The clock the owed link's wait is judged against.
+    @ObservationIgnored private let now: @Sendable () -> Date
     /// Set for the DEBUG samples: nothing is ever sent or shown by Apple.
     @ObservationIgnored private(set) var isFrozen = false
     /// The last unwatch started by an ended session, for tests to wait on.
     @ObservationIgnored private(set) var pushStop: Task<Void, Never>?
+    /// The last link started because a subscription read showed a new
+    /// purchase (task 239), for tests to wait on.
+    @ObservationIgnored private(set) var changeLink: Task<Void, Never>?
     #if DEBUG
     /// DEBUG sample only (`-debugAccountDelete YES`): Settings shows the
     /// deletion confirmation as soon as the Subscription section appears.
@@ -121,11 +142,31 @@ final class AccountModel {
     #endif
 
     static let linkOwedKey = "accountLinkOwed"
+    /// When an owed link may be tried again on its own (a `Date`).
+    static let linkRetryAtKey = "accountLinkRetryAt"
+    /// Owed-link failures in a row.
+    static let linkFailuresKey = "accountLinkFailures"
+    /// The purchase whose link was last settled (answered 200, 409, 422 or
+    /// 400, or not sendable): `PurchaseLink.linkKey`, its transaction ID and
+    /// product ID. Never the purchase token.
+    static let linkSettledKey = "accountLinkSettled"
+    /// The purchase whose link was last attempted (`PurchaseLink.linkKey`).
+    static let linkAttemptedKey = "accountLinkAttempted"
+
+    static let firstLinkWait: TimeInterval = 15 * 60
+    static let longestLinkWait: TimeInterval = 6 * 60 * 60
+
+    /// The wait after `failures` owed-link failures in a row: 15 minutes,
+    /// then 30, 1 hour, 2, 4, and 6 hours from then on.
+    static func linkWait(afterFailures failures: Int) -> TimeInterval {
+        let doublings = min(max(failures, 1) - 1, 10)
+        return min(firstLinkWait * Double(1 << doublings), longestLinkWait)
+    }
 
     /// `api` must read `store` (the app passes neither: both are the
     /// Keychain's).
     init(
-        store: any SessionTokenStore = KeychainSessionTokenStore(),
+        store: any SessionTokenStore = SessionTokenStores.app,
         appleUsers: any AppleUserStore = KeychainAppleUserStore(),
         auth: AuthClient = AuthClient(),
         api: SeasignAPI? = nil,
@@ -133,7 +174,8 @@ final class AccountModel {
         subscription: any SubscriptionSource,
         purchaseLink: @escaping @MainActor () async -> PurchaseLink?,
         defaults: UserDefaults = .standard,
-        retryDelay: Duration = .seconds(2)
+        retryDelay: Duration = .seconds(2),
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.store = store
         self.appleUsers = appleUsers
@@ -144,8 +186,12 @@ final class AccountModel {
         self.purchaseLink = purchaseLink
         self.defaults = defaults
         self.retryDelay = retryDelay
+        self.now = now
         linkOwed = defaults.bool(forKey: Self.linkOwedKey)
         readSession()
+        subscription.whenJudged { [weak self] access in
+            self?.subscriptionJudged(access)
+        }
     }
 
     // MARK: Reading
@@ -190,17 +236,57 @@ final class AccountModel {
         defaults.set(owed, forKey: Self.linkOwedKey)
     }
 
+    /// When an owed link may be tried again on its own; nil is now.
+    var linkRetryAt: Date? {
+        defaults.object(forKey: Self.linkRetryAtKey) as? Date
+    }
+
+    var linkFailuresInARow: Int {
+        defaults.integer(forKey: Self.linkFailuresKey)
+    }
+
+    /// A link failed for now: owed, and not tried again on its own before
+    /// the wait (at least `atLeast` seconds, a 429's `Retry-After`).
+    private func linkFailed(atLeast seconds: TimeInterval = 0) {
+        setLinkOwed(true)
+        let failures = linkFailuresInARow + 1
+        defaults.set(failures, forKey: Self.linkFailuresKey)
+        let wait = max(Self.linkWait(afterFailures: failures), seconds)
+        defaults.set(now().addingTimeInterval(wait), forKey: Self.linkRetryAtKey)
+        note = .linkLater
+    }
+
+    /// The link for `key` has its answer (or cannot be sent): not owed, and
+    /// not tried again for that purchase.
+    private func linkSettled(_ key: String?) {
+        setLinkOwed(false)
+        resetLinkWait()
+        if let key { defaults.set(key, forKey: Self.linkSettledKey) }
+    }
+
+    private func resetLinkWait() {
+        defaults.removeObject(forKey: Self.linkRetryAtKey)
+        defaults.removeObject(forKey: Self.linkFailuresKey)
+    }
+
     // MARK: After a purchase
 
     /// A purchase, an upgrade or a restore has just been confirmed
     /// Subscribed (`UpgradeModel`, never for a debug state). Signed in: the
-    /// purchase is linked. Signed out: Sign in with Apple is offered.
+    /// purchase is linked. Signed out: Sign in with Apple is offered, also
+    /// after a deletion on this phone (task 239: the person has just paid
+    /// again, so the notes of the old deletion go).
     func purchaseCompleted() async {
         guard !isFrozen else { return }
+        if deletion != nil { deletion = nil }
         switch readSession() {
         case .present:
             setLinkOwed(true)
-            guard busy == nil else { return }
+            guard busy == nil else {
+                // A new purchase does not wait out an older failure's wait.
+                resetLinkWait()
+                return
+            }
             busy = .linking
             await performLink()
             busy = nil
@@ -246,9 +332,9 @@ final class AccountModel {
             return
         }
         var answer = await auth.signIn(identityToken: identityToken, nonce: nonce.raw)
-        if answer == .failed || answer == .rejected {
-            // The token is still unused after these two (task 236): once more
-            // with the same token, never more.
+        if answer == .failed {
+            // A 500 left the token unused (task 236): once more with the same
+            // token, never more. A plain 401 is not retried (task 239).
             answer = await auth.signIn(identityToken: identityToken, nonce: nonce.raw)
         }
         switch answer {
@@ -263,10 +349,11 @@ final class AccountModel {
                 return
             }
             appleUsers.save(credential.userID)
-            deletionUnconfirmed = false
             showsSetup = false
             setLinkOwed(true)
             sessionChanged()
+            // A new session: a 403 remembered from before it may be stale.
+            onAIRefusalMayBeStale?()
             await performLink()
         case .tokenUsed:
             note = .tokenUsed
@@ -283,7 +370,7 @@ final class AccountModel {
 
     // MARK: Link
 
-    /// Try again under a link that could not be made.
+    /// Try again under a link that could not be made: does not wait.
     func linkNow() async {
         guard !isFrozen, busy == nil, readSession() == .present else { return }
         busy = .linking
@@ -291,34 +378,56 @@ final class AccountModel {
         busy = nil
     }
 
-    /// `POST /v1/subscription/link` with the current purchase. Nothing is
-    /// sent without a purchase or without its purchase token. What the
-    /// server answers about the subscription never turns anything on.
-    private func performLink() async {
-        guard let link = await purchaseLink() else {
+    /// An owed link, tried on its own (the app opening) only once its wait
+    /// has passed.
+    func linkIfDue() async {
+        guard !isFrozen, linkOwed, readSession() == .present else { return }
+        if let retryAt = linkRetryAt, now() < retryAt { return }
+        await linkNow()
+    }
+
+    /// `POST /v1/subscription/link` with the current purchase (or `given`,
+    /// read just before). Nothing is sent without a purchase or without its
+    /// purchase token. What the server answers about the subscription never
+    /// turns anything on; an answer that it is active on the AI tier only
+    /// lets AI search forget a remembered 403.
+    private func performLink(_ given: PurchaseLink? = nil) async {
+        let found: PurchaseLink?
+        if let given { found = given } else { found = await purchaseLink() }
+        guard let link = found else {
             // No active purchase on this Apple Account: nothing to link.
             setLinkOwed(false)
+            resetLinkWait()
             return
         }
         guard let token = link.appAccountToken else {
             // Bought outside the app: the server refuses it, so it is not sent.
-            setLinkOwed(false)
+            linkSettled(link.linkKey)
             note = .notLinkable
             return
         }
-        switch await api.linkSubscription(transactionID: link.transactionID, appAccountToken: token) {
-        case .linked:
-            setLinkOwed(false)
+        defaults.set(link.linkKey, forKey: Self.linkAttemptedKey)
+        let answer = await api.linkSubscription(transactionID: link.transactionID, appAccountToken: token)
+        // The session may have ended meanwhile (Apple said the sign-in was
+        // revoked): what this answer says is no longer this session's.
+        guard answer == .sessionEnded || readSession() == .present else { return }
+        switch answer {
+        case .linked(let aiActive):
+            linkSettled(link.linkKey)
             if note?.isAboutLinking == true { note = nil }
+            if aiActive { onAIRefusalMayBeStale?() }
         case .alreadyLinked:
-            setLinkOwed(false)
+            linkSettled(link.linkKey)
             note = .alreadyLinked
-        case .notLinkable:
-            setLinkOwed(false)
+        case .notLinkable, .invalidRequest:
+            // The same request would be refused again (task 239: a 400 is
+            // not retried on every foreground).
+            linkSettled(link.linkKey)
             note = .notLinkable
-        case .rateLimited, .unavailable:
-            setLinkOwed(true)
-            note = .linkLater
+        case .rateLimited(let seconds):
+            linkFailed(atLeast: TimeInterval(seconds))
+        case .unavailable:
+            linkFailed()
         case .sessionEnded:
             sessionDidEnd()
         case .signedOut:
@@ -326,19 +435,55 @@ final class AccountModel {
         }
     }
 
+    /// After every subscription read that lands (task 239): signed in and
+    /// Subscribed, a current purchase other than the one last linked (an
+    /// upgrade made in Apple's Manage Subscription sheet never reaches
+    /// `purchaseCompleted`; a renewal is a new transaction too) is linked,
+    /// once per purchase. A failed attempt is then owed and waits like any
+    /// other; a read meanwhile sends nothing more.
+    private func subscriptionJudged(_ access: SubscriptionAccess) {
+        guard !isFrozen, busy == nil, access.state == .subscribed, sessionStatus == .present else { return }
+        changeLink = Task { [weak self] in await self?.linkIfPurchaseChanged() }
+    }
+
+    private func linkIfPurchaseChanged() async {
+        guard let link = await purchaseLink() else { return }
+        let key = link.linkKey
+        guard key != defaults.string(forKey: Self.linkSettledKey),
+              key != defaults.string(forKey: Self.linkAttemptedKey),
+              busy == nil, readSession() == .present
+        else { return }
+        busy = .linking
+        setLinkOwed(true)
+        await performLink(link)
+        busy = nil
+    }
+
     // MARK: The app opens
 
-    /// The app came to the foreground: the Keychain is read again, Apple is
-    /// asked whether the sign-in still stands, and an owed link is tried.
+    /// The app came to the foreground: Apple is asked whether the sign-in
+    /// still stands, then an owed link whose wait has passed is tried.
+    /// Today runs the two apart (`ForegroundSteps`), with AI search between.
     func appBecameActive() async {
-        guard !isFrozen else { return }
-        guard readSession() == .present else { return }
-        if let userID = appleUsers.read(), await apple.credentialState(userID: userID) == .revoked {
-            // Removed under Settings > Apple Account > Sign in with Apple.
-            await signOut()
-            return
-        }
-        if linkOwed { await linkNow() }
+        await checkAppleSignIn()
+        await linkIfDue()
+    }
+
+    /// Asks Apple whether the sign-in still stands. Revoked (removed under
+    /// Settings > Apple Account > Sign in with Apple) or not found: the
+    /// token leaves the Keychain at once, even while another action runs
+    /// (task 239), so nothing is sent with it from now on; then the server
+    /// is told, best effort.
+    func checkAppleSignIn() async {
+        guard !isFrozen, readSession() == .present, let userID = appleUsers.read() else { return }
+        guard await apple.credentialState(userID: userID) == .revoked, readSession() == .present else { return }
+        let token = store.current()
+        try? store.delete()
+        forgetAccount()
+        note = nil
+        sessionChanged()
+        stopPush()
+        if let token, readSession() != .present { await auth.signOut(token) }
     }
 
     // MARK: Sign out and ended sessions
@@ -379,6 +524,9 @@ final class AccountModel {
     private func forgetAccount() {
         appleUsers.delete()
         setLinkOwed(false)
+        resetLinkWait()
+        defaults.removeObject(forKey: Self.linkSettledKey)
+        defaults.removeObject(forKey: Self.linkAttemptedKey)
     }
 
     private func stopPush() {
@@ -410,33 +558,56 @@ final class AccountModel {
         }
         let device = google?.accountDeviceToken
         let googleToken = await google?.accountGoogleToken()
+        // Both only for this tap (task 239): a later, separate tap starts
+        // with neither, and nothing of them is kept.
+        // The first answer was 503 `deletion_unavailable` or no answer: the
+        // deletion may have gone through, so a 401 on the retry means it did.
+        var mayHaveDeleted = false
+        // Some answer left it unknown whether anything was deleted (a 503
+        // whose code cannot be read, or the above): never "deleted" without
+        // proof, and never "nothing happened" either.
+        var inDoubt = false
         var answer = await api.deleteAccount(appleCode: code, deviceToken: device, googleToken: googleToken)
-        if answer == .unconfirmed || answer == .noAnswer {
-            // It may have gone through with only the answer lost: once more,
-            // with the same code (the server spends it only after deleting).
-            deletionUnconfirmed = true
+        switch answer {
+        case .unconfirmed, .noAnswer:
+            mayHaveDeleted = true
+            inDoubt = true
+        case .unclear:
+            inDoubt = true
+        default:
+            break
+        }
+        if [.unconfirmed, .noAnswer, .notChecked, .unclear].contains(answer) {
+            // Once more, with the same code (the server spends it only after
+            // deleting). After `auth_unavailable` nothing was deleted; the
+            // retry is only another try.
             try? await Task.sleep(for: retryDelay)
             answer = await api.deleteAccount(appleCode: code, deviceToken: device, googleToken: googleToken)
+            if [.unconfirmed, .noAnswer, .unclear].contains(answer) { inDoubt = true }
         }
         switch answer {
         case .deleted(let revoked, let mayRenew):
             finishDeletion(DeletionResult(appleAccessRevoked: revoked, subscriptionMayRenew: mayRenew), deviceSent: device != nil)
         case .sessionEnded:
-            if deletionUnconfirmed {
-                // After an unconfirmed attempt a 401 means it is gone; what
-                // Apple and the subscription said is not known, so both
-                // notes show.
+            if mayHaveDeleted {
+                // After `deletion_unavailable` or a lost answer a 401 means
+                // it is gone; what Apple and the subscription said is not
+                // known, so both notes show.
                 finishDeletion(DeletionResult(appleAccessRevoked: false, subscriptionMayRenew: true), deviceSent: device != nil)
             } else {
+                // The session ended (it may simply have expired). After a
+                // 503 whose code was unreadable the deletion is not known.
                 sessionDidEnd()
+                if inDoubt { note = .signedOutDeletionUnconfirmed }
             }
-        case .unconfirmed, .noAnswer:
-            deletionUnconfirmed = true
+        case .unconfirmed, .noAnswer, .unclear:
             note = .deletionUnconfirmed
+        case .notChecked:
+            note = inDoubt ? .deletionUnconfirmed : .unavailable
         case .rateLimited:
-            note = .tooManyTries
+            note = inDoubt ? .deletionUnconfirmed : .tooManyTries
         case .failed:
-            note = .deletionFailed
+            note = inDoubt ? .deletionUnconfirmed : .deletionFailed
         case .signedOut:
             readSession()
         }
@@ -445,7 +616,6 @@ final class AccountModel {
     private func finishDeletion(_ result: DeletionResult, deviceSent: Bool) {
         try? store.delete()
         forgetAccount()
-        deletionUnconfirmed = false
         deletion = result
         note = nil
         showsSetup = false
@@ -467,8 +637,16 @@ final class AccountModel {
     /// `showingSetup`: the sheet offered after a purchase is open
     /// (`-debugAccount setupSheet`); `deleted`: the notes after a deletion
     /// whose revocation failed and whose subscription may renew
-    /// (`-debugAccount deleted`).
-    static func sample(signedIn: Bool, confirmingDeletion: Bool = false, showingSetup: Bool = false, deleted: Bool = false) -> AccountModel {
+    /// (`-debugAccount deleted`); `endedUnconfirmed`: signed out by a 401
+    /// during a deletion whose outcome is not known (`-debugAccount
+    /// endedUnconfirmed`, task 239).
+    static func sample(
+        signedIn: Bool,
+        confirmingDeletion: Bool = false,
+        showingSetup: Bool = false,
+        deleted: Bool = false,
+        endedUnconfirmed: Bool = false
+    ) -> AccountModel {
         let subscription = SubscriptionModel(store: FixedSubscriptionStore(standing: .ai))
         subscription.start()
         let model = AccountModel(
@@ -485,6 +663,7 @@ final class AccountModel {
         model.debugShowsDeletionConfirmation = confirmingDeletion
         if deleted { model.deletion = DeletionResult(appleAccessRevoked: false, subscriptionMayRenew: true) }
         model.showsSetup = showingSetup && !deleted
+        if endedUnconfirmed { model.note = .signedOutDeletionUnconfirmed }
         return model
     }
     #endif
@@ -506,6 +685,9 @@ enum AccountNote: Equatable, Sendable {
     case notSignedOut
     case deletionUnconfirmed
     case deletionFailed
+    /// A 401 ended the session during a deletion whose outcome is not known
+    /// (task 239).
+    case signedOutDeletionUnconfirmed
 
     var text: String {
         switch self {
@@ -523,7 +705,14 @@ enum AccountNote: Equatable, Sendable {
         case .notSignedOut: AccountWords.notSignedOut
         case .deletionUnconfirmed: AccountWords.deletionUnconfirmed
         case .deletionFailed: AccountWords.deletionFailed
+        case .signedOutDeletionUnconfirmed: AccountWords.signedOutDeletionUnconfirmed
         }
+    }
+
+    /// Said once the person is signed out (shown even where the signed-in
+    /// rows are gone).
+    var isAboutEndedSession: Bool {
+        self == .sessionEnded || self == .signedOutDeletionUnconfirmed
     }
 
     /// Shown under the link's Try again.
@@ -581,6 +770,30 @@ enum AccountWords {
     static let notSignedOut = "You couldn't be signed out on this iPhone. Try again."
     static let deletionUnconfirmed = "We couldn't confirm that your account was deleted. Try again."
     static let deletionFailed = "Your account couldn't be deleted right now. Try again."
+    /// Task 239: the implementer's draft for the user to approve.
+    static let signedOutDeletionUnconfirmed = "You've been signed out. We couldn't confirm that your account was deleted."
+}
+
+extension PurchaseLink {
+    /// What the account remembers of a linked purchase (task 239): its
+    /// transaction ID and product ID. Never the purchase token.
+    var linkKey: String { "\(transactionID):\(productID)" }
+}
+
+/// What Today does when the scene becomes active (and at launch while it is
+/// active), in this order (task 239): Apple is asked whether the sign-in
+/// still stands, so a person who removed Sign in with Apple is signed out
+/// before any search; then the Keychain is read again for AI search and its
+/// automatic search runs, beside the owed link.
+@MainActor
+enum ForegroundSteps {
+    static func run(account: AccountModel, ai: AISearchModel) async {
+        await account.checkAppleSignIn()
+        ai.refreshSessionStatus()
+        async let search: Void = ai.refreshIfDue()
+        async let link: Void = account.linkIfDue()
+        _ = await (search, link)
+    }
 }
 
 #if DEBUG

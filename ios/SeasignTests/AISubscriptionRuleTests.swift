@@ -22,6 +22,11 @@ final class TestSubscription: SubscriptionSource {
         access = SubscriptionAccess(standing: standing, isSignedIn: false)
     }
 
+    /// What the next reads answer (task 239).
+    func set(_ standing: SubscriptionStanding) {
+        access = SubscriptionAccess(standing: standing, isSignedIn: false)
+    }
+
     func refresh() async -> SubscriptionAccess {
         reads += 1
         for handler in handlers { handler(access) }

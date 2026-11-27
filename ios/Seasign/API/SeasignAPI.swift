@@ -64,7 +64,7 @@ struct SeasignAPI: Sendable {
         serverURL: URL = SeasignAPI.defaultServerURL,
         transport: any ClientTransport = SeasignAPI.defaultTransport,
         keyNeedsHTTPS: Bool = SeasignAPI.keyNeedsHTTPSByDefault,
-        session: any SessionTokenStore = KeychainSessionTokenStore()
+        session: any SessionTokenStore = SessionTokenStores.app
     ) {
         self.serverURL = serverURL
         self.keyNeedsHTTPS = keyNeedsHTTPS
@@ -643,19 +643,23 @@ struct SeasignAPI: Sendable {
     /// How `POST /v1/subscription/link` ended. Payload-free: the request
     /// carries the session token and the purchase token.
     enum LinkAnswer: Equatable, Sendable {
-        /// 200: the subscription belongs to this account. What the server
-        /// recorded (active, tier) is not used to turn anything on.
-        case linked
+        /// 200: the subscription belongs to this account. `aiActive`: the
+        /// server recorded it active on the AI tier (false when the body
+        /// could not be read). It never turns anything on; it only lets the
+        /// phone forget an old AI refusal (task 239).
+        case linked(aiActive: Bool)
         /// 409 `already_linked`: it belongs to another Seasign account.
         case alreadyLinked
         /// 422 `not_linkable`.
         case notLinkable
+        /// 400 `invalid_request`: the same request would be refused again.
+        case invalidRequest
         /// 429: wait this many seconds.
         case rateLimited(Int)
         /// 401: the session has ended.
         case sessionEnded
-        /// 503 (any code), 500, 400, an unreadable answer or no answer:
-        /// try again later. Never a lapse, never signed out.
+        /// 503 (any code), 500, an unreadable answer or no answer: try
+        /// again later. Never a lapse, never signed out.
         case unavailable
         /// No session token on this phone: nothing was sent.
         case signedOut
@@ -676,7 +680,8 @@ struct SeasignAPI: Sendable {
             // Dropped on purpose: a ClientError describes the request.
             if (error as? ClientError)?.underlyingError is SessionBearer.SessionMissing { return .signedOut }
             switch ServerRateLimit.status(of: error) {
-            case 200: return .linked
+            case 200: return .linked(aiActive: false)
+            case 400: return .invalidRequest
             case 401: return .sessionEnded
             case 409: return .alreadyLinked
             case 422: return .notLinkable
@@ -685,7 +690,10 @@ struct SeasignAPI: Sendable {
             }
         }
         switch output {
-        case .ok: return .linked
+        case .ok(let response):
+            guard let body = try? response.body.json else { return .linked(aiActive: false) }
+            return .linked(aiActive: body.active && body.tier.rawValue == SubscriptionTier.ai.rawValue)
+        case .badRequest: return .invalidRequest
         case .unauthorized: return .sessionEnded
         case .conflict: return .alreadyLinked
         case .unprocessableContent: return .notLinkable
@@ -700,9 +708,17 @@ struct SeasignAPI: Sendable {
         case deleted(appleAccessRevoked: Bool, subscriptionMayRenew: Bool)
         /// 401: no session (or the account is already gone).
         case sessionEnded
-        /// 503 (any code): not confirmed; the deletion may have gone through
-        /// with only its answer lost. Try again with the same session.
+        /// 503 `deletion_unavailable`: not confirmed; the deletion may have
+        /// gone through with only its answer lost. Try again with the same
+        /// session: a 401 then means the account is gone.
         case unconfirmed
+        /// 503 `auth_unavailable`: the session could not be checked, so
+        /// nothing was deleted. A 401 after it is an ended session, never a
+        /// deletion (task 239).
+        case notChecked
+        /// A 503 whose code could not be read: whether anything was deleted
+        /// is not known, and a 401 after it is never read as a deletion.
+        case unclear
         /// No answer at all (the network): as unconfirmed, the request may
         /// have reached the server.
         case noAnswer
@@ -738,7 +754,8 @@ struct SeasignAPI: Sendable {
             // known, so both hints are shown.
             case 200: return .deleted(appleAccessRevoked: false, subscriptionMayRenew: true)
             case 401: return .sessionEnded
-            case 503: return .unconfirmed
+            // The body (and so its code) could not be read.
+            case 503: return .unclear
             case 429: return .rateLimited(ServerRateLimit.delay(ServerRateLimit.header(of: error).flatMap(ServerRateLimit.parse)))
             default: return .failed
             }
@@ -748,7 +765,14 @@ struct SeasignAPI: Sendable {
             guard let body = try? response.body.json else { return .deleted(appleAccessRevoked: false, subscriptionMayRenew: true) }
             return .deleted(appleAccessRevoked: body.appleAccessRevoked, subscriptionMayRenew: body.subscriptionMayRenew)
         case .unauthorized: return .sessionEnded
-        case .serviceUnavailable: return .unconfirmed
+        case .serviceUnavailable(let response):
+            // Told apart by the body's code: only `deletion_unavailable` may
+            // have deleted anything.
+            switch try? response.body.json.error.rawValue {
+            case "deletion_unavailable": return .unconfirmed
+            case "auth_unavailable": return .notChecked
+            default: return .unclear
+            }
         case .tooManyRequests(let response): return .rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After))
         default: return .failed
         }

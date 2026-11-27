@@ -135,6 +135,97 @@ struct KeychainSessionTokenStore: SessionTokenStore {
     }
 }
 
+/// The store the app uses (task 239): the Keychain, behind
+/// `RetiringSessionTokenStore`, so a token the Keychain will not delete is
+/// never sent again. The account, AI search and `SeasignAPI` all default to
+/// it; every instance reads the same Keychain item and the same mark.
+enum SessionTokenStores {
+    static var app: any SessionTokenStore {
+        RetiringSessionTokenStore(inner: KeychainSessionTokenStore())
+    }
+}
+
+/// A session token store whose `delete()` always takes the token out of use
+/// (task 239). When the store under it refuses to delete, the token is
+/// retired instead: a SHA-256 hash of it is kept in `UserDefaults` (never
+/// the token), and every read that finds that token answers "none", so no
+/// request carries it again, in this run or after a relaunch, from any
+/// model. If the token cannot even be read to be hashed, the next read that
+/// can see it retires it. A successful `save` (a new sign-in) or a read
+/// that finds the store empty clears the mark.
+final class RetiringSessionTokenStore: SessionTokenStore, CustomStringConvertible, CustomReflectable, @unchecked Sendable {
+    static let retiredHashKey = "sessionTokenRetiredHash"
+    static let retirePendingKey = "sessionTokenRetirePending"
+
+    private let inner: any SessionTokenStore
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+
+    init(inner: any SessionTokenStore, defaults: UserDefaults = .standard) {
+        self.inner = inner
+        self.defaults = defaults
+    }
+
+    static func hash(_ token: SessionToken) -> String {
+        SignInNonce.sha256Hex(token.secret)
+    }
+
+    func read() throws -> SessionToken? {
+        try lock.withLock {
+            guard let token = try inner.read() else {
+                clearMarks()
+                return nil
+            }
+            if defaults.string(forKey: Self.retiredHashKey) == Self.hash(token) { return nil }
+            if defaults.bool(forKey: Self.retirePendingKey) {
+                // A session ended while the token could not be read: this is
+                // that token (no new one can have been saved since).
+                defaults.removeObject(forKey: Self.retirePendingKey)
+                do {
+                    try inner.delete()
+                } catch {
+                    defaults.set(Self.hash(token), forKey: Self.retiredHashKey)
+                }
+                return nil
+            }
+            return token
+        }
+    }
+
+    func save(_ token: SessionToken) throws {
+        try lock.withLock {
+            try inner.save(token)
+            clearMarks()
+        }
+    }
+
+    func delete() throws {
+        try lock.withLock {
+            do {
+                try inner.delete()
+                clearMarks()
+            } catch {
+                switch Result(catching: { try inner.read() }) {
+                case .success(let token?):
+                    defaults.set(Self.hash(token), forKey: Self.retiredHashKey)
+                case .success(nil):
+                    clearMarks()
+                case .failure:
+                    defaults.set(true, forKey: Self.retirePendingKey)
+                }
+            }
+        }
+    }
+
+    private func clearMarks() {
+        defaults.removeObject(forKey: Self.retiredHashKey)
+        defaults.removeObject(forKey: Self.retirePendingKey)
+    }
+
+    var description: String { "RetiringSessionTokenStore" }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 /// Adds `Authorization: Bearer <session token>` to the requests that need a
 /// session, and only to those (`operations`, the operations the spec marks
 /// with `bearerAuth`). The token is read from `store` for each request, so a
@@ -191,6 +282,7 @@ final class InMemorySessionTokenStore: SessionTokenStore, CustomStringConvertibl
     private let lock = NSLock()
     private var token: SessionToken?
     private var failure: KeychainFailure?
+    private var deleteFailure: KeychainFailure?
 
     init(_ token: SessionToken? = nil) {
         self.token = token
@@ -199,6 +291,12 @@ final class InMemorySessionTokenStore: SessionTokenStore, CustomStringConvertibl
     /// Makes every call throw, standing in for a Keychain that will not answer.
     func setFailure(_ failure: KeychainFailure?) {
         lock.withLock { self.failure = failure }
+    }
+
+    /// Makes only `delete` throw: a Keychain that reads and saves but will
+    /// not remove the item (task 239).
+    func setDeleteFailure(_ failure: KeychainFailure?) {
+        lock.withLock { deleteFailure = failure }
     }
 
     /// What is stored, read without the failure, for the tests.
@@ -223,6 +321,7 @@ final class InMemorySessionTokenStore: SessionTokenStore, CustomStringConvertibl
     func delete() throws {
         try lock.withLock {
             if let failure { throw failure }
+            if let deleteFailure { throw deleteFailure }
             token = nil
         }
     }
