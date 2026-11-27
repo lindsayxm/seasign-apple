@@ -664,8 +664,6 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         }
     }
 
-    /// Settings opened while Subscribed turns read-only when a later read
-    /// says Lapsed, and editable again on renewal.
     /// The accent line under a field turns grey with the field (task 220).
     @Test func aDisabledFieldsRuleIsGrey() {
         #expect(HUDRule.usesAccent(accent: true, isEnabled: true))
@@ -673,6 +671,8 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(!HUDRule.usesAccent(accent: false, isEnabled: true))
     }
 
+    /// Settings opened while Subscribed turns read-only when a later read
+    /// says Lapsed, and editable again on renewal.
     @Test func settingsAccessFollowsTheState() async {
         let (gate, store, _) = await gate(.ai)
         #expect(gate.settingsAccess == .full)

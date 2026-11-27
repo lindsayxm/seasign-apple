@@ -5,7 +5,9 @@ import UIKit
 
 @testable import Seasign
 
-/// One accessibility element of a hosted SwiftUI view, as VoiceOver finds it.
+/// One accessibility element of a hosted SwiftUI view, as VoiceOver finds
+/// it. Main-actor: UIKit's accessibility properties are.
+@MainActor
 struct HostedElement {
     let object: NSObject
     var label: String { object.accessibilityLabel ?? "" }
