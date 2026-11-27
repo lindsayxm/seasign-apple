@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: [222]
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-25T02:31:50Z
+updated: 2026-11-27T16:41:20Z
 ---
 
 ## Goal
@@ -29,3 +29,4 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 ## Log
 
 - 2026-11-25T02:31:50Z [li] created (backlog)
+- 2026-11-27T16:41:20Z [lead] Lead, 2026-11-27, the user's decision: the morning refresh fetches followed sites only and NEVER runs AI.

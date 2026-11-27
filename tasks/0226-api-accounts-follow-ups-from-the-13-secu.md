@@ -1,11 +1,11 @@
 ---
 id: 226
 title: API accounts: follow-ups from the #13 security reviews
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-3
 depends_on: []
 created: 2026-11-25T03:32:34Z
-updated: 2026-11-25T03:32:34Z
+updated: 2026-11-27T16:41:20Z
 ---
 
 ## Goal
@@ -29,3 +29,6 @@ Left from task 13's reviews; none is an open hole. (1) A server-issued single-us
 ## Log
 
 - 2026-11-25T03:32:34Z [li] created (backlog)
+- 2026-11-27T16:41:20Z [lead] Lead, 2026-11-27, the user's decision: sessions last 90 days, renewed on each use (was 7 days sliding); add it here with a test. Also from task 221's review: no-store on requireSession's 401/503 answers. Stay in api/src/auth.ts, api/src/lib/session.ts, api/src/routes/auth.ts and their tests: another implementer is working in entitlements.ts and new subscription files at the same time in the same working tree.
+- 2026-11-27T16:41:20Z [lead] status: backlog → todo
+- 2026-11-27T16:41:20Z [implementer-3] status: todo → in-progress — claimed by implementer-3

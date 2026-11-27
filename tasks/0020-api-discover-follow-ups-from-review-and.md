@@ -1,11 +1,11 @@
 ---
 id: 20
 title: API: discover follow-ups from review, and real-key smoke tests
-status: todo
+status: cancelled
 owner: 
 depends_on: []
 created: 2026-11-16T13:14:12Z
-updated: 2026-11-16T21:29:06Z
+updated: 2026-11-27T16:40:09Z
 ---
 
 ## Goal
@@ -41,3 +41,4 @@ From the task 11 review. (L1) api/src/routes/discover.ts:183-185 drops an item o
 - 2026-11-16T21:11:11Z [lead] Session end 2026-11-16: criterion 1 (L1-L6) is done and committed (57491fa). Criterion 2 is not started: it needs the user's own provider keys. Next: run npx wrangler dev in api/, the user enters a key in the Simulator (never given to the agent, never logged), test Gemini first (M1: the Interactions API may return no result URLs for a JSON-only answer), then Anthropic, OpenAI, Perplexity; record results here without the key. Released to todo until the user is ready.
 - 2026-11-16T21:11:11Z [lead] status: in-progress → todo
 - 2026-11-16T21:29:06Z [lead] 2026-11-16: on hold at the user's request. The user has no Google Gemini key yet; the smoke tests wait until they have keys.
+- 2026-11-27T16:40:09Z [lead] status: todo → cancelled — The user, 2026-11-27: AI search moves to Seasign's own Claude key; the OpenAI, Gemini and Perplexity adapters are deleted. One test with the project's own key after the deploy replaces the four-provider smoke tests.

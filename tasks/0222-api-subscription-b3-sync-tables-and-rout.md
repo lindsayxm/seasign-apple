@@ -3,9 +3,9 @@ id: 222
 title: API subscription B3: sync tables and routes (settings, calendar links, sites, saved items, list items)
 status: backlog
 owner: 
-depends_on: [13, 221]
+depends_on: [13, 227]
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-25T02:31:50Z
+updated: 2026-11-27T16:41:19Z
 ---
 
 ## Goal
@@ -30,3 +30,4 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 ## Log
 
 - 2026-11-25T02:31:50Z [li] created (backlog)
+- 2026-11-27T16:41:19Z [lead] depends on: #13, #221 → #13, #227

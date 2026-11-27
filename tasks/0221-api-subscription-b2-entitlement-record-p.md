@@ -1,11 +1,11 @@
 ---
 id: 221
 title: API subscription B2: entitlement record per account and the one check the routes use
-status: blocked
+status: done
 owner: implementer-1
 depends_on: [13]
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T14:59:09Z
+updated: 2026-11-27T16:40:09Z
 ---
 
 ## Goal
@@ -15,7 +15,7 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 ## Acceptance criteria
 
 - [x] Tests: active, expired, grace, billing retry, revoked, no row; the clock is injected
-- [ ] Every query scoped by the session user ID
+- [x] Every query scoped by the session user ID
 - [x] npm test and npx tsc --noEmit pass
 
 ## Relevant files
@@ -47,3 +47,8 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 - 2026-11-27T14:54:58Z [lead] Lead: the user chose the App Store Server API (option A) on 2026-11-27: the phone sends the transaction ID, the Worker asks Apple for the current status and records that; a notification is only a signal to ask Apple again. No X.509 chain validation. Secrets (In-App Purchase key, key ID, issuer ID) are set by the user. Recorded in memory/decisions/2026-11-27-user-decisions.md. Still waits on the user's answer about sandbox purchases on the production server before the Apple part is built.
 - 2026-11-27T14:55:57Z [lead] Lead: the user chose on 2026-11-27 that a sandbox subscription counts on the production server the same as a real one (the row keeps its environment). Recorded in memory/decisions/2026-11-27-user-decisions.md. Both of the user's answers this task waited on are now given.
 - 2026-11-27T14:59:09Z [lead] Lead: the user chose on 2026-11-27 that a purchase is linked only with its secret purchase token (appAccountToken set at purchase, read back from the StoreKit transaction, matched by the server against Apple's answer); a tokenless transaction is refused. Recorded in memory/decisions/2026-11-27-user-decisions.md. The user wants every open decision answered before development starts.
+- 2026-11-27T16:40:09Z [lead] criterion 2 met: Every query scoped by the session user ID
+- 2026-11-27T16:40:09Z [lead] Lead: criterion 2 was verified in the rework ee671ba (both reads scoped by user ID, pinned by tests, read and run by the lead who did not write it). This task closes as the table, the check, the gate and the upsert interface. The link route and the Apple part move to a new task under plans/2026-11-27-two-tiers-and-own-ai-key.md.
+- 2026-11-27T16:40:09Z [lead] status: blocked → in-progress
+- 2026-11-27T16:40:09Z [lead] status: in-progress → review
+- 2026-11-27T16:40:09Z [lead] status: review → done
