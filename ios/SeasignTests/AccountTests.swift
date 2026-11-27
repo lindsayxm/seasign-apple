@@ -766,6 +766,19 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         #expect(discover.count == 0)
     }
 
+    /// `AIRule.mayRun` checks the state itself, not only through the tier
+    /// that `SubscriptionAccess`'s init drops for anything but Subscribed
+    /// (a mutation that removed the state check survived every other test).
+    @Test func mayRunChecksTheStateItself() {
+        for state in [SubscriptionState.free, .lapsed, .unknown] {
+            var access = SubscriptionAccess(standing: .ai, isSignedIn: true)
+            access.state = state
+            #expect(access.tier == .ai)
+            #expect(!AIRule.mayRun(access), "\(state)")
+            #expect(!AIRule.maySend(subscription: access, signedIn: true, confirmed: true), "\(state)")
+        }
+    }
+
     /// A deletion that answers 200 stops AI at once too.
     @Test func aDeletionStopsAI() async throws {
         let (h, ai) = try pair(token: .sample)
