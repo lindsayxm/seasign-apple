@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { aiSearches, entitlements } from "../src/db/schema.ts";
-import { AI_CONFIRMATION_MAX_AGE_MS } from "../src/lib/ai-gate.ts";
+import { AI_CONFIRMATION_MAX_AGE_MS, aiSearchAllowed } from "../src/lib/ai-gate.ts";
 import { secondsToNextUtcDay, utcDay } from "../src/lib/ai-searches.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID } from "../src/lib/entitlements.ts";
 import { anthropic } from "../src/llm/anthropic.ts";
@@ -292,6 +292,26 @@ describe("POST /v1/discover: the AI gate (THE HARD RULE)", () => {
     if (response.status === 503) expect(await response.json()).toEqual(ENTITLEMENT_UNAVAILABLE);
     expect(world.anthropicCalls).toHaveLength(0);
     expect(await searchRows()).toEqual([]);
+  });
+});
+
+describe("aiSearchAllowed: a clock that cannot be used", () => {
+  it.each([
+    ["zero", 0],
+    ["NaN", Number.NaN],
+    ["seconds instead of milliseconds", Math.floor(NOW.getTime() / 1000)],
+    ["a fraction of a millisecond", NOW.getTime() + 0.5],
+    ["before 2020", Date.UTC(2019, 0, 1)],
+    ["the year 2286", 1e13],
+    ["negative", -NOW.getTime()],
+  ])("refuses %s with 503 before reading anything or asking Apple", async (_name, clock) => {
+    const { userId } = await account({ confirmedAt: NOW.getTime() - 2 * HOUR });
+    const world = stubOutbound({ apple: (id) => appleAnswer({ originalTransactionId: id }), anthropic: goodAnswer });
+    expect(await aiSearchAllowed(bindings(), userId, clock)).toEqual({ allowed: false, refusal: { status: 503, body: ENTITLEMENT_UNAVAILABLE } });
+    expect(world.appleCalls).toEqual([]);
+    expect(world.anthropicCalls).toEqual([]);
+    // The same account at a usable clock passes (after asking Apple about the stale row).
+    expect(await aiSearchAllowed(bindings(), userId, NOW.getTime())).toEqual({ allowed: true });
   });
 });
 
