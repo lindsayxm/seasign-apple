@@ -80,8 +80,11 @@ extension StoreKitSubscriptionTests {
                 // Finished by the purchase code itself, not by a listener
                 // (none runs here). Matched on this purchase's ID and date:
                 // a time window also caught an earlier test's transaction.
+                // StoreKit's unfinished list can lag the finish a moment
+                // (failed once on iOS 27.2 in task 220's runs; the finish
+                // itself had been called, `log.ids`), so this waits.
                 let bought = try #require(await Transaction.latest(for: Self.productID)).payloadValue
-                #expect(await Self.isUnfinished(bought) == false)
+                #expect(await pollUntil { await Self.isUnfinished(bought) == false })
             }
         }
     }

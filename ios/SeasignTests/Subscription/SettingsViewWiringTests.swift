@@ -115,6 +115,13 @@ final class HostedView {
     /// Settings over sample models in memory (no requests: the samples hold
     /// no token or links that are asked for here), the gate on `standing`.
     private func host(_ standing: SubscriptionStanding) async throws -> (HostedView, ModelContext) {
+        let (hosted, context, _, _) = try await host(standing, cover: false)
+        return (hosted, context)
+    }
+
+    /// Settings, or with `cover` the whole `SettingsCover` (popup and
+    /// Settings, as every way into Settings opens it), on `standing`.
+    private func host(_ standing: SubscriptionStanding, cover: Bool) async throws -> (HostedView, ModelContext, ScriptedSubscriptionStore, UpgradeModel) {
         let context = try inMemoryContext()
         // A colour chosen, so Default has something to undo.
         SkyStore(context: context).setHUDColour(hue: 200, lightness: 0.2)
@@ -127,8 +134,10 @@ final class HostedView {
         let events = try EventsModel.sample()
         let google = try GoogleCalendarModel.sample()
         let ai = AISearchModel.sample(feed: feed, context: context, subscription: subscription)
-        let view = SettingsView()
-            .environment(\.settingsAccess, gate.settingsAccess)
+        let root: AnyView = cover
+            ? AnyView(SettingsCover())
+            : AnyView(SettingsView().environment(\.settingsAccess, gate.settingsAccess))
+        let view = root
             .environment(gate)
             .environment(today)
             .environment(feed)
@@ -138,7 +147,7 @@ final class HostedView {
             .modelContext(context)
         let hosted = HostedView(view)
         await hosted.settle()
-        return (hosted, context)
+        return (hosted, context, store, gate)
     }
 
     /// Labels of controls that the read-only rule leaves usable, as
@@ -148,10 +157,15 @@ final class HostedView {
             + elements.map(\.label).filter { $0.hasPrefix("Remove ") && $0 != "Remove API key" }
     }
 
-    /// Labels of locked controls. "Remove API key" is the AI section's,
-    /// locked whole (the hard rule; the section's future is task 230).
+    /// Labels of locked controls: following a site, adding a calendar
+    /// link, the Google calendar switches (the sample's "Personal" and
+    /// "Holidays"), New events go to, the voice, and the AI section's
+    /// "Remove API key", locked whole (the hard rule; the section's future
+    /// is task 230). Not pinned here: Connect Google (the sample is
+    /// connected, so it is not shown).
     private static let lockedLabels = [
-        "Web page address", "Category", "Follow site", "New events go to", "Remove API key",
+        "Web page address", "Category", "Follow site", "Calendar link",
+        "Personal", "Holidays", "New events go to", "Change voice", "Remove API key",
     ]
 
     @Test(arguments: [SubscriptionStanding.lapsed, .unknown])
@@ -189,7 +203,7 @@ final class HostedView {
         let (hosted, _) = try await host(standing)
         defer { hosted.close() }
         let elements = hosted.elements()
-        for label in Self.usableLabels(elements) + ["Web page address", "Category", "New events go to"] {
+        for label in Self.usableLabels(elements) + ["Web page address", "Category", "Calendar link", "Personal", "Holidays", "New events go to", "Change voice"] {
             let element = try #require(hosted.control(label), "\(label) not found")
             #expect(element.isEnabled, "\(label) should be usable")
         }
@@ -197,6 +211,39 @@ final class HostedView {
         let lockedChips = chips.filter { !$0.isEnabled }
         #expect(!chips.isEmpty)
         #expect(lockedChips.isEmpty)
+    }
+
+    /// Read-only Settings on Unknown has its own TRY AGAIN (task 220);
+    /// Lapsed, a definite answer, does not.
+    @Test func tryAgainIsInReadOnlySettingsOnlyOnUnknown() async throws {
+        let (unknown, _) = try await host(.unknown)
+        let tryAgain = try #require(unknown.control("Try again"))
+        #expect(tryAgain.isEnabled)
+        unknown.close()
+        let (lapsed, _) = try await host(.lapsed)
+        #expect(lapsed.control("Try again") == nil)
+        lapsed.close()
+    }
+
+    /// Through the cover: Unknown's VIEW SETTINGS opens read-only Settings,
+    /// and a read that then says Free goes back to the popup (Free never
+    /// sees Settings).
+    @Test func viewSettingsOnUnknownThenFreeGoesBackToThePopup() async throws {
+        let (hosted, _, store, gate) = try await host(.unknown, cover: true)
+        defer { hosted.close() }
+        let view = try #require(hosted.control("View settings"))
+        _ = view.object.accessibilityActivate()
+        await hosted.settle()
+        #expect(hosted.control("Change zip code") == nil)
+        #expect(hosted.control("HUD color hue") != nil)
+        #expect(hosted.control("Web page address")?.isEnabled == false)
+
+        store.reading = FixedSubscriptionStore.reading(for: .free)
+        await gate.refreshSubscription()
+        await hosted.settle()
+        #expect(hosted.control("HUD color hue") == nil)
+        #expect(hosted.control("Change zip code") != nil)
+        #expect(hosted.control("View settings") == nil)
     }
 
     /// The user's exception, through the view: on read-only Settings a
