@@ -73,19 +73,15 @@ extension StoreKitSubscriptionTests {
             #expect(gate.decision == .settings)
             #expect(gate.standing == .base)
             #expect(gate.note == nil)
-            // On every runtime: the purchase code finished this purchase.
+            // On every runtime: the purchase code itself finished this
+            // purchase, through the storefront's seam. The host app's
+            // `Transaction.updates` listener does run during the tests, but
+            // it is not what is logged here. StoreKit's own unfinished list is
+            // not checked: in the Xcode StoreKit test environment it went on
+            // listing a transaction the app had finished (task 220's review,
+            // iPhone 17 / iOS 27.2), so it cannot tell a missing finish apart.
             let latest = try #require(await Transaction.latest(for: Self.productID)).payloadValue
             #expect(log.ids == [latest.id])
-            if Self.unfinishedIsReliable {
-                // Finished by the purchase code itself, not by a listener
-                // (none runs here). Matched on this purchase's ID and date:
-                // a time window also caught an earlier test's transaction.
-                // StoreKit's unfinished list can lag the finish a moment
-                // (failed once on iOS 27.2 in task 220's runs; the finish
-                // itself had been called, `log.ids`), so this waits.
-                let bought = try #require(await Transaction.latest(for: Self.productID)).payloadValue
-                #expect(await pollUntil { await Self.isUnfinished(bought) == false })
-            }
         }
     }
 
