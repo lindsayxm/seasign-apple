@@ -1,0 +1,1 @@
+ALTER TABLE `entitlements` ADD `confirmed_at` integer;

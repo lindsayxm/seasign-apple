@@ -1,6 +1,7 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { drizzle } from "drizzle-orm/d1";
 import { HTTPException } from "hono/http-exception";
+import { APPLE_CHECK_LIMITS, userLimitKey, withinAppleLimit } from "../lib/apple-recheck.ts";
 import { TRANSACTION_ID_PATTERN, appStoreConfig, getAllSubscriptionStatuses, type AppleSubscription } from "../lib/appstore.ts";
 import {
   APPLE_ENVIRONMENTS,
@@ -11,7 +12,7 @@ import {
   tierOf,
   type RecordOutcome,
 } from "../lib/entitlements.ts";
-import { retryAfterHeader } from "../lib/rate-limit.ts";
+import { RATE_LIMITED, retryAfterHeader } from "../lib/rate-limit.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
 
@@ -104,7 +105,7 @@ const postSubscriptionLink = createRoute({
     422: errorResponse(
       "not_linkable: Apple knows no such transaction in either environment, or the subscription has no purchase token or a different one, belongs to another app, or is not one of this app's two products. Nothing was written",
     ),
-    429: { ...errorResponse("rate_limited: too many requests from this network"), headers: retryAfterHeader(true) },
+    429: { ...errorResponse("rate_limited: too many requests from this network, or from this account"), headers: retryAfterHeader(true) },
     500: errorResponse("internal_error: something went wrong in the API"),
     503: errorResponse(
       "auth_unavailable: accounts are not set up on this server. verification_unavailable: the subscription could not be checked with Apple now (Apple unreachable or failing, the server's App Store keys missing, or a storage error); nothing was written. Try again later; do not treat this as a lapse",
@@ -162,6 +163,13 @@ subscription.openapi(postSubscriptionLink, async (c) => {
     return c.json(VERIFICATION_UNAVAILABLE, 503);
   }
 
+  // Per account as well as per address (task 228, from task 227's review):
+  // many addresses under free accounts cannot spend the key's quota at Apple.
+  if (!(await withinAppleLimit(c.env, APPLE_CHECK_LIMITS.perUser, userLimitKey(userId)))) {
+    c.header("Retry-After", String(APPLE_CHECK_LIMITS.perUser.period));
+    return c.json(RATE_LIMITED, 429);
+  }
+
   const lookup = await getAllSubscriptionStatuses(config, request.transactionId);
   if (lookup.outcome === "unavailable") return c.json(VERIFICATION_UNAVAILABLE, 503);
   if (lookup.outcome === "not_found") {
@@ -198,6 +206,7 @@ subscription.openapi(postSubscriptionLink, async (c) => {
         expiresAt: found.expiresAt,
         revokedAt: found.revokedAt,
         signedAt: found.signedAt,
+        transactionSignedAt: found.transactionSignedAt,
       },
       now,
     );

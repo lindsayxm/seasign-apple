@@ -214,6 +214,14 @@ export const entitlements = sqliteTable(
     signedAt: integer("signed_at").notNull(),
     /** When this server last wrote the row (the injected clock). */
     updatedAt: integer("updated_at").notNull(),
+    /**
+     * When Apple last answered about this subscription (task 228): set on
+     * every answer from the App Store Server API that names the row, also
+     * when the answer changes nothing (`updated_at` does not move then). Null
+     * means never confirmed, which counts as due for a re-check. The hourly
+     * re-check before AI search reads it; it never grants anything itself.
+     */
+    confirmedAt: integer("confirmed_at"),
   },
   (table) => [index("entitlements_user_id").on(table.userId)],
 );

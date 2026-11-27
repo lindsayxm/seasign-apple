@@ -29,6 +29,13 @@
       "when": 1795577871926,
       "tag": "0003_entitlements",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1795799600279,
+      "tag": "0004_entitlements_confirmed_at",
+      "breakpoints": true
     }
   ]
 }

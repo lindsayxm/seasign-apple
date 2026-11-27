@@ -21,7 +21,7 @@
 // ai-key.md): the base tier (2.99) and the AI tier (5.99). The tier is read
 // from the stored product ID; AI search needs an active row of the AI tier
 // (`requireAiEntitlement`).
-import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { createMiddleware } from "hono/factory";
 import { entitlements, type Entitlement } from "../db/schema.ts";
@@ -57,6 +57,19 @@ export type EntitlementState = (typeof ENTITLEMENT_STATES)[number];
 
 /** The only state that grants access. */
 const SUBSCRIBED: EntitlementState = "active";
+
+/**
+ * The stored word for a subscription Apple marks `isUpgraded` (task 228): the
+ * customer moved to another subscription in the group, which Apple names by
+ * another original transaction ID, so this one grants nothing whatever status
+ * Apple gives with it. Only a re-check writes it (the link route never links
+ * an upgraded subscription). Not one of ENTITLEMENT_STATES, which are the
+ * words the link route answers with; like any word but "active", never active.
+ */
+export const UPGRADED_STATE = "upgraded" as const;
+/** Every word the record may hold. */
+export const RECORDED_STATES = [...ENTITLEMENT_STATES, UPGRADED_STATE] as const;
+export type RecordedState = (typeof RECORDED_STATES)[number];
 
 /** Apple's `environment` values, in Apple's casing. */
 export const APPLE_ENVIRONMENTS = ["Sandbox", "Production"] as const;
@@ -165,10 +178,18 @@ export type VerifiedSubscriptionFacts = {
   originalTransactionId: string;
   productId: string;
   environment: AppleEnvironment;
-  state: EntitlementState;
+  /** Apple's status in our words, or "upgraded" when Apple marks the transaction isUpgraded (re-checks only). */
+  state: RecordedState;
   expiresAt: number | null;
   revokedAt: number | null;
   signedAt: number;
+  /**
+   * The transaction's own signedDate, when it is earlier than `signedAt`
+   * (which may come from later-signed renewal info). Facts without a
+   * revocation replace a stored revocation only when this is later than the
+   * stored signedAt (task 228). Defaults to `signedAt`.
+   */
+  transactionSignedAt?: number;
 };
 
 /**
@@ -188,10 +209,11 @@ function wellFormed(facts: VerifiedSubscriptionFacts, now: number): boolean {
     facts.originalTransactionId.length <= 64 &&
     tierOf(facts.productId) !== null &&
     (APPLE_ENVIRONMENTS as readonly unknown[]).includes(facts.environment) &&
-    (ENTITLEMENT_STATES as readonly unknown[]).includes(facts.state) &&
+    (RECORDED_STATES as readonly unknown[]).includes(facts.state) &&
     isOptionalMsTime(facts.expiresAt) &&
     isOptionalMsTime(facts.revokedAt) &&
     isMsTime(facts.signedAt) &&
+    (facts.transactionSignedAt === undefined || (isMsTime(facts.transactionSignedAt) && facts.transactionSignedAt <= facts.signedAt)) &&
     // A signedAt far ahead would pin the row: every later real fact would be stale.
     facts.signedAt <= now + SIGNED_AT_SKEW_MS
   );
@@ -225,18 +247,10 @@ function wellFormed(facts: VerifiedSubscriptionFacts, now: number): boolean {
  */
 export async function recordVerifiedSubscription(db: DrizzleD1Database, userId: string, facts: VerifiedSubscriptionFacts, now: number): Promise<RecordOutcome> {
   if (!isUsableClock(now) || !wellFormed(facts, now)) return { outcome: "invalid" };
-  // Facts that close access win a tie on signedAt.
-  const closesAccess = facts.state !== SUBSCRIBED || facts.revokedAt !== null;
   const values = {
     originalTransactionId: facts.originalTransactionId,
     userId,
-    productId: facts.productId,
-    environment: facts.environment,
-    state: facts.state,
-    expiresAt: facts.expiresAt,
-    revokedAt: facts.revokedAt,
-    signedAt: facts.signedAt,
-    updatedAt: now,
+    ...factColumns(facts, now),
   };
   try {
     const written = await db
@@ -244,38 +258,101 @@ export async function recordVerifiedSubscription(db: DrizzleD1Database, userId: 
       .values(values)
       .onConflictDoUpdate({
         target: entitlements.originalTransactionId,
-        set: {
-          productId: values.productId,
-          environment: values.environment,
-          state: values.state,
-          expiresAt: values.expiresAt,
-          revokedAt: values.revokedAt,
-          signedAt: values.signedAt,
-          updatedAt: values.updatedAt,
-        },
-        setWhere: and(
-          eq(entitlements.userId, userId),
-          or(
-            lt(entitlements.signedAt, facts.signedAt),
-            closesAccess
-              ? and(
-                  eq(entitlements.signedAt, facts.signedAt),
-                  or(eq(entitlements.state, SUBSCRIBED), facts.revokedAt !== null ? isNull(entitlements.revokedAt) : sql`0`),
-                )
-              : sql`0`,
-          ),
-        ),
+        set: factColumns(facts, now),
+        setWhere: and(eq(entitlements.userId, userId), supersedes(facts)),
       })
       .returning({ userId: entitlements.userId });
     if (written.length > 0) return { outcome: "stored" };
     // Nothing written: the row exists and is either this user's (newer, or a
-    // tie that would not close anything) or another account's. Scoped by
-    // the user ID too, so this read never sees another account's row.
-    const own = await db
-      .select({ userId: entitlements.userId })
-      .from(entitlements)
-      .where(and(eq(entitlements.originalTransactionId, facts.originalTransactionId), eq(entitlements.userId, userId)));
-    return { outcome: own.length > 0 ? "stale" : "other_account" };
+    // tie that would not close anything) or another account's. Apple has
+    // still just answered about this user's row, so its confirmation time
+    // moves (task 228); scoped by the user ID too, so another account's row
+    // is never touched.
+    return { outcome: (await confirm(db, userId, facts.originalTransactionId, now)) ? "stale" : "other_account" };
+  } catch {
+    throw new Error("entitlements: write failed");
+  }
+}
+
+/** The columns a verified answer writes, the confirmation time included (task 228). */
+function factColumns(facts: VerifiedSubscriptionFacts, now: number) {
+  return {
+    productId: facts.productId,
+    environment: facts.environment,
+    state: facts.state,
+    expiresAt: facts.expiresAt,
+    revokedAt: facts.revokedAt,
+    signedAt: facts.signedAt,
+    updatedAt: now,
+    confirmedAt: now,
+  };
+}
+
+/**
+ * The condition under which `facts` replace a stored row: signed later, or
+ * signed at the same time and closing access (not active, or carrying a
+ * revocation) where the stored row is active or carries no revocation. A tie
+ * fails closed. Facts without a revocation replace a stored revocation only
+ * when their transaction itself was signed later than the stored row (task
+ * 228, from task 227's review): renewal info re-signed later must not carry
+ * an old, pre-revocation transaction over a refund.
+ */
+function supersedes(facts: VerifiedSubscriptionFacts) {
+  const closesAccess = facts.state !== SUBSCRIBED || facts.revokedAt !== null;
+  const carriesRevocation = facts.revokedAt !== null || facts.state === "revoked";
+  const transactionSignedAt = facts.transactionSignedAt ?? facts.signedAt;
+  return or(
+    carriesRevocation
+      ? lt(entitlements.signedAt, facts.signedAt)
+      : and(
+          lt(entitlements.signedAt, facts.signedAt),
+          or(and(isNull(entitlements.revokedAt), ne(entitlements.state, "revoked")), lt(entitlements.signedAt, transactionSignedAt)),
+        ),
+    closesAccess
+      ? and(eq(entitlements.signedAt, facts.signedAt), or(eq(entitlements.state, SUBSCRIBED), facts.revokedAt !== null ? isNull(entitlements.revokedAt) : sql`0`))
+      : sql`0`,
+  );
+}
+
+/** Moves the confirmation time of `userId`'s row (never backwards). True when the row exists and is theirs. */
+async function confirm(db: DrizzleD1Database, userId: string, originalTransactionId: string, now: number): Promise<boolean> {
+  const own = await db
+    .update(entitlements)
+    .set({ confirmedAt: sql`max(coalesce(${entitlements.confirmedAt}, 0), ${now})` })
+    .where(and(eq(entitlements.originalTransactionId, originalTransactionId), eq(entitlements.userId, userId)))
+    .returning({ userId: entitlements.userId });
+  return own.length > 0;
+}
+
+/**
+ * stored: written. stale: Apple's facts are not newer than the row (only the
+ * confirmation time moved). gone: the user has no such row any more (the
+ * account was deleted, for example); nothing written. invalid: the facts are
+ * not well formed; nothing written.
+ */
+export type RecheckOutcome = { outcome: "stored" | "stale" | "gone" | "invalid" };
+
+/**
+ * Record what Apple answered on a re-check (task 228: a notification or
+ * `refreshFromApple`) for a row `userId` ALREADY has. Update only: it never
+ * inserts, so a subscription that Apple's answer lists but that is not
+ * linked (it has not passed the link route's purchase-token check) is never
+ * linked here. The same ordering as `recordVerifiedSubscription` (later
+ * signedAt wins; a tie fails closed), and the confirmation time moves on
+ * every answer, also a stale one. `userId` is the owner found by the
+ * original transaction ID or the session's user, never request input. D1
+ * errors are thrown as the fixed Error "entitlements: write failed".
+ */
+export async function recordRecheckedSubscription(db: DrizzleD1Database, userId: string, facts: VerifiedSubscriptionFacts, now: number): Promise<RecheckOutcome> {
+  if (!isUsableClock(now) || !wellFormed(facts, now)) return { outcome: "invalid" };
+  try {
+    const written = await db
+      .update(entitlements)
+      .set(factColumns(facts, now))
+      .where(and(eq(entitlements.originalTransactionId, facts.originalTransactionId), eq(entitlements.userId, userId), supersedes(facts)))
+      .returning({ userId: entitlements.userId });
+    if (written.length > 0) return { outcome: "stored" };
+    return { outcome: (await confirm(db, userId, facts.originalTransactionId, now)) ? "stale" : "gone" };
   } catch {
     throw new Error("entitlements: write failed");
   }

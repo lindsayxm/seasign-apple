@@ -61,6 +61,13 @@
 		// Better Auth's endpoints under /api/auth (task 13).
 		{ "name": "RATE_LIMIT_AUTH", "namespace_id": "19008", "simple": { "limit": 20, "period": 60 } },
 		// POST /v1/subscription/link (task 227).
-		{ "name": "RATE_LIMIT_SUBSCRIPTION", "namespace_id": "19009", "simple": { "limit": 10, "period": 60 } }
+		{ "name": "RATE_LIMIT_SUBSCRIPTION", "namespace_id": "19009", "simple": { "limit": 10, "period": 60 } },
+		// POST /v1/apple/notifications (task 228): per address, then the calls to
+		// Apple it may cause, per original transaction ID and in all.
+		{ "name": "RATE_LIMIT_APPLE_NOTIFY", "namespace_id": "19010", "simple": { "limit": 600, "period": 60 } },
+		{ "name": "RATE_LIMIT_APPLE_SUBSCRIPTION", "namespace_id": "19011", "simple": { "limit": 5, "period": 60 } },
+		{ "name": "RATE_LIMIT_APPLE_CHECKS", "namespace_id": "19012", "simple": { "limit": 300, "period": 60 } },
+		// Calls to Apple per account: the link route and session re-checks (task 228).
+		{ "name": "RATE_LIMIT_APPLE_USER", "namespace_id": "19013", "simple": { "limit": 5, "period": 60 } }
 	]
 }

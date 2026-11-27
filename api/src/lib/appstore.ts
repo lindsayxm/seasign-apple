@@ -103,7 +103,14 @@ export type AppleSubscription = {
   revokedAt: number | null;
   /** The later of the transaction's and the renewal info's signedDate. */
   signedAt: number;
-  /** True when Apple marks this transaction as upgraded to another subscription: it grants nothing. */
+  /**
+   * The transaction's own signedDate (task 228). An answer without a
+   * revocation replaces a stored revocation only when this is later than
+   * what is stored, so renewal info re-signed later cannot carry an old,
+   * pre-revocation transaction over a refund.
+   */
+  transactionSignedAt: number;
+  /** True when Apple marks this transaction as upgraded to another subscription: it grants nothing. Any value but an absent field or `false` counts (task 228). */
   isUpgraded: boolean;
 };
 
@@ -185,7 +192,9 @@ function readItem(item: unknown, environment: AppleEnvironment): AppleSubscripti
   }
   return {
     originalTransactionId,
-    state,
+    // A transaction carrying a revocation is revoked whatever status came
+    // with it: an answer that disagrees with itself fails closed (task 228).
+    state: revokedAt !== null ? "revoked" : state,
     environment,
     bundleId,
     productId,
@@ -193,7 +202,10 @@ function readItem(item: unknown, environment: AppleEnvironment): AppleSubscripti
     expiresAt,
     revokedAt,
     signedAt,
-    isUpgraded: transaction.isUpgraded === true,
+    transactionSignedAt: transactionSigned,
+    // Apple sends the field only when true; anything present but `false` is
+    // read as upgraded, so an odd value never links or keeps a row (task 228).
+    isUpgraded: transaction.isUpgraded !== undefined && transaction.isUpgraded !== false,
   };
 }
 
@@ -304,8 +316,12 @@ async function askHost(environment: AppleEnvironment, token: string, transaction
  * it answers TransactionIdNotFoundError (4040010), of the sandbox host. One
  * deadline covers both. Never throws. Logs one fixed line per failure with
  * the HTTP status and Apple's numeric error code only.
+ *
+ * `only` (task 228, re-checks of a stored row): ask that environment's host
+ * alone, the one Apple's earlier answer named, so a sandbox row costs no
+ * production request; its TransactionIdNotFoundError is then not_found.
  */
-export async function getAllSubscriptionStatuses(config: AppStoreConfig, transactionId: string, now = Date.now()): Promise<StatusLookup> {
+export async function getAllSubscriptionStatuses(config: AppStoreConfig, transactionId: string, now = Date.now(), only?: AppleEnvironment): Promise<StatusLookup> {
   if (!TRANSACTION_ID_PATTERN.test(transactionId)) return { outcome: "not_found" };
   // A new token for each request, as Apple's page asks. The first is made
   // before any fetch, so a key that cannot be used never reaches Apple.
@@ -322,8 +338,9 @@ export async function getAllSubscriptionStatuses(config: AppStoreConfig, transac
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), appStoreDeadline.ms);
   try {
-    for (const environment of ["Production", "Sandbox"] as const) {
-      if (environment === "Sandbox") {
+    const hosts: readonly AppleEnvironment[] = only ? [only] : ["Production", "Sandbox"];
+    for (const environment of hosts) {
+      if (environment === "Sandbox" && hosts.length > 1) {
         token = await sign(Date.now());
         if (token === null) return { outcome: "unavailable" };
       }

@@ -68,6 +68,15 @@ export const RATE_LIMITS = {
    * from using the Worker to probe Apple for transaction IDs.
    */
   subscription: { binding: "RATE_LIMIT_SUBSCRIPTION", namespaceId: "19009", limit: 10, period: 60 },
+  /**
+   * POST /v1/apple/notifications, App Store Server Notifications (task 228).
+   * Its callers are Apple's servers, shared by every subscription, so the
+   * per-address limit is sized like Google's webhook rather than for one
+   * phone. A refused call is retried by Apple (40x and 50x both are). The
+   * calls to Apple a notification can cause have their own limits
+   * (APPLE_CHECK_LIMITS in src/routes/apple-notifications.ts).
+   */
+  appleNotify: { binding: "RATE_LIMIT_APPLE_NOTIFY", namespaceId: "19010", limit: 600, period: 60 },
 } as const satisfies Record<string, { binding: keyof CloudflareBindings; namespaceId: string; limit: number; period: 10 | 60 }>;
 
 export type RateLimitGroup = keyof typeof RATE_LIMITS;

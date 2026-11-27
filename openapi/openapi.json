@@ -2342,7 +2342,7 @@
             }
           },
           "429": {
-            "description": "rate_limited: too many requests from this network",
+            "description": "rate_limited: too many requests from this network, or from this account",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before asking again",

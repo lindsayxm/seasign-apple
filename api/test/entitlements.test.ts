@@ -70,6 +70,7 @@ function row(extra: Partial<Entitlement> = {}): Entitlement {
     revokedAt: null,
     signedAt: NOW - HOUR,
     updatedAt: NOW - HOUR,
+    confirmedAt: null,
     ...extra,
   };
 }
@@ -284,7 +285,7 @@ describe("recordVerifiedSubscription (the interface the Apple work will call)", 
     await makeUser("user-a");
     expect(await recordVerifiedSubscription(db(), "user-a", facts(), NOW)).toEqual({ outcome: "stored" });
     const rows = await db().select().from(entitlements);
-    expect(rows).toEqual([{ ...row(), updatedAt: NOW }]);
+    expect(rows).toEqual([{ ...row(), updatedAt: NOW, confirmedAt: NOW }]);
     expect((await activeEntitlement(db(), "user-a", NOW)).status).toBe("active");
   });
 
@@ -319,7 +320,7 @@ describe("recordVerifiedSubscription (the interface the Apple work will call)", 
     await recordVerifiedSubscription(db(), "user-a", facts(), NOW);
     expect(await recordVerifiedSubscription(db(), "user-b", facts({ signedAt: NOW }), NOW + 5)).toEqual({ outcome: "other_account" });
     const rows = await db().select().from(entitlements);
-    expect(rows).toEqual([{ ...row(), updatedAt: NOW }]);
+    expect(rows).toEqual([{ ...row(), updatedAt: NOW, confirmedAt: NOW }]);
     expect(await activeEntitlement(db(), "user-b", NOW)).toEqual({ status: "inactive" });
   });
 
@@ -587,18 +588,18 @@ describe("rework: every entitlement query is scoped by the user ID", () => {
     expect(reads[0]!.params).toEqual(["user-a"]);
   });
 
-  it("recordVerifiedSubscription's follow-up read is scoped by user ID and transaction ID, with the same outcomes", async () => {
+  it("recordVerifiedSubscription's follow-up (since task 228 an update of the confirmation time) is scoped by user ID and transaction ID, with the same outcomes", async () => {
     await makeUser("user-a");
     await makeUser("user-b");
     await recordVerifiedSubscription(db(), "user-a", facts(), NOW);
     const { db: recorded, statements } = recordingDB();
     expect(await recordVerifiedSubscription(drizzle(recorded), "user-a", facts(), NOW + 5)).toEqual({ outcome: "stale" });
     expect(await recordVerifiedSubscription(drizzle(recorded), "user-b", facts({ signedAt: NOW }), NOW + 5)).toEqual({ outcome: "other_account" });
-    const selects = statements.filter((s) => /^select/i.test(s.query.trim()));
+    const selects = statements.filter((s) => /^update/i.test(s.query.trim()));
     expect(selects).toHaveLength(2);
     for (const [index, owner] of ["user-a", "user-b"].entries()) {
-      expect(selects[index]!.query).toMatch(/"entitlements"\."original_transaction_id" = \?/i);
-      expect(selects[index]!.query).toMatch(/"entitlements"\."user_id" = \?/i);
+      expect(selects[index]!.query).toMatch(/(?:"entitlements"\.)?"original_transaction_id" = \?/i);
+      expect(selects[index]!.query).toMatch(/(?:"entitlements"\.)?"user_id" = \?/i);
       expect(selects[index]!.params).toEqual(expect.arrayContaining(["2000000123456789", owner]));
     }
   });

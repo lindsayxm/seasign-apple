@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app.ts";
 import { RATE_LIMITED, RATE_LIMITS, clientKey, resetRateLimitLogs, type RateLimitGroup } from "../src/lib/rate-limit.ts";
+import { APPLE_CHECK_LIMITS } from "../src/routes/apple-notifications.ts";
 import wranglerConfig from "../wrangler.jsonc?raw";
 import { startWorker } from "./start-worker.ts";
 
@@ -47,6 +48,8 @@ const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; of
     offline: true,
     answer: 401,
   },
+  // App Store Server Notifications (task 228): the test environment has no App Store secrets, so 503 before anything is read.
+  appleNotify: { path: "/v1/apple/notifications", init: () => json({ signedPayload: "x.y.z" }), offline: true, answer: 503 },
 };
 
 /** The same routes with a request each one refuses with a 400 before any fetch: cheap to send in bulk. */
@@ -63,6 +66,8 @@ const INVALID: Record<RateLimitGroup, { path: string; init: () => RequestInit; s
   auth: { path: "/api/auth/sign-in/social", init: () => json({ provider: "apple" }) },
   // The session is checked first: no bearer token is the 401.
   subscription: { path: "/v1/subscription/link", init: () => json({}), status: 401 },
+  // Without App Store secrets every notification is the fixed 503 (Apple retries).
+  appleNotify: { path: "/v1/apple/notifications", init: () => json({}), status: 503 },
 };
 
 /** A call as Google makes it to the webhook: the first message on a channel. */
@@ -176,12 +181,13 @@ describe("the limits", () => {
       ratelimits: { name: string; namespace_id: string; simple: { limit: number; period: number } }[];
     };
     const declared = Object.fromEntries(config.ratelimits.map((entry) => [entry.name, entry]));
-    expect(config.ratelimits).toHaveLength(GROUPS.length);
-    for (const group of GROUPS) {
-      const { binding, namespaceId, limit, period } = RATE_LIMITS[group];
+    // The per-address groups, and the limits on calls to Apple that notifications cause (task 228).
+    const all = [...GROUPS.map((group) => RATE_LIMITS[group]), ...Object.values(APPLE_CHECK_LIMITS)];
+    expect(config.ratelimits).toHaveLength(all.length);
+    for (const { binding, namespaceId, limit, period } of all) {
       expect(declared[binding]).toEqual({ name: binding, namespace_id: namespaceId, simple: { limit, period } });
     }
-    expect(new Set(config.ratelimits.map((entry) => entry.namespace_id)).size).toBe(GROUPS.length);
+    expect(new Set(config.ratelimits.map((entry) => entry.namespace_id)).size).toBe(all.length);
   });
 
   it("are ordered by cost: sky highest, discover lowest", () => {

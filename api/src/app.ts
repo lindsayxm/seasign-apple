@@ -1,6 +1,7 @@
 import { OpenAPIHono } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";
 import { rateLimit } from "./lib/rate-limit.ts";
+import { APPLE_NOTIFICATIONS_PATH, appleNotifications } from "./routes/apple-notifications.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { calendar } from "./routes/calendar.ts";
 import { discover } from "./routes/discover.ts";
@@ -48,6 +49,9 @@ app.use("/v1/google/*", (c, next) => (c.req.path === NOTIFY_PATH ? notifyLimit(c
 app.use("/api/auth/*", rateLimit("auth"));
 // Linking a subscription costs a call to Apple and D1 writes (task 227).
 app.use("/v1/subscription/*", rateLimit("subscription"));
+// App Store Server Notifications (task 228): Apple's servers, shared by every
+// subscription, so a much higher per-address limit (see RATE_LIMITS.appleNotify).
+app.use(APPLE_NOTIFICATIONS_PATH, rateLimit("appleNotify"));
 
 /**
  * The largest request body any route reads. The biggest honest one is a
@@ -107,6 +111,8 @@ app.route("/", google);
 app.route("/", googlePush);
 app.route("/", googleCreate);
 app.route("/", subscription);
+// Not in the OpenAPI spec: only Apple calls it.
+app.route("/", appleNotifications);
 
 export const openAPIConfig = {
   openapi: "3.0.3",
