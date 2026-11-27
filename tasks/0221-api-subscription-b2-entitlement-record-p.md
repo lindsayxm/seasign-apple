@@ -5,7 +5,7 @@ status: blocked
 owner: implementer-1
 depends_on: [13]
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T14:54:58Z
+updated: 2026-11-27T14:55:57Z
 ---
 
 ## Goal
@@ -45,3 +45,4 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 - 2026-11-25T03:58:38Z [implementer-1] Lead: the rework ee671ba checked by the lead, who did not write it: the source diff read (millisecond clock floor, bounded times, ties fail closed, follow-up read scoped by user, fixed write error) and the lead's run at ee671ba: npm test 'Test Files 24 passed (24)', 'Tests 2114 passed (2114)', tsc exit 0. The first part stands as reviewed. REMAINS, waiting on the user's choice of how Apple's purchase data is verified: the route that links the phone's purchase to the signed-in account, the verification, the App Store Server Notifications handler, whether Sandbox rows count in production; and the reviewer's design questions in the note of the first review (which signed date orders rows, a purchase claimed from a second Apple ID, an unlinked subscription's notifications). Not built here: no-store on requireSession's answers and on paid routes (do it in task 222 or 224).
 - 2026-11-25T03:58:38Z [implementer-1] status: in-progress → blocked — Waits on the user's choice of how the server verifies Apple's purchase data (App Store Server API with a key the user sets, recommended by the lead, or X.509 chain validation in the Worker). The table, the check, the gate and the upsert interface are built and reviewed (477be94, ee671ba).
 - 2026-11-27T14:54:58Z [lead] Lead: the user chose the App Store Server API (option A) on 2026-11-27: the phone sends the transaction ID, the Worker asks Apple for the current status and records that; a notification is only a signal to ask Apple again. No X.509 chain validation. Secrets (In-App Purchase key, key ID, issuer ID) are set by the user. Recorded in memory/decisions/2026-11-27-user-decisions.md. Still waits on the user's answer about sandbox purchases on the production server before the Apple part is built.
+- 2026-11-27T14:55:57Z [lead] Lead: the user chose on 2026-11-27 that a sandbox subscription counts on the production server the same as a real one (the row keeps its environment). Recorded in memory/decisions/2026-11-27-user-decisions.md. Both of the user's answers this task waited on are now given.
