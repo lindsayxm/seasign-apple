@@ -1,11 +1,11 @@
 ---
 id: 225
 title: API subscription B6: Cron morning refresh for subscribed accounts only
-status: backlog
-owner: 
-depends_on: [222]
+status: in-progress
+owner: implementer-1
+depends_on: []
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T16:41:20Z
+updated: 2026-11-27T19:08:19Z
 ---
 
 ## Goal
@@ -30,3 +30,6 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 
 - 2026-11-25T02:31:50Z [li] created (backlog)
 - 2026-11-27T16:41:20Z [lead] Lead, 2026-11-27, the user's decision: the morning refresh fetches followed sites only and NEVER runs AI.
+- 2026-11-27T19:08:19Z [lead] status: backlog → todo
+- 2026-11-27T19:08:19Z [lead] depends on: #222 → none
+- 2026-11-27T19:08:19Z [implementer-1] status: todo → in-progress — claimed by implementer-1
