@@ -289,6 +289,55 @@ describe("DELETE /v1/account: what is deleted", () => {
   });
 });
 
+describe("DELETE /v1/account: body, cache and refusals", () => {
+  it("refuses a body over the 64 KB cap with the fixed 400 before anything is read, and ignores a small body", async () => {
+    const person = await signInAs(nextSub());
+    const world = stubWorld();
+    const big = await app.request(
+      `${BASE}/v1/account`,
+      { method: "DELETE", headers: { authorization: `Bearer ${person.bearer}`, "content-type": "application/json", "x-apple-authorization-code": CODE }, body: "x".repeat(64 * 1024 + 1) },
+      testEnv(),
+    );
+    expect(big.status).toBe(400);
+    expect(big.headers.get("cache-control")).toBe("no-store");
+    expect(await big.json()).toEqual({ error: "invalid_request", message: "The request body is too large" });
+    expect((await holdings(person.userId, DEVICE)).user).toBe(1);
+    expect(world.calls).toEqual([]);
+
+    const small = await app.request(
+      `${BASE}/v1/account`,
+      { method: "DELETE", headers: { authorization: `Bearer ${person.bearer}`, "content-type": "application/json" }, body: JSON.stringify({ userId: "someone-else" }) },
+      testEnv(),
+    );
+    expect(small.status).toBe(200);
+    expect((await holdings(person.userId, DEVICE)).user).toBe(0);
+  });
+
+  it("says no-store on its refusals too", async () => {
+    stubWorld();
+    captureConsole();
+    const unauthorized = await deleteAccount(null);
+    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.headers.get("cache-control")).toBe("no-store");
+    expect(await unauthorized.json()).toEqual({ error: "unauthorized", message: "Sign in again" });
+
+    const person = await signInAs(nextSub());
+    const real = env.DB;
+    const broken = new Proxy(real, {
+      get(target, property) {
+        if (property === "batch") return () => Promise.reject(new Error("D1 down (test)"));
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const unavailable = await deleteAccount(person.bearer, {}, testEnv(true, { DB: broken }));
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get("cache-control")).toBe("no-store");
+    expect(((await unavailable.json()) as { error: string }).error).toBe("deletion_unavailable");
+    expect((await holdings(person.userId, DEVICE)).user).toBe(1);
+  });
+});
+
 describe("DELETE /v1/account: a failure in the middle", () => {
   it("rolls everything back when the user row's delete fails after earlier statements ran, and a retry then works", async () => {
     const sub = nextSub();

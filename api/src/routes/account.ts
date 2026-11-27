@@ -50,7 +50,9 @@
 // The three optional headers are never a reason to refuse: one that is
 // missing or of the wrong shape is ignored. They are headers, not a body,
 // because a DELETE's body has no defined meaning (RFC 9110) and OpenAPI
-// 3.0.3 does not describe one. Nothing of them is logged or echoed.
+// 3.0.3 does not describe one. Nothing of them is logged or echoed. A body
+// is never read; one over the 64 KB cap is refused by app.ts (400) before
+// the session is checked.
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
 import { markStatements } from "../lib/ai-use-marks.ts";
@@ -115,7 +117,7 @@ const AccountDeletedSchema = z
   })
   .openapi("AccountDeleted");
 
-const ERROR_CODES = ["unauthorized", "rate_limited", "internal_error", "auth_unavailable", "deletion_unavailable"] as const;
+const ERROR_CODES = ["invalid_request", "unauthorized", "rate_limited", "internal_error", "auth_unavailable", "deletion_unavailable"] as const;
 
 const AccountErrorSchema = z
   .object({
@@ -138,6 +140,7 @@ const deleteAccount = createRoute({
   request: { headers: AccountDeleteHeadersSchema },
   responses: {
     200: { description: "The account is deleted", content: { "application/json": { schema: AccountDeletedSchema } } },
+    400: errorResponse("invalid_request: a request body over 64 KB (the API's cap on every /v1 route, checked before the session); nothing was deleted. The route reads no body: send none"),
     401: errorResponse("unauthorized: no session, or one that has ended (also after the account was deleted); sign in again"),
     429: { ...errorResponse("rate_limited: too many requests from this network"), headers: retryAfterHeader(true) },
     500: errorResponse("internal_error: something went wrong in the API"),
