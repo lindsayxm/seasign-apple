@@ -1295,3 +1295,28 @@ describe("requireSession when reading the session throws (task 226 rework)", () 
     expect(lines.join("\n")).not.toContain(rawToken);
   });
 });
+
+describe("Better Auth's own endpoints when D1 fails (task 226 rework)", () => {
+  it("get-session and sign-out print neither the bearer nor the bare session token", async () => {
+    mockApple();
+    const signed = await signIn(await idToken());
+    const bearer = signed.headers.get("set-auth-token")!;
+    const rawToken = ((await signed.json()) as { token: string }).token;
+    const lines = captureConsole();
+    const failing = testEnv({ DB: dbFailingOnRun(/"session"/i) });
+    const read = await app.request(`${BASE}/api/auth/get-session`, { headers: { authorization: `Bearer ${bearer}` } }, failing);
+    const out = await app.request(`${BASE}/api/auth/sign-out`, { method: "POST", headers: { authorization: `Bearer ${bearer}` } }, failing);
+    expect(read.status).toBe(500);
+    // Better Auth answers a sign-out whose delete failed as a success; the
+    // session row stays until it expires, though the phone drops its token.
+    expect(out.status).toBe(200);
+    for (const answer of [read, out]) {
+      const text = await answer.text();
+      expect(text).not.toContain(rawToken);
+      expect(answer.headers.get("cache-control")).toBe("no-store");
+    }
+    const printed = lines.join("\n");
+    expect(printed).not.toContain(rawToken);
+    expect(printed).not.toContain(bearer);
+  });
+});
