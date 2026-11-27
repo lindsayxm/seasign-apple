@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T18:47:49Z
+updated: 2026-11-27T19:13:40Z
 ---
 
 ## Goal
@@ -36,3 +36,5 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 - 2026-11-27T18:47:49Z [lead] depends on: #224 → none
 - 2026-11-27T18:47:49Z [implementer-2] status: todo → in-progress — claimed by implementer-2
 - 2026-11-27T18:47:49Z [lead] Lead: claimed while task 224 is in its second review (its code is committed: eb9125d, 64ebc7e, 5abc3dc, 7c99dd6; the rework changed no route schema). Generate the spec from COMMITTED code only: another implementer has uncommitted work for DELETE /v1/account in api/. Make a clean export of HEAD's api/ in the scratchpad (git archive), link node_modules, run npm run openapi there and copy the resulting openapi.json into openapi/; check that the diff holds only discover, the link route's 503 text and the ten sync operations. Sync routes are in the spec but the phone does not call them until task 14.
+- 2026-11-27T19:13:40Z [implementer-2] Spec regenerated from a git archive of HEAD's api/ and openapi/ in the scratchpad (node_modules symlinked), npm run openapi there, openapi.json copied in. Diff checked with a script: discover (no x-llm-key, no provider, kept added, bearerAuth, 401/403/429 daily_limit_reached/503 added, 402 gone, Retry-After now required), the link route's 503 text, ten sync operations and 26 Sync* schemas; nothing else changed.
+- 2026-11-27T19:13:40Z [implementer-2] Built: Account/SessionToken.swift (SessionToken redacted, SessionTokenStore, KeychainSessionTokenStore service seasign.session-token, SessionBearer middleware adding Authorization: Bearer only to the spec's bearerAuth operations and throwing SessionMissing without a token or over http in Release), Store/Keychain.swift (KeychainFailure moved here, LegacyLLMKey.removeOnce: deletes service seasign.llm-api-key account default once, flag in UserDefaults set only on success/not found). AIRule.maySend(subscription:signedIn:confirmed:), SearchGate and AISearchModel rewritten; Settings.aiSharingConfirmed added (old AI fields and SearchCount kept in the schema, unread). Removed APIKeyStore.swift, the key/provider/cap UI, RawKeyHeader, DailyCap, KeyStatus, the cap/spacing/count logic.

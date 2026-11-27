@@ -1,11 +1,11 @@
 ---
 id: 223
 title: API subscription B4: DELETE /v1/account
-status: review
+status: done
 owner: implementer-1
 depends_on: []
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T19:07:37Z
+updated: 2026-11-27T19:23:31Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 
 ## Acceptance criteria
 
-- [ ] Test: after the delete no table holds a row for that user and another user's rows are untouched
-- [ ] npm test and npx tsc --noEmit pass; spec and client regenerated; iOS builds
+- [x] Test: after the delete no table holds a row for that user and another user's rows are untouched
+- [x] npm test and npx tsc --noEmit pass; spec and client regenerated; iOS builds
 
 ## Relevant files
 
@@ -41,3 +41,8 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 - 2026-11-27T19:03:45Z [implementer-1] Verified: npm test 28 files, 2375 tests; one timing failure in rate-limit.test.ts (google real binding, 30 s timeout under load), which passed alone (112/112). npx tsc --noEmit clean. test/account.test.ts 23 tests. Not verified: real Apple revocation (needs the key, the App ID with Sign in with Apple, a device); iOS build not run (no iOS change, spec not regenerated).
 - 2026-11-27T19:07:37Z [implementer-1] Rework after self-review (commit after b298f8d): the route now declares 400 invalid_request (app.ts body cap, before the session check; a small body is ignored) and AccountError includes invalid_request; tests for the cap and for no-store on 401 and 503. Spec change line for task 230 therefore: AccountError codes invalid_request, unauthorized, rate_limited, internal_error, auth_unavailable, deletion_unavailable; responses 200, 400, 401, 429, 500, 503. Full run after the change: npm test 28 files passed, 2377 tests passed; npx tsc --noEmit exit 0. openapi/openapi.json is modified in the working tree by someone else; task 230 should regenerate after this task's commits. api/.env.example placeholders (APPLE_SIGN_IN_KEY, APPLE_SIGN_IN_KEY_ID, APPLE_SIGN_IN_TEAM_ID) are uncommitted for the lead.
 - 2026-11-27T19:07:37Z [implementer-1] status: in-progress → review
+- 2026-11-27T19:19:50Z [implementer-1] criterion 1 met: Test: after the delete no table holds a row for that user and another user's rows are untouched
+- 2026-11-27T19:19:50Z [implementer-1] criterion 2 met: npm test and npx tsc --noEmit pass; spec and client regenerated; iOS builds
+- 2026-11-27T19:19:50Z [implementer-1] review: PASS, no blocker; one recommended fix. Reviewed from a clean git archive of HEAD 84f270f with fresh npm ci: npm test 28 files passed, 2377 tests passed; npx tsc --noEmit exit 0; drizzle-kit generate: no schema changes, 0008 prevId = 0007 id. Criterion 1 verified (test passes; my probe failed each of the 16 batch statements in turn and found every row, session and mark unchanged each time). Criterion 2 ticked under the lead's decision 5: npm test and tsc pass, and npm run openapi in the export gives exactly the deleteAccount operation the notes list (3 optional headers, 200/400/401/429/500/503, AccountError codes as listed); spec not written, iOS not built, per decision 5. Hard rule probes (all outbound stubbed, deny by default): a discover request held after the gate and mark check while the deletion commits gets 503 with no call (FK on the reservation), relinked account then 1 call; call in flight during deletion: relinked account 429 x4, total 1 call; two subscriptions, relink the second: 429; give-backs to the cap then delete and relink: total 3 calls. Path variants and other methods: 404, nothing deleted. Findings: (1) recommended fix, low-medium: api/src/lib/apple-revoke.ts readCapped (lines 86-117, called at 179 and 209) takes no signal, unlike google.ts and llm/http.ts, so the 8 s deadline does not cover the body read; a stubbed token answer whose body never ends kept DELETE /v1/account from answering (still hung after 3 s with the deadline at 100 ms; account already deleted). Whether the real runtime errors the body on abort is not shown by a stub. (2) low, pre-existing task 226: if the used-token pre-read fails, a replayed identity token after deletion is answered 401 token_used but leaves a new user and account row (no session); reproduced. (3) low: ai_search_marks are cleared only by the next deletion (ai-use-marks.ts line 73), so not removed after two days, only ignored; a cron task could clear them. (4) low, documented residual: entitlements are read before the batch (account.ts 195-208). (5) note for the phone task: a committed batch whose answer is lost would be answered 503 'Nothing was deleted' and the retry is 401; without X-Device-Token this phone's channels stay until they expire. Departures: agree with keeping verification marks, headers instead of a body, malformed headers ignored, and a released day counting as used; also agree with the HMAC mark.
+- 2026-11-27T19:22:40Z [implementer-1] review (addendum): reviewed at HEAD 84f270f (no later api commits). Low, against decision 3: calendar_channels rows of the account's OTHER phones (device token, Google resource ID) always survive a deletion, since only the calling phone's token is sent; they are requested with a 7-day TTL (google-push.ts line 39/249), and expired rows are swept only at a later watch or at that channel's notify (lines 320, 482), so until then Google keeps notifying and the Worker keeps pushing to those phones. By the push design the rows hold no user ID, so this is not fixable server-side without a user link; the phone task can note it. Criterion 2 is ticked on the lead's replacement wording (decision 5), not on a regenerated spec or an iOS build.
+- 2026-11-27T19:23:31Z [lead] status: review → done
