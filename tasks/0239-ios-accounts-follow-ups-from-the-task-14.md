@@ -1,11 +1,11 @@
 ---
 id: 239
 title: iOS accounts: follow-ups from the task 14 review
-status: todo
-owner: 
+status: in-progress
+owner: implementer-2
 depends_on: []
 created: 2026-11-27T21:51:08Z
-updated: 2026-11-27T21:51:08Z
+updated: 2026-11-27T22:21:30Z
 ---
 
 ## Goal
@@ -30,3 +30,5 @@ From task 14's review (passed). (1) AccountModel.swift 407-422 and SeasignAPI.de
 ## Log
 
 - 2026-11-27T21:51:08Z [lead] created (todo)
+- 2026-11-27T22:21:30Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-27T22:21:30Z [lead] Lead: task 238 is committed (0eb11ec, fb99013, a2407ea) and in review; it changed AccountModel (onSessionStatusChange, the pause of Google push), AISearchModel (a 401 marks the token refused in memory when the Keychain delete fails: item 6 here may be done, check) and TodayView (the scene guard). Add from task 238's report: clear a stored AI 403 (Settings.aiServerRefusalRaw) after a successful subscription link that says the ai tier is active or after a new sign-in, so a person who renewed is not left with AI off until they tap Search now; the server still decides every search. And the rest of TodayView's .task (feed.refresh()) runs unguarded on a background launch: guard it on the scene being active too, unless a background refresh there is intended (say which).
