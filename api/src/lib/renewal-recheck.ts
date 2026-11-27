@@ -13,21 +13,26 @@
 // no call:
 //   - no row of the account is active now (`isActive`);
 //   - some row "looks lapsed": state "active", no revocation, its expiry has
-//     passed, and Apple has not confirmed it since that expiry
-//     (`looksLapsedSinceConfirmed`, the same condition the AI gate uses in
-//     src/lib/ai-gate.ts, which is left as it is).
+//     passed, and Apple has not confirmed it since that expiry, or did but
+//     more than STAMP_MAX_AGE_MS (24 hours) ago (`looksLapsedSinceConfirmed`;
+//     the AI gate in src/lib/ai-gate.ts uses the first half, and its hourly
+//     re-check covers the second).
 // Then `refreshFromApple` re-asks Apple for those rows, with the per-account
 // limiter (RATE_LIMIT_APPLE_USER), and records Apple's answer. A renewal
 // becomes an active row and `requireEntitlement` lets the request through; a
 // lapse becomes a closed row and it answers 403. Once Apple has answered, the
 // row's confirmation time is later than its expiry, so it is not asked about
-// again. That includes Apple answering that it does not know the row (or an
-// answer about this app that leaves it out or that the record refuses): the
-// row is past its expiry, so it already grants nothing, and refreshFromApple
-// moves only its confirmation time (task 233); it then no longer looks
-// lapsed, and requireEntitlement answers 403 instead of a 503 and a call to
-// Apple on every request. A later link or answer from Apple supersedes it as
-// usual.
+// again for a day. That includes Apple answering explicitly that it does not
+// know the row (404 TransactionIdNotFoundError or 400
+// InvalidTransactionIdError, task 233): the row is past its expiry, so it
+// already grants nothing, and refreshFromApple moves only its confirmation
+// time (a "stamp"); it then no longer looks lapsed, and requireEntitlement
+// answers 403 instead of a 503 and a call to Apple on every request. Once the
+// stamp is 24 hours old the row looks lapsed again and is asked about again,
+// so a payer stamped by mistake recovers within a day. A later link or answer
+// from Apple supersedes it at any time, as usual. Any other answer that does
+// not confirm the row (left out, empty, refused by the record) stamps nothing
+// and is the 503 below.
 //
 // THE HARD RULE (memory/decisions/2026-11-24-subscription-gate-and-ai-lapse-
 // rule.md): this grants nothing itself. It only refreshes the record; the
@@ -42,7 +47,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { createMiddleware } from "hono/factory";
 import { entitlements, type Entitlement } from "../db/schema.ts";
-import { refreshFromApple } from "./apple-recheck.ts";
+import { STAMP_MAX_AGE_MS, refreshFromApple } from "./apple-recheck.ts";
 import { appStoreConfig } from "./appstore.ts";
 import { ENTITLEMENT_UNAVAILABLE, isActive } from "./entitlements.ts";
 import { UNAUTHORIZED, type SessionVariables } from "./session.ts";
@@ -52,7 +57,9 @@ type LapseFields = Pick<Entitlement, "state" | "revokedAt" | "expiresAt" | "conf
 /**
  * True for a row that still says "active", carries no revocation, whose
  * expiry is at or before `now`, and which Apple has not confirmed since that
- * expiry: the shape a lost renewal notification leaves behind.
+ * expiry (the shape a lost renewal notification leaves behind), or whose
+ * last confirmation is more than STAMP_MAX_AGE_MS old (a stamp that has
+ * lapsed, task 233).
  */
 export function looksLapsedSinceConfirmed(row: LapseFields, now: number): boolean {
   return (
@@ -60,8 +67,14 @@ export function looksLapsedSinceConfirmed(row: LapseFields, now: number): boolea
     row.revokedAt === null &&
     typeof row.expiresAt === "number" &&
     row.expiresAt <= now &&
-    (row.confirmedAt === null || row.confirmedAt < row.expiresAt)
+    (row.confirmedAt === null || row.confirmedAt < row.expiresAt || row.confirmedAt < now - STAMP_MAX_AGE_MS)
   );
+}
+
+/** For a row that looks lapsed: refreshFromApple's `confirmedBefore` that makes it due (its expiry, or for a lapsed stamp the stamp's age limit). */
+function dueBefore(row: LapseFields, now: number): number {
+  const expiresAt = row.expiresAt as number;
+  return row.confirmedAt === null || row.confirmedAt < expiresAt ? expiresAt : now - STAMP_MAX_AGE_MS;
 }
 
 /** The middleware with an injected clock (Unix ms). Mount after requireSession and before requireEntitlement. */
@@ -93,8 +106,8 @@ export function lapsedRenewalRecheck(clock: () => number) {
       const rows = await readRows();
       const lapsed = rows.some((row) => isActive(row, now)) ? [] : rows.filter((row) => looksLapsedSinceConfirmed(row, now));
       if (lapsed.length > 0) {
-        // Ask about every row confirmed before the latest of those expiries (or never).
-        const confirmedBefore = Math.max(...lapsed.map((row) => row.expiresAt as number));
+        // Ask about every row confirmed before the latest of those thresholds (or never), so each lapsed-looking row is due.
+        const confirmedBefore = Math.max(...lapsed.map((row) => dueBefore(row, now)));
         const refreshed = await refreshFromApple(db, appStoreConfig(c.env), userId, now, { confirmedBefore, limiter: c.env.RATE_LIMIT_APPLE_USER });
         if (refreshed.outcome !== "refreshed") {
           const after = await readRows();

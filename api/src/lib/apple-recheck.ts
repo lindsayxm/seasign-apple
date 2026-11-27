@@ -26,11 +26,17 @@
 // - Apple answering that it does not know a stored row's transaction ID, or
 //   leaving the row out of its answer, or an answer for another bundle ID,
 //   writes nothing for that row's facts: the row stays as Apple last
-//   described it and the outcome is "unavailable". Only when the row already
-//   grants nothing at that moment (not active, revoked, or past its expiry)
-//   does its confirmation time move to now (task 233, markAnsweredButClosed),
-//   so a lapsed-looking row Apple does not know is not asked about on every
-//   request; an unexpired active row is left unconfirmed.
+//   described it and the outcome is "unavailable". Only on Apple's explicit
+//   not-found answer (TransactionIdNotFoundError 4040010 from the host or
+//   hosts asked, or InvalidTransactionIdError 4000006), and only when the row
+//   already grants nothing at that moment (not active, revoked, or past its
+//   expiry), does its confirmation time move to now (task 233,
+//   markNotKnownToApple): a "stamp", so a lapsed-looking row Apple does not
+//   know is not asked about on every request. A stamp lapses after
+//   STAMP_MAX_AGE_MS (24 hours), when the row is asked about again
+//   (renewal-recheck.ts). An unexpired active row is never stamped, and
+//   nothing else (a row left out, an empty answer, an answer the record
+//   refuses, an unknown product, a clock difference) stamps anything.
 // - Each row is asked of the environment Apple named for it earlier
 //   (production or sandbox), so a sandbox row costs no production request.
 //   One answer covers every row of the account that it lists, so an account
@@ -38,7 +44,7 @@
 import { and, eq, isNotNull, isNull, lte, ne, or } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { entitlements } from "../db/schema.ts";
-import { getAllSubscriptionStatuses, type AppStoreConfig, type StatusLookup } from "./appstore.ts";
+import { TRANSACTION_ID_PATTERN, getAllSubscriptionStatuses, type AppStoreConfig, type StatusLookup } from "./appstore.ts";
 import { APPLE_ENVIRONMENTS, UPGRADED_STATE, recordRecheckedSubscription, type AppleEnvironment } from "./entitlements.ts";
 
 /**
@@ -170,15 +176,22 @@ async function applyAnswer(
 }
 
 /**
- * After Apple has answered about a row without confirming it (task 233: it
- * does not know the transaction ID, or its answer about this app leaves the
- * row out or is refused by the record), moves the row's confirmation time to
- * `now` so the re-checks driven by a session stop asking about it on every
- * request: a row confirmed after its expiry no longer "looks lapsed"
- * (renewal-recheck.ts, ai-gate.ts), and the AI gate's hourly re-check waits
- * an hour. Nothing else is written: state, expiry, revocation and signedAt
- * stay as Apple last described them, so a later link or answer from Apple
- * supersedes the row exactly as before and there is nothing to undo.
+ * How long a stamp (markNotKnownToApple) holds: a stamped row is asked about
+ * again once its stamp is older than this, so a payer stamped by mistake
+ * recovers within a day without a notification or a link (task 233).
+ */
+export const STAMP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * After Apple has answered explicitly that it does not know a row's
+ * transaction ID (task 233), moves the row's confirmation time to `now` so
+ * the re-checks driven by a session stop asking about it on every request: a
+ * row confirmed after its expiry no longer "looks lapsed" until the stamp is
+ * STAMP_MAX_AGE_MS old (renewal-recheck.ts), and the AI gate's hourly
+ * re-check waits an hour. Nothing else is written: state, expiry, revocation
+ * and signedAt stay as Apple last described them (`factColumns` in
+ * entitlements.ts stays their only writer), so a later link or answer from
+ * Apple supersedes the row exactly as before and there is nothing to undo.
  *
  * THE HARD RULE: one UPDATE whose WHERE itself admits only a row that grants
  * nothing at `now` (not "active", revoked, or with no expiry or an expiry at
@@ -189,7 +202,7 @@ async function applyAnswer(
  * written. Scoped by the user ID and the original transaction ID. Throws only
  * the storage error the caller already turns into "unavailable".
  */
-async function markAnsweredButClosed(db: DrizzleD1Database, userId: string, row: { id: string; signedAt: number; confirmedAt: number | null }, now: number): Promise<void> {
+async function markNotKnownToApple(db: DrizzleD1Database, userId: string, row: { id: string; signedAt: number; confirmedAt: number | null }, now: number): Promise<void> {
   await db
     .update(entitlements)
     .set({ confirmedAt: now })
@@ -253,16 +266,17 @@ export async function refreshFromApple(
       if (lookup.outcome === "unavailable") return { outcome: "unavailable" };
       if (lookup.outcome === "not_found") {
         console.error("apple-recheck: Apple does not know a linked subscription");
-        await markAnsweredButClosed(db, userId, row, now);
+        // getAllSubscriptionStatuses also says not_found, without asking, for
+        // an ID of the wrong shape; only an ID Apple was asked about is stamped.
+        if (TRANSACTION_ID_PATTERN.test(id)) await markNotKnownToApple(db, userId, row, now);
         failed = true;
         continue;
       }
       const confirmed = await applyAnswer(db, userId, config, lookup, own, now);
       for (const other of confirmed) pending.delete(other);
       if (!confirmed.has(id)) {
+        // Not a "does not know": nothing is stamped, and the caller answers 503.
         console.error("apple-recheck: Apple's answer did not confirm the subscription asked about");
-        // An answer about this app that leaves the row out or that the record refuses.
-        if (lookup.bundleId === config.bundleId) await markAnsweredButClosed(db, userId, row, now);
         failed = true;
       }
     }

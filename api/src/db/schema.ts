@@ -216,10 +216,15 @@ export const entitlements = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
     /**
      * When Apple last answered about this subscription (task 228): set on
-     * every answer from the App Store Server API that names the row, also
-     * when the answer changes nothing (`updated_at` does not move then). Null
-     * means never confirmed, which counts as due for a re-check. The hourly
-     * re-check before AI search reads it; it never grants anything itself.
+     * every answer from the App Store Server API that names the row and is
+     * recorded or agrees with it, also when the answer changes nothing
+     * (`updated_at` does not move then). Also set when Apple answers
+     * explicitly that it does not know the row's transaction ID, but only on
+     * a row that already grants nothing (task 233, `markNotKnownToApple` in
+     * src/lib/apple-recheck.ts; such a stamp is asked about again after 24
+     * hours). Null means never confirmed, which counts as due for a re-check.
+     * The hourly re-check before AI search reads it; it never grants anything
+     * itself.
      */
     confirmedAt: integer("confirmed_at"),
   },

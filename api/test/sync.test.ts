@@ -15,13 +15,14 @@ import {
   verification,
 } from "../src/db/schema.ts";
 import { aiSearchAllowed } from "../src/lib/ai-gate.ts";
-import { TRANSACTION_ID_NOT_FOUND } from "../src/lib/appstore.ts";
-import { AI_SUBSCRIPTION_PRODUCT_ID, ENTITLEMENT_UNAVAILABLE, SUBSCRIPTION_REQUIRED, recordVerifiedSubscription } from "../src/lib/entitlements.ts";
+import { refreshFromApple } from "../src/lib/apple-recheck.ts";
+import { TRANSACTION_ID_NOT_FOUND, appStoreConfig } from "../src/lib/appstore.ts";
+import { AI_SUBSCRIPTION_PRODUCT_ID, ENTITLEMENT_UNAVAILABLE, SUBSCRIPTION_REQUIRED, isActive, recordVerifiedSubscription } from "../src/lib/entitlements.ts";
 import { SYNC_ID_NAMESPACE, STARTER_LIST_ITEM_IDS, STARTER_SITE_IDS, STARTER_UPDATED_AT, uuidV5 } from "../src/lib/sync-ids.ts";
 import { MAX_PULL_PAGE_BYTES, SYNC_TABLES, TOMBSTONE_MAX_AGE_MS } from "../src/lib/sync-store.ts";
 import { rowsWithinBudget } from "../src/routes/sync.ts";
 import { startWorker } from "./start-worker.ts";
-import { DAY, HOUR, MINUTE, account, appleAnswer, bindings, call, db, insertRow, perUser, resetLimiter, setUpWorld, stubApple } from "./sync-world.ts";
+import { BUNDLE_ID, DAY, HOUR, MINUTE, account, appleAnswer, bindings, call, db, insertRow, perUser, resetLimiter, setUpWorld, stubApple } from "./sync-world.ts";
 
 startWorker();
 setUpWorld();
@@ -272,24 +273,114 @@ describe("a row that looks lapsed is re-checked with Apple before sync refuses",
     expect(outbound.appleCalls).toHaveLength(asked);
   });
 
-  it("the same for an answer about this app that leaves the row out (task 233)", async () => {
+  it("stamps on Apple's other explicit answer too: 400 InvalidTransactionIdError (4000006) (task 233)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { bearer } = await account(lapsedShape());
-    const outbound = stubApple(() => appleAnswer({ originalTransactionId: "2000000999999999" }));
+    const outbound = stubApple(() => new Response(JSON.stringify({ errorCode: 4000006, errorMessage: "Invalid transaction id." }), { status: 400 }));
     expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
     expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
     expect(outbound.appleCalls).toHaveLength(1);
   });
 
-  it("the same for an answer naming the row that the record refuses (a product this API does not know) (task 233)", async () => {
+  // Answers that do not say "I do not know this ID": nothing is stamped, and every request answers 503 and asks again.
+  const notStamping: [string, (id: string) => Response][] = [
+    ["an answer about this app that leaves the row out", () => appleAnswer({ originalTransactionId: "2000000999999999" })],
+    ["an answer with empty data", () => new Response(JSON.stringify({ environment: "Production", bundleId: BUNDLE_ID, data: [] }), { status: 200 })],
+    ["an answer with no data key", () => new Response(JSON.stringify({ environment: "Production", bundleId: BUNDLE_ID }), { status: 200 })],
+    ["a group with no lastTransactions", () => new Response(JSON.stringify({ environment: "Production", bundleId: BUNDLE_ID, data: [{ subscriptionGroupIdentifier: "21000001" }] }), { status: 200 })],
+    ["an answer the record refuses: a product this API does not know", (id) => appleAnswer({ originalTransactionId: id, productId: "technology.artisan.seasign.lifetime", expiresAt: Date.now() + 30 * DAY })],
+    ["a renewal signed more than 5 minutes ahead of this clock", (id) => appleAnswer({ originalTransactionId: id, expiresAt: Date.now() + 30 * DAY, signedAt: Date.now() + 10 * MINUTE })],
+    ["a 404 without Apple's error code", () => new Response("", { status: 404 })],
+  ];
+  it.each(notStamping)("does not stamp on %s: 503 each time, asked again, the row unchanged (task 233)", async (_name, answer) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const { bearer, userId, row } = await account(lapsedShape());
-    const outbound = stubApple((id) => appleAnswer({ originalTransactionId: id, productId: "technology.artisan.seasign.lifetime", expiresAt: Date.now() + 30 * DAY }));
+    const outbound = stubApple(answer);
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
+    expect(outbound.appleCalls).toHaveLength(2);
+    expect((await db().select().from(entitlements).where(eq(entitlements.userId, userId)))[0]).toEqual(row);
+  });
+
+  it("a stamp lapses after 24 hours: the row is asked about again, and a payer stamped by mistake gets back in (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // A row stamped 23 hours ago (its expiry three days back): 403, Apple not asked.
+    const { bearer, userId, row } = await account({ state: "active", expiresAt: Date.now() - 3 * DAY, confirmedAt: Date.now() - 23 * HOUR });
+    let renewed = false;
+    const outbound = stubApple((id) => (renewed ? appleAnswer({ originalTransactionId: id, expiresAt: Date.now() + 30 * DAY }) : appleNotFound()));
     expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
+    expect(outbound.appleCalls).toEqual([]);
+    // 25 hours old: asked again; Apple still does not know it, so it is stamped afresh (403, then no call).
+    await db().update(entitlements).set({ confirmedAt: Date.now() - 25 * HOUR }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
+    expect(outbound.appleCalls).toEqual([row!.originalTransactionId]);
+    const [restamped] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
+    expect(restamped!.confirmedAt!).toBeGreaterThan(Date.now() - MINUTE);
     expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
     expect(outbound.appleCalls).toHaveLength(1);
-    const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
-    expect(stored).toEqual({ ...row!, confirmedAt: stored!.confirmedAt });
+    // A day later Apple knows it and says it renewed: in again.
+    await db().update(entitlements).set({ confirmedAt: Date.now() - 25 * HOUR }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
+    renewed = true;
+    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
+    expect(outbound.appleCalls).toHaveLength(2);
+  });
+
+  it("the AI gate asks again about a stamped row once the stamp is an hour old (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { userId, row } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID, state: "active", expiresAt: Date.now() - 3 * DAY, confirmedAt: Date.now() - 2 * HOUR });
+    const outbound = stubApple((id) => appleAnswer({ originalTransactionId: id, productId: AI_SUBSCRIPTION_PRODUCT_ID, expiresAt: Date.now() + 30 * DAY }));
+    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: true });
+    expect(outbound.appleCalls).toEqual([row!.originalTransactionId]);
+  });
+
+  it("probe: the AI gate's clock behind a stamp made exactly at the expiry is never allowed (503); at the expiry itself the row is stamped and refused 403 (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const expiry = Date.now() - 10_000;
+    const { userId, row } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID, state: "active", expiresAt: expiry, confirmedAt: expiry - 2 * HOUR });
+    const outbound = stubApple(() => appleNotFound());
+    // The re-check runs with its clock exactly at the expiry: the expiry equals now, so the row grants nothing and is stamped at that instant.
+    expect(await refreshFromApple(db(), appStoreConfig(bindings()), userId, expiry, { confirmedBefore: expiry })).toEqual({ outcome: "unavailable" });
+    const [stamped] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
+    expect(stamped).toEqual({ ...row!, confirmedAt: expiry });
+    expect(isActive(stamped!, expiry)).toBe(false);
+    expect(await aiSearchAllowed(bindings(), userId, expiry)).toEqual({ allowed: false, refusal: { status: 403, body: SUBSCRIPTION_REQUIRED } });
+    // A clock 1 ms, 1 s and 60 s behind the stamp: the row reads as active there, but the stamp is not a confirmation within [now - 1 hour, now].
+    const asked = outbound.appleCalls.length;
+    for (const behind of [1, 1000, 60_000]) {
+      expect(await aiSearchAllowed(bindings(), userId, expiry - behind), `${behind} ms behind`).toEqual({ allowed: false, refusal: { status: 503, body: ENTITLEMENT_UNAVAILABLE } });
+    }
+    expect(outbound.appleCalls).toHaveLength(asked);
+  });
+
+  it("probe: a link racing the Apple call wins; the stamp writes nothing (task 233)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const closing of [false, true]) {
+      const { bearer, userId, row } = await account(lapsedShape());
+      const linkNow = Date.now() - 5_000;
+      const facts = closing
+        ? { state: "expired" as const, expiresAt: Date.now() - HOUR }
+        : { state: "active" as const, expiresAt: Date.now() + 30 * DAY };
+      const outbound = stubApple(async () => {
+        // While Apple is being asked, the link route records a newer answer for the row.
+        const recorded = await recordVerifiedSubscription(
+          db(),
+          userId,
+          { originalTransactionId: row!.originalTransactionId, productId: row!.productId, environment: "Production", ...facts, revokedAt: null, signedAt: linkNow },
+          linkNow,
+        );
+        expect(recorded.outcome).toBe("stored");
+        return appleNotFound();
+      });
+      const response = await call("GET", "/v1/sync/sites", bearer);
+      expect(response.status, `closing ${closing}`).toBe(closing ? 403 : 200);
+      expect(outbound.appleCalls).toHaveLength(1);
+      const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
+      // Exactly what the link wrote: the stamp's compare-and-set saw a new signedAt (and, for the renewal, an active row) and wrote nothing.
+      expect(stored).toMatchObject({ state: facts.state, expiresAt: facts.expiresAt, signedAt: linkNow, confirmedAt: linkNow });
+      outbound.spy.mockRestore();
+    }
   });
 
   it("a later answer from Apple, through the link route's record, makes the row active again (task 233)", async () => {
@@ -776,6 +867,32 @@ describe("bounds", () => {
     expect((await pull("/v1/sync/saved-items", bearer)).body.rows.map((row) => row.notes)).toEqual(kept);
   });
 
+  it("allows a joiner after a letter or mark whatever follows (Malayalam chillu, Persian ZWNJ before a space), and still refuses one with nothing or a space before it (task 233)", async () => {
+    const { bearer } = await account();
+    // Legacy Malayalam chillu: NA, VIRAMA, ZWJ, then a space, or the end of the text.
+    const chillu = "\u0d28\u0d4d\u200d \u0d15";
+    const chilluAtEnd = "\u0d28\u0d4d\u200d";
+    // Persian: a ZWNJ at a word's end, before a space.
+    const persian = "\u0645\u06cc\u200c \u0631";
+    let clock = T0;
+    for (const value of [chillu, chilluAtEnd, persian, `${persian}\u200c`]) {
+      const label = JSON.stringify(value);
+      expect((await push("/v1/sync/list-items", bearer, [item(uuid(), ++clock, { title: value })])).status, label).toBe(200);
+      expect((await push("/v1/sync/saved-items", bearer, [await saved(`https://news.example.com/j${clock}`, ++clock, { notes: value, title: value })])).status, label).toBe(200);
+      expect((await push("/v1/sync/calendar-links", bearer, [link(uuid(), ++clock, { name: value })])).status, label).toBe(200);
+      expect((await push("/v1/sync/sites", bearer, [await site(`https://j${clock}.example.com/`, ++clock, { title: value })])).status, label).toBe(200);
+    }
+    expect((await pull("/v1/sync/list-items", bearer)).body.rows.map((row) => row.title)).toEqual([chillu, chilluAtEnd, persian, `${persian}\u200c`]);
+    // Still refused: a joiner first, after a space, after a tab, after another joiner, or after a symbol with nothing text-like after it.
+    for (const value of ["\u200dnews", "\u200cnews", "news \u200d", "news\t\u200c", "news\u200d\u200d", "\u0d28\u0d4d\u200d\u200d", "\u{1F30A}\u200d", "\u{1F30A}\u200d "]) {
+      expect((await push("/v1/sync/list-items", bearer, [item(uuid(), ++clock, { title: value })])).status, JSON.stringify(value)).toBe(400);
+    }
+    // Addresses keep refusing every joiner, after a letter too.
+    for (const character of ["\u200d", "\u200c"]) {
+      expect((await push("/v1/sync/saved-items", bearer, [await saved(`https://news.example.com/a${character}`, ++clock)])).status).toBe(400);
+    }
+  });
+
   it("reports stale, not limit_reached, for a row that lost to a tombstone the same push then drops (task 233)", async () => {
     const { bearer, userId } = await account();
     const cap = SYNC_TABLES.calendarLinks.cap;
@@ -824,9 +941,10 @@ describe("bounds", () => {
   });
 
   it("rowsWithinBudget keeps whole rows up to the budget, and always the first", () => {
-    const row = { title: "x".repeat(98) }; // 110 bytes of JSON, plus one counted per row
-    expect(rowsWithinBudget([row, row, row], 222)).toBe(2);
-    expect(rowsWithinBudget([row, row, row], 221)).toBe(1);
+    const row = { title: "x".repeat(98) }; // 110 bytes of JSON; [row,row] is 223
+    expect(rowsWithinBudget([row, row, row], 223)).toBe(2);
+    expect(rowsWithinBudget([row, row, row], 222)).toBe(1);
+    expect(JSON.stringify([row, row]).length).toBe(223);
     expect(rowsWithinBudget([row, row], 10)).toBe(1);
     expect(rowsWithinBudget([], 10)).toBe(0);
   });

@@ -66,9 +66,10 @@ export function bindings(extra: Record<string, unknown> = {}): CloudflareBinding
 
 const jws = (payload: Record<string, unknown>) => `${toBase64url(JSON.stringify({ alg: "ES256", x5c: ["MIIB"] }))}.${toBase64url(JSON.stringify(payload))}.c2lnbmF0dXJl`;
 
-/** Apple's StatusResponse for one subscription. Defaults: active base subscription, a month left, signed now. */
-export function appleAnswer(spec: { originalTransactionId: string; status?: number; productId?: string; expiresAt?: number }): Response {
+/** Apple's StatusResponse for one subscription. Defaults: active base subscription, a month left, signed now (`signedAt` for another signing time). */
+export function appleAnswer(spec: { originalTransactionId: string; status?: number; productId?: string; expiresAt?: number; signedAt?: number }): Response {
   const now = Date.now();
+  const signedAt = spec.signedAt ?? now;
   const productId = spec.productId ?? SUBSCRIPTION_PRODUCT_ID;
   const transaction = {
     transactionId: `${spec.originalTransactionId.slice(0, -2)}99`,
@@ -76,12 +77,12 @@ export function appleAnswer(spec: { originalTransactionId: string; status?: numb
     bundleId: BUNDLE_ID,
     productId,
     expiresDate: spec.expiresAt ?? now + 30 * DAY,
-    signedDate: now,
+    signedDate: signedAt,
     environment: "Production",
     appAccountToken: "7d3c1f0a-2b4e-4c6d-8e9f-0a1b2c3d4e5f",
     type: "Auto-Renewable Subscription",
   };
-  const renewal = { originalTransactionId: spec.originalTransactionId, autoRenewProductId: productId, signedDate: now, environment: "Production" };
+  const renewal = { originalTransactionId: spec.originalTransactionId, autoRenewProductId: productId, signedDate: signedAt, environment: "Production" };
   const body = {
     environment: "Production",
     bundleId: BUNDLE_ID,
