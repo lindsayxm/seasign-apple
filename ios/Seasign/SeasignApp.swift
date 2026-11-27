@@ -53,6 +53,9 @@ struct SeasignApp: App {
             return .storeUnreadable
         }
         #endif
+        // The LLM key earlier builds kept in the Keychain is deleted once
+        // (task 230: AI search runs on Seasign's own key).
+        LegacyLLMKey.removeOnce()
         do {
             // A fresh install gets the starter sites and list items here,
             // before any model reads the store (task 218, `StarterContent`).
@@ -93,8 +96,11 @@ struct SeasignApp: App {
             // `-debugEvents YES` shows sample links and events held in memory;
             // `-debugFeed YES` sample sites and headlines, likewise;
             // `-debugSaved YES` sample saved articles, likewise;
-            // `-debugAI YES` AI search configured with a fake key and
-            // AI-found items, likewise (it implies the feed sample).
+            // `-debugAI YES` AI search configured, signed in with a fake
+            // session token and confirmed, with AI-found items, likewise (it
+            // implies the feed sample); `-debugAIConfirmation YES` (with
+            // `-debugAI`) not confirmed yet, so the AI section in Settings
+            // shows the one-time confirmation when it appears.
             // `-debugSeedLink <link>` one public calendar link in a store held
             // in memory, asked for from the API as usual (`EventsModel.seeded`).
             let defaults = UserDefaults.standard
@@ -119,8 +125,7 @@ struct SeasignApp: App {
             // `-debugSavedProblem <case>` shows that problem's line on Saved
             // (`notSaved`, `notRemoved`, `notesNotSaved`), on the in-memory
             // Saved store; `-debugSavedNotesFull YES` (with `-debugSaved`)
-            // the first sample's notes at the limit; `-debugAIKeyUnreadable YES` (with `-debugAI`) a
-            // key store that will not answer, as a locked Keychain.
+            // the first sample's notes at the limit.
             let showAI = defaults.bool(forKey: "debugAI")
             // The subscription (task 217): the real StoreKit model, the gate
             // over it, and AI search's source (`subscriptionWiring`).
@@ -164,11 +169,11 @@ struct SeasignApp: App {
                 showAI: showAI,
                 savedProblem: savedProblem,
                 savedNotesFull: defaults.bool(forKey: "debugSavedNotesFull"),
-                aiKeyUnreadable: defaults.bool(forKey: "debugAIKeyUnreadable")
+                aiAsksConfirmation: defaults.bool(forKey: "debugAIConfirmation")
             )
             // With `-debugAI` the real Keychain is never used, even when the
-            // samples could not be built: the fallback holds the fake key in
-            // memory and sends nothing.
+            // samples could not be built: the fallback holds a fake session
+            // in memory and sends nothing.
             let ai = sample.ai ?? (showAI
                 ? AISearchModel.debugFallback(feed: sample.feed, context: container.mainContext, subscription: aiSubscription)
                 : AISearchModel(context: container.mainContext, feed: sample.feed, subscription: aiSubscription, zone: zone))
@@ -237,7 +242,7 @@ struct SeasignApp: App {
     /// The DEBUG feed, saved and AI samples share one store in memory. With
     /// any flag on, Saved uses that store too (empty unless `showSaved`),
     /// so saving a sample headline never writes into the user's own store.
-    /// The AI sample also keeps its settings, its count and its fake key in
+    /// The AI sample also keeps its settings and its fake session token in
     /// memory, so the user's store and the real Keychain are not touched;
     /// if the feed sample cannot be built, the AI model is still the frozen
     /// in-memory fallback, never one on the real Keychain. `ai` is nil only
@@ -253,7 +258,7 @@ struct SeasignApp: App {
         showAI: Bool,
         savedProblem: SavedModel.Problem? = nil,
         savedNotesFull: Bool = false,
-        aiKeyUnreadable: Bool = false,
+        aiAsksConfirmation: Bool = false,
         feedSample: (ModelContext) throws -> FeedModel = { try FeedModel.sample(context: $0) }
     ) -> (feed: FeedModel, saved: SavedModel, ai: AISearchModel?) {
         guard showFeed || showSaved || showAI || savedProblem != nil,
@@ -269,7 +274,7 @@ struct SeasignApp: App {
         if showAI {
             if sampleFeed !== feed {
                 sampleFeed.addSampleAIItems()
-                ai = AISearchModel.sample(feed: sampleFeed, context: context, subscription: subscription, keyUnreadable: aiKeyUnreadable)
+                ai = AISearchModel.sample(feed: sampleFeed, context: context, subscription: subscription, asksConfirmation: aiAsksConfirmation)
             } else {
                 ai = AISearchModel.debugFallback(feed: sampleFeed, context: context, subscription: subscription)
             }

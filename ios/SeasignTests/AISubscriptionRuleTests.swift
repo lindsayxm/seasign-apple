@@ -71,15 +71,14 @@ private final class RuleClock: @unchecked Sendable {
         var subscription: SubscriptionModel
     }
 
-    /// AI search configured (key, interests, cap) over the real subscription
-    /// model, whose store first answers `state`. `read`: whether that first
-    /// read has landed before the AI model is built.
+    /// AI search configured (signed in, interests, confirmed) over the real
+    /// subscription model, whose store first answers `state`. `read`:
+    /// whether that first read has landed before the AI model is built.
     private func setup(
         _ standing: SubscriptionStanding = .ai,
         context: ModelContext? = nil,
         read: Bool = true,
-        on: Bool = true,
-        cap: Int = 3
+        on: Bool = true
     ) async throws -> Setup {
         let context = try context ?? inMemoryContext()
         let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: standing))
@@ -87,8 +86,7 @@ private final class RuleClock: @unchecked Sendable {
         if read { await subscription.refresh() }
         let (feed, ai) = model(context: context, subscription: subscription)
         ai.setInterests("tide pools, new telescopes")
-        ai.setDailyCap(cap)
-        if on { #expect(ai.setMode(.aiSearch)) }
+        if on { #expect(ai.confirmSharing()) }
         return Setup(context: context, feed: feed, ai: ai, store: store, subscription: subscription)
     }
 
@@ -98,7 +96,7 @@ private final class RuleClock: @unchecked Sendable {
         let ai = AISearchModel(
             api: stubbedDiscoverAPI(stub),
             context: context,
-            keyStore: InMemoryKeyStore(APIKey(typed: fakeKey)),
+            sessionStore: InMemorySessionTokenStore(.sample),
             feed: feed,
             subscription: subscription,
             now: { clock.now },
@@ -147,8 +145,8 @@ private final class RuleClock: @unchecked Sendable {
         func gate(_ standing: SubscriptionStanding) -> SearchGate {
             SearchGate(
                 subscription: SubscriptionAccess(standing: standing, isSignedIn: false),
-                mode: .aiSearch, key: .saved, interests: ["tide pools"], cap: 3, usedToday: 0,
-                lastSentAt: nil, keyRefused: false, isSearching: false
+                session: .present, confirmed: true,
+                mode: .aiSearch, interests: ["tide pools"], isSearching: false
             )
         }
         let now = clock.now
@@ -158,20 +156,21 @@ private final class RuleClock: @unchecked Sendable {
         #expect(gate(.ai).decide(.manual, now: now) == .send)
     }
 
-    /// The toggle's message says why, before anything about the key or the
-    /// interests: without the subscription neither would help.
+    /// The toggle's message says why, before anything about the sign-in or
+    /// the interests: without the subscription neither would help.
     @Test(arguments: notSubscribed)
     func theToggleSaysWhy(_ standing: SubscriptionStanding) throws {
         let access = SubscriptionAccess(standing: standing, isSignedIn: false)
-        for key in [KeyStatus.saved, .missing, .unknown] {
+        for session in [SessionStatus.present, .absent, .unknown] {
             for interests in [["x"], []] {
-                let precondition = AIPrecondition(subscription: access, key: key, interests: interests)
+                let precondition = AIPrecondition(subscription: access, session: session, interests: interests)
                 #expect(precondition != .ready)
+                #expect(precondition.locksToggle)
                 #expect(precondition.message == Self.message(for: standing))
                 if standing == .base { #expect(precondition == .aiTierNeeded) }
             }
         }
-        #expect(AIPrecondition(subscription: aiTierAccess, key: .saved, interests: ["x"]) == .ready)
+        #expect(AIPrecondition(subscription: aiTierAccess, session: .present, interests: ["x"]) == .ready)
     }
 
     // MARK: A change to not subscribed
@@ -208,16 +207,13 @@ private final class RuleClock: @unchecked Sendable {
         #expect(s.ai.mode == .aiSearch)
         #expect(try storedMode(s.context) == "ai_search")
 
-        let used = s.ai.usedToday
         await s.ai.refreshIfDue()
         await s.ai.searchNow()
         #expect(stub.count == 1)
-        #expect(s.ai.usedToday == used)
         clock.advance(2 * 86_400)
         await s.ai.refreshIfDue()
         await s.ai.searchNow()
         #expect(stub.count == 1)
-        #expect(s.ai.usedToday == 0)
         #expect(try storedMode(s.context) == "ai_search")
     }
 
@@ -253,7 +249,6 @@ private final class RuleClock: @unchecked Sendable {
             }
             #expect(s.store.reads == readsBefore + 1)
             #expect(stub.count == 0)
-            #expect(s.ai.usedToday == 0)
             #expect(!s.feed.showsAI)
             #expect(try storedMode(s.context) == "ai_search")
         }
@@ -287,7 +282,6 @@ private final class RuleClock: @unchecked Sendable {
         await ai.refreshIfDue()
         #expect(store.reads == 3)
         #expect(stub.count == 0)
-        #expect(ai.usedToday == 0)
         #expect(!feed.showsAI)
         #expect(try storedMode(first.context) == "ai_search")
 
@@ -297,9 +291,9 @@ private final class RuleClock: @unchecked Sendable {
         #expect(feed.showsAI)
         await ai.refreshIfDue()
         #expect(stub.count == 1)
+        // The day's result is in: automatic searches wait for the next UTC day.
         await ai.refreshIfDue()
         #expect(stub.count == 1)
-        #expect(ai.usedToday == 1)
     }
 
     /// The stored choice survives a state that is not Subscribed and a
@@ -351,17 +345,16 @@ private final class RuleClock: @unchecked Sendable {
 
     // MARK: Subscribed
 
-    /// Subscribed behaves as before: searches are sent up to the day's cap,
-    /// and each one reads the subscription first.
-    @Test func subscribedSearchesAsBeforeUpToTheCap() async throws {
-        let s = try await setup(cap: 2)
+    /// Subscribed on the AI tier, signed in and confirmed: Search now is
+    /// sent each time (the server decides about the day's search), and each
+    /// one reads the subscription first.
+    @Test func subscribedSearchesAndEachSearchReadsTheSubscription() async throws {
+        let s = try await setup()
         let readsBefore = s.store.reads
         await s.ai.searchNow()
         await s.ai.searchNow()
         await s.ai.searchNow()
-        #expect(stub.count == 2)
-        #expect(s.ai.usedToday == 2)
-        #expect(s.ai.capReached)
+        #expect(stub.count == 3)
         #expect(s.store.reads == readsBefore + 3)
         #expect(s.ai.mode == .aiSearch)
         #expect(s.ai.shownMode == .aiSearch)
@@ -370,10 +363,10 @@ private final class RuleClock: @unchecked Sendable {
 
     /// Back to Subscribed, the stored choice applies again by itself: AI-found
     /// headlines show again and automatic searches resume under the usual
-    /// gate and cap.
+    /// gate.
     @Test(arguments: notSubscribed)
     func aiResumesByItselfWhenSubscribedAgain(_ state: SubscriptionStanding) async throws {
-        let s = try await setup(cap: 1)
+        let s = try await setup()
         await s.ai.searchNow()
         #expect(stub.count == 1)
         s.store.reading = FixedSubscriptionStore.reading(for: state)
@@ -390,8 +383,8 @@ private final class RuleClock: @unchecked Sendable {
         #expect(s.feed.showsAI)
         await s.ai.refreshIfDue()
         #expect(stub.count == 2)
-        // The cap (1) still holds.
-        await s.ai.searchNow()
+        // The day's result is in: the next automatic one waits.
+        await s.ai.refreshIfDue()
         #expect(stub.count == 2)
     }
 
@@ -419,13 +412,12 @@ private final class RuleClock: @unchecked Sendable {
         await second.value
         await third.value
         #expect(stub.count == 1)
-        #expect(ai.usedToday == 1)
         #expect(!ai.isCheckingSubscription)
     }
 
     /// A search's read overlaps another read (the listener's) that started
     /// later and lands first: the search goes by that later answer, and one
-    /// request is sent, counted before it leaves.
+    /// request is sent.
     @Test func aSearchWhoseReadIsOvertakenSendsOnce() async throws {
         let (subscription, store, ai) = try await heldSetup()
         stub.hold(true)
@@ -439,7 +431,6 @@ private final class RuleClock: @unchecked Sendable {
         try #require(await pollUntil { stub.waitingCount >= 1 })
         for _ in 0..<50 { await Task.yield() }
         #expect(stub.count == 1)
-        #expect(ai.usedToday == 1)
         // While it is in flight nothing else goes.
         let again = Task { await ai.searchNow() }
         try #require(await pollUntil { store.started == 4 })
@@ -449,7 +440,6 @@ private final class RuleClock: @unchecked Sendable {
         stub.release()
         await search.value
         #expect(stub.count == 1)
-        #expect(ai.usedToday == 1)
     }
 
     /// The same overlap the other way: the search's read is the later one
@@ -465,7 +455,6 @@ private final class RuleClock: @unchecked Sendable {
         store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .ai))
         await listener.value
         #expect(stub.count == 0)
-        #expect(ai.usedToday == 0)
         #expect(subscription.state == .lapsed)
     }
 
@@ -480,7 +469,7 @@ private final class RuleClock: @unchecked Sendable {
         await first.value
         let (_, ai) = model(context: try inMemoryContext(), subscription: subscription)
         ai.setInterests("tide pools")
-        #expect(ai.setMode(.aiSearch))
+        #expect(ai.confirmSharing())
         return (subscription, store, ai)
     }
 
@@ -494,7 +483,6 @@ private final class RuleClock: @unchecked Sendable {
         store.answer(read: 1, with: FixedSubscriptionStore.reading(for: .lapsed))
         await search.value
         #expect(stub.count == 0)
-        #expect(ai.usedToday == 0)
         #expect(!ai.isActive)
         #expect(ai.mode == .aiSearch)
     }
@@ -512,7 +500,6 @@ private final class RuleClock: @unchecked Sendable {
         #expect(s.subscription.standing == .unknown)
         #expect(s.subscription.access.tier == nil)
         #expect(stub.count == 0)
-        #expect(s.ai.usedToday == 0)
         #expect(!s.ai.isActive)
         #expect(!s.feed.showsAI)
         #expect(try storedMode(s.context) == "ai_search")
@@ -520,13 +507,15 @@ private final class RuleClock: @unchecked Sendable {
 
     /// A 2.99 subscriber from the start: the toggle cannot move to Let AI
     /// Search, says the plan line, and nothing is sent by any path, even
-    /// with a key and interests set; AI-found items are hidden. Buying the
-    /// AI tier (a read that says `ai`) lets the choice be made and sent.
+    /// signed in, confirmed and with interests set; AI-found items are
+    /// hidden. Buying the AI tier (a read that says `ai`) lets the choice be
+    /// made and sent.
     @Test func aBaseSubscriberNeverSendsUntilTheAITier() async throws {
         let s = try await setup(.base, on: false)
         #expect(s.subscription.state == .subscribed)
         #expect(s.subscription.tier == .base)
         #expect(s.subscription.allowsPaidFeatures)
+        #expect(!s.ai.confirmSharing())
         #expect(!s.ai.setMode(.aiSearch))
         #expect(s.ai.precondition == .aiTierNeeded)
         #expect(s.ai.shownMode == .myList)
@@ -538,7 +527,7 @@ private final class RuleClock: @unchecked Sendable {
 
         s.store.reading = FixedSubscriptionStore.reading(for: .ai)
         await s.subscription.refresh()
-        #expect(s.ai.setMode(.aiSearch))
+        #expect(s.ai.confirmSharing())
         await s.ai.searchNow()
         #expect(stub.count == 1)
     }
@@ -594,9 +583,10 @@ private final class RuleClock: @unchecked Sendable {
         let (feed, ai) = model(context: context, subscription: wiring.ai)
         ai.setInterests("tide pools")
         // Before any read has landed, the starting Unknown allows nothing.
+        #expect(!ai.confirmSharing())
         #expect(!ai.setMode(.aiSearch))
         await wiring.real.refresh()
-        #expect(ai.setMode(.aiSearch))
+        #expect(ai.confirmSharing())
 
         store.reading = FixedSubscriptionStore.reading(for: state)
         await ai.refreshIfDue()

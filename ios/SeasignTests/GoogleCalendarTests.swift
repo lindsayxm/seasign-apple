@@ -972,6 +972,6 @@ private final class SeenRequest: @unchecked Sendable {
     }
 
     @Test func theAppUsesItsOwnServiceApartFromTheLLMKey() {
-        #expect(KeychainGoogleTokenStore().service != KeychainKeyStore().service)
+        #expect(KeychainGoogleTokenStore().service != LegacyLLMKey.service)
     }
 }

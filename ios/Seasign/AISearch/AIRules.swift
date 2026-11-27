@@ -1,6 +1,11 @@
 import Foundation
 
-/// The LLM providers `POST /v1/discover` can search with. Raw values are the API's.
+/// Who found an AI-found item, as stored in `FeedItem.providerRaw` and
+/// `SavedItem.providerRaw`, for the reading view's "Found by" line. Since
+/// task 230 every search runs on Seasign's own Claude key, so new items are
+/// always `anthropic`; items found by an earlier build on the person's own
+/// key may name another provider, and keep saying so. There is no choice of
+/// provider any more.
 enum AIProvider: String, CaseIterable, Codable, Sendable {
     case anthropic
     case openai
@@ -17,11 +22,12 @@ enum AIProvider: String, CaseIterable, Codable, Sendable {
         }
     }
 
-    static let `default` = AIProvider.anthropic
+    /// Who runs every search now: Claude, on Seasign's key.
+    static let seasign = AIProvider.anthropic
 }
 
 /// The pill toggle in Settings: the user's own list only, or the list plus
-/// what the user's LLM finds on their interests.
+/// what AI search (Claude, on Seasign's key) finds on their interests.
 enum AIMode: String, Codable, Sendable {
     case myList = "my_list"
     case aiSearch = "ai_search"
@@ -31,7 +37,7 @@ enum AIMode: String, Codable, Sendable {
 enum FeedOrigin: String, Codable, Sendable {
     /// A site the user follows.
     case site
-    /// Found by the user's LLM through `POST /v1/discover`.
+    /// Found by AI search through `POST /v1/discover`.
     case ai
 }
 
@@ -141,37 +147,20 @@ enum InterestList {
     }
 }
 
-/// How many searches a day the user allows.
-enum DailyCap {
-    static let `default` = 3
-    static let range = 1...20
-
-    /// A stored or typed value brought into range; nil is the default.
-    static func clamp(_ value: Int?) -> Int {
-        guard let value else { return `default` }
-        return min(range.upperBound, max(range.lowerBound, value))
-    }
-
-    /// Automatic searches are spread through the day: at least 24 h / cap
-    /// apart, and never closer than the feed's own refresh interval.
-    static func spacing(cap: Int) -> TimeInterval {
-        max(FeedModel.refreshInterval, 86_400 / Double(clamp(cap)))
-    }
-
-    /// "2 of 3 searches used today".
-    static func usage(used: Int, cap: Int) -> String {
-        "\(used) of \(cap) \(cap == 1 ? "search" : "searches") used today"
-    }
-}
-
-/// The local calendar day a search is counted on.
+/// Days and time zones for AI search.
 enum SearchDay {
-    /// "2026-11-16" for `date` in `timeZone`.
-    static func key(_ date: Date, timeZone: TimeZone) -> String {
+    /// The server counts one search per account per UTC day: the next UTC
+    /// midnight after `date`, when the next search can be new.
+    static func nextUTCDay(after date: Date) -> Date {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let start = calendar.startOfDay(for: date)
+        return calendar.date(byAdding: .day, value: 1, to: start) ?? date.addingTimeInterval(86_400)
+    }
+
+    /// Whole seconds from `date` to the next UTC midnight, at least 1.
+    static func secondsToNextUTCDay(after date: Date) -> Int {
+        max(1, Int(nextUTCDay(after: date).timeIntervalSince(date).rounded(.up)))
     }
 
     /// The zone's identifier when it is an IANA name the API can read
@@ -223,16 +212,15 @@ enum SearchDay {
     }
 }
 
-/// What is known about the key in the Keychain. The key itself is never held.
-enum KeyStatus: Equatable, Sendable {
-    /// A key is stored.
-    case saved
-    /// The Keychain answered that no key is stored.
-    case missing
+/// What is known about the session token in the Keychain (sign-in, task
+/// 14). The token itself is never held here.
+enum SessionStatus: Equatable, Sendable {
+    /// A token is stored: signed in.
+    case present
+    /// The Keychain answered that no token is stored: signed out.
+    case absent
     /// The Keychain could not be read (for one, before the phone's first
-    /// unlock after a restart), so whether a key is stored is not known.
-    /// Nothing is sent and the pill keeps its place until it can be read;
-    /// AI-found items are hidden meanwhile, as AI search is not active.
+    /// unlock after a restart). Nothing is sent until it can be read.
     case unknown
 }
 
@@ -240,28 +228,38 @@ enum KeyStatus: Equatable, Sendable {
 /// no AI on anything but an active subscription, ever, so that nothing is
 /// charged once a subscription has lapsed. Since task 229 (two prices,
 /// `plans/2026-11-27-two-tiers-and-own-ai-key.md`) AI search is the 5.99
-/// tier's alone. This is the one place that decides whether AI may run;
-/// `SearchGate` (every search, automatic or manual), `AISearchModel.run`
-/// (on the fresh read before each send) and `AIPrecondition` (the toggle,
-/// its message, `isActive` and so the display of AI-found items) all ask it.
+/// tier's alone, and since task 230 it runs on Seasign's own key behind a
+/// session, which the server checks again. This is the one place that
+/// decides; `SearchGate` (every search, automatic or manual),
+/// `AISearchModel.run` (on the fresh read before each send) and
+/// `AIPrecondition` (the toggle, its message, `isActive` and so the display
+/// of AI-found items) all ask it.
 enum AIRule {
-    /// True only for Subscribed AND the `ai` tier. The 2.99 tier (`base`),
-    /// free, lapsed and unknown (including "not read yet" and a product this
-    /// build does not know) all say no. Signing in does not change the
-    /// answer yet: phase C adds that.
+    /// The subscription's half: true only for Subscribed AND the `ai` tier.
+    /// The 2.99 tier (`base`), free, lapsed and unknown (including "not read
+    /// yet" and a product this build does not know) all say no.
     static func mayRun(_ access: SubscriptionAccess) -> Bool {
         access.state == .subscribed && access.tier == .ai
     }
+
+    /// Whether a `POST /v1/discover` request may be sent at all: Subscribed,
+    /// on the AI tier, signed in (a session token is stored) and the person
+    /// has confirmed once that their interests go to Anthropic. All four, no
+    /// defaults.
+    static func maySend(subscription: SubscriptionAccess, signedIn: Bool, confirmed: Bool) -> Bool {
+        mayRun(subscription) && signedIn && confirmed
+    }
 }
 
-/// Whether AI search can be switched on, and if not, why.
+/// Whether AI search can be switched on, and if not, why. The one-time
+/// confirmation is not here: the toggle asks for it (`AISharingNotice`).
 enum AIPrecondition: Equatable, Sendable {
     case ready
-    case needsKey
     case needsInterests
-    case needsKeyAndInterests
-    /// The Keychain cannot be read right now; the key may well be there.
-    case keyUnreadable
+    /// No session token: sign-in (task 14) has not happened or has ended.
+    case signInNeeded
+    /// The Keychain cannot be read right now; the token may well be there.
+    case sessionUnreadable
     /// No subscription was ever bought (`SubscriptionState.free`).
     case subscriptionNeeded
     /// The subscription has lapsed (`SubscriptionState.lapsed`, billing
@@ -274,8 +272,8 @@ enum AIPrecondition: Equatable, Sendable {
     /// Settings shows the 5.99 plan's price and ADD AI SEARCH beside it.
     case aiTierNeeded
 
-    /// The subscription comes first: without it nothing else would help.
-    init(subscription: SubscriptionAccess, key: KeyStatus, interests: [String]) {
+    /// The subscription comes first, then the sign-in, then the interests.
+    init(subscription: SubscriptionAccess, session: SessionStatus, interests: [String]) {
         guard AIRule.mayRun(subscription) else {
             switch (subscription.state, subscription.tier) {
             case (.free, _): self = .subscriptionNeeded
@@ -286,17 +284,17 @@ enum AIPrecondition: Equatable, Sendable {
             }
             return
         }
-        switch (key, !interests.isEmpty) {
-        case (.unknown, _): self = .keyUnreadable
-        case (.saved, true): self = .ready
-        case (.missing, true): self = .needsKey
-        case (.saved, false): self = .needsInterests
-        case (.missing, false): self = .needsKeyAndInterests
+        switch session {
+        case .absent: self = .signInNeeded
+        case .unknown: self = .sessionUnreadable
+        case .present: self = interests.isEmpty ? .needsInterests : .ready
         }
     }
 
-    init(subscription: SubscriptionAccess, hasKey: Bool, interests: [String]) {
-        self.init(subscription: subscription, key: hasKey ? .saved : .missing, interests: interests)
+    /// Whether the pill is held on Use My List (anything but interests,
+    /// which the person can add right there).
+    var locksToggle: Bool {
+        self != .ready && self != .needsInterests
     }
 
     /// Shown next to the toggle while it cannot move to Let AI Search.
@@ -309,130 +307,148 @@ enum AIPrecondition: Equatable, Sendable {
         // rule does not have; Settings shows that line
         // (`UpgradeWords.aiPlanLine`) in place of this one whenever it can.
         case .aiTierNeeded: UpgradeWords.aiPlanLineWithoutPrice
-        case .ready: nil
-        case .needsKey: "Add your API key below to let AI search."
+        case .signInNeeded: "AI search needs you to sign in."
+        case .sessionUnreadable: "AI search waits until your sign-in can be read on this phone."
         case .needsInterests: "Add at least one interest below to let AI search."
-        case .needsKeyAndInterests: "Add your API key and at least one interest below to let AI search."
-        // Not "add your key": the key is most likely stored, just locked away.
-        case .keyUnreadable: "AI search waits until your saved key can be read."
+        case .ready: nil
         }
     }
 }
 
+/// The line in the AI section and the one-time confirmation the first time
+/// AI search is turned on (the user's decision of 2026-11-27).
+enum AISharingNotice {
+    /// Always shown in the AI section (the user's wording).
+    static let line = "AI search sends your interests to Anthropic's Claude."
+    /// The confirmation's title, buttons and message.
+    static let title = "Send your interests to Anthropic?"
+    static let message = "AI search sends your interests to Anthropic's Claude, which searches the web for new articles on them. Seasign asks you once."
+    static let confirm = "Turn on AI search"
+    static let decline = "Not now"
+}
+
 /// Why a search was not sent, or what went wrong with one.
 enum AISearchProblem: Equatable, Sendable {
-    /// The API's error codes.
+    /// 400 `invalid_request`.
     case invalidRequest
-    case invalidKey
-    case quotaExceeded
-    /// The provider is limiting the key.
-    case rateLimited
-    /// Seasign's own per-network limit refused the search before any
-    /// provider call. The delay is not kept here (see `AISearchModel`), so
-    /// the message stays fixed and the stored value round-trips.
+    /// 401: the session has ended. The token is deleted (signed out).
+    case sessionEnded
+    /// 403 `subscription_required`: the server sees no active subscription.
+    case subscriptionRequired
+    /// 403 `ai_plan_required`: active, but the plan without AI search.
+    case aiPlanRequired
+    /// Seasign's own per-network limit (429 `rate_limited`).
     case limitedByServer
+    /// 429 `daily_limit_reached`: the day's search was used. When the next
+    /// one can run is `AISearchModel.nextSearchAt`, not kept here, so the
+    /// message stays fixed and the stored value round-trips.
+    case dailyLimitReached
     case providerError
     case timeout
     case internalError
+    /// 503: accounts, the subscription check or AI search are not available
+    /// on the server right now. Never read as a lapse.
+    case serviceUnavailable
     /// The server could not be reached or sent something unreadable.
     case unavailable
-    /// The Keychain would not give the key back.
-    case keyUnreadable
-    /// The day's count could not be written, so the search was not sent.
-    case countNotSaved
 
-    init(_ failure: SeasignAPI.DiscoverFailure) {
+    /// Nil for `signedOut`: nothing was sent, and the toggle's own message
+    /// already says that sign-in is needed.
+    init?(_ failure: SeasignAPI.DiscoverFailure) {
         switch failure {
+        case .signedOut: return nil
         case .invalidRequest: self = .invalidRequest
-        case .invalidKey: self = .invalidKey
-        case .quotaExceeded: self = .quotaExceeded
-        case .rateLimited: self = .rateLimited
+        case .sessionEnded: self = .sessionEnded
+        case .subscriptionRequired: self = .subscriptionRequired
+        case .aiPlanRequired: self = .aiPlanRequired
         case .limitedByServer: self = .limitedByServer
+        case .dailyLimitReached: self = .dailyLimitReached
         case .providerError: self = .providerError
         case .timeout: self = .timeout
         case .internalError: self = .internalError
+        case .serviceUnavailable: self = .serviceUnavailable
         case .unavailable: self = .unavailable
         }
     }
 
     /// Shown in Settings' AI section only, never on Today. Fixed text: it
-    /// never holds the key or anything the server sent.
+    /// never holds a token or anything the server sent.
     var message: String {
         switch self {
         case .invalidRequest:
             "Seasign's server refused the search. Check your interests and try again."
-        case .invalidKey:
-            "That key was refused by the provider. Check the key and the provider."
-        case .quotaExceeded:
-            "Your provider account is out of credit."
-        case .rateLimited:
-            "Your provider is limiting searches right now. Try again later."
+        case .sessionEnded:
+            "Your sign-in has ended. Sign in again to use AI search."
+        case .subscriptionRequired:
+            "AI search is off because your subscription isn't active."
+        case .aiPlanRequired:
+            UpgradeWords.aiPlanLineWithoutPrice
         case .limitedByServer:
-            // Not the provider's doing, and nothing was billed.
             "Too many searches from this network. Try again in a minute."
+        case .dailyLimitReached:
+            "Today's AI search has been used."
         case .providerError:
-            "The provider couldn't run the search. Try again later."
+            "The search couldn't be completed. Try again later."
         case .timeout:
-            "The provider took too long to answer. The search may still be billed."
+            "The search took too long. It counts as today's search."
         case .internalError:
             "Seasign's server had a problem with the search. Try again later."
+        case .serviceUnavailable:
+            "AI search isn't available right now. Try again later."
         case .unavailable:
             "We couldn't reach Seasign's server. Check your connection."
-        case .keyUnreadable:
-            // Most often the phone has restarted and not been unlocked yet;
-            // the key is still there, so this does not ask for it again.
-            "Your key can't be read from this phone's Keychain right now. If the phone has just restarted, unlock it and try again."
-        case .countNotSaved:
-            "The search couldn't be counted on this phone, so it wasn't sent. Try again."
         }
     }
 
-    /// Answers that prove the provider was never called, so nothing was
-    /// billed and the search is not counted: the API refused the request
-    /// itself (400), the provider refused the key (401), or Seasign's own
-    /// rate limit refused it before any provider call (429 with `Retry-After`).
-    var refundsSearch: Bool {
-        self == .invalidRequest || self == .invalidKey || self == .limitedByServer
+    /// The server refused AI search for this account (a lapse or the plan
+    /// without AI, as it sees it): AI is off on this phone until a search
+    /// succeeds (AI-found items hidden, no automatic searches).
+    var turnsAIOff: Bool {
+        self == .subscriptionRequired || self == .aiPlanRequired
     }
 
-    /// After this, automatic searches stop until the key or provider changes.
-    var stopsAutomaticSearch: Bool {
-        self == .invalidKey
-    }
-
-    /// Stored in `Settings.aiLastProblemRaw` so the message survives a relaunch.
+    /// Stored in `Settings.aiLastProblemRaw` so the message survives a
+    /// relaunch. Values earlier builds stored (`invalid_key` and the like)
+    /// read as no problem.
     var rawValue: String {
         switch self {
         case .invalidRequest: "invalid_request"
-        case .invalidKey: "invalid_key"
-        case .quotaExceeded: "quota_exceeded"
-        case .rateLimited: "rate_limited"
+        case .sessionEnded: "session_ended"
+        case .subscriptionRequired: "subscription_required"
+        case .aiPlanRequired: "ai_plan_required"
         case .limitedByServer: "server_rate_limited"
+        case .dailyLimitReached: "daily_limit_reached"
         case .providerError: "provider_error"
         case .timeout: "timeout"
         case .internalError: "internal_error"
+        case .serviceUnavailable: "service_unavailable"
         case .unavailable: "unavailable"
-        case .keyUnreadable: "key_unreadable"
-        case .countNotSaved: "count_not_saved"
         }
     }
 
+    static let all: [AISearchProblem] = [
+        .invalidRequest, .sessionEnded, .subscriptionRequired, .aiPlanRequired, .limitedByServer,
+        .dailyLimitReached, .providerError, .timeout, .internalError, .serviceUnavailable, .unavailable,
+    ]
+
     init?(rawValue: String) {
-        let all: [AISearchProblem] = [
-            .invalidRequest, .invalidKey, .quotaExceeded, .rateLimited, .limitedByServer,
-            .providerError, .timeout, .internalError, .unavailable, .keyUnreadable, .countNotSaved,
-        ]
-        guard let match = all.first(where: { $0.rawValue == rawValue }) else { return nil }
+        guard let match = Self.all.first(where: { $0.rawValue == rawValue }) else { return nil }
         self = match
     }
 }
 
 /// Whether a search may be sent now. Pure, so every rule is tested on its own.
+///
+/// There is no cap or spacing on the phone any more: the server allows one
+/// search per account per UTC day and answers later requests that day with
+/// the kept result. Automatic searches only wait for `notBefore`, an instant
+/// the server's answers give (see `AISearchModel`), so a phone that already
+/// has the day's result does not ask again on every launch.
 struct SearchGate: Equatable, Sendable {
     enum Trigger: Sendable {
-        /// A feed refresh (launch, return to the foreground): respects the spacing.
+        /// A feed refresh (launch, return to the foreground): waits for `notBefore`.
         case automatic
-        /// "Search now" in Settings: ignores the spacing, never the cap.
+        /// "Search now" in Settings: does not wait; the server decides.
         case manual
     }
 
@@ -440,51 +456,51 @@ struct SearchGate: Equatable, Sendable {
         case send
         /// `AIRule` says no: not subscribed, or not on the AI tier (the hard rule).
         case notSubscribed
+        /// No session token (or it cannot be read now).
+        case signedOut
+        /// The person has not confirmed that interests go to Anthropic.
+        case notConfirmed
         case myListMode
         case notReady(AIPrecondition)
-        case capReached
-        case tooSoon(until: Date)
-        case stoppedAfterInvalidKey
         case alreadySearching
+        /// The server refused AI for this account; only Search now retries.
+        case refusedByServer
+        case tooSoon(until: Date)
     }
 
-    /// Checked before anything else (`AIRule`). No default, so no caller can
-    /// leave it out. `AISearchModel` passes the answer of a read made just
-    /// before the send.
+    /// Checked before anything else (`AIRule`). No defaults on the first
+    /// three, so no caller can leave one out. `AISearchModel` passes the
+    /// answer of a read made just before the send.
     var subscription: SubscriptionAccess
+    var session: SessionStatus
+    var confirmed: Bool
     var mode: AIMode
-    /// Only `.saved` can send; `.unknown` never does.
-    var key: KeyStatus
     var interests: [String]
-    var cap: Int
-    var usedToday: Int
-    /// When the last search was sent, on any day.
-    var lastSentAt: Date?
-    var keyRefused: Bool
     var isSearching: Bool
-    /// Seasign's rate limit asked to wait until then (its `Retry-After`).
-    /// Automatic searches wait for it as they wait for the spacing.
-    var retryNotBefore: Date? = nil
+    /// The server refused AI for this account (403) since the last success.
+    var refusedByServer: Bool = false
+    /// Automatic searches wait until then (the day's result is in, or the
+    /// server's `Retry-After`).
+    var notBefore: Date? = nil
 
     func decide(_ trigger: Trigger, now: Date) -> Decision {
         // The hard rule: nothing is sent unless subscribed on the AI tier,
-        // whatever else holds.
+        // signed in and confirmed, whatever else holds.
         guard AIRule.mayRun(subscription) else { return .notSubscribed }
+        guard session == .present else { return .signedOut }
+        guard confirmed else { return .notConfirmed }
         // With Use My List selected nothing is ever sent, whatever else holds.
         guard mode == .aiSearch else { return .myListMode }
-        let precondition = AIPrecondition(subscription: subscription, key: key, interests: interests)
+        let precondition = AIPrecondition(subscription: subscription, session: session, interests: interests)
         guard precondition == .ready else { return .notReady(precondition) }
         guard !isSearching else { return .alreadySearching }
-        guard usedToday < DailyCap.clamp(cap) else { return .capReached }
         if trigger == .automatic {
-            guard !keyRefused else { return .stoppedAfterInvalidKey }
-            // The later of the spacing and the server's retry delay.
-            var next = lastSentAt.map { $0.addingTimeInterval(DailyCap.spacing(cap: cap)) }
-            if let retryNotBefore, retryNotBefore > (next ?? .distantPast) {
-                next = retryNotBefore
-            }
-            // A clock set back past the last search counts as too soon too.
-            if let next, now < next { return .tooSoon(until: next) }
+            guard !refusedByServer else { return .refusedByServer }
+            if let notBefore, now < notBefore { return .tooSoon(until: notBefore) }
+        }
+        // Said again as one rule, so the four can never drift apart.
+        guard AIRule.maySend(subscription: subscription, signedIn: session == .present, confirmed: confirmed) else {
+            return .notSubscribed
         }
         return .send
     }

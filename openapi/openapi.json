@@ -657,29 +657,23 @@
             "items": {
               "$ref": "#/components/schemas/DiscoverItem"
             },
-            "description": "Recent publications found by the provider's web search, at most 20, each link once. Only pages the provider's own search results or citations include are returned; may be empty"
-          },
-          "provider": {
-            "type": "string",
-            "enum": [
-              "anthropic",
-              "openai",
-              "gemini",
-              "perplexity"
-            ],
-            "description": "The provider that was asked"
+            "description": "Recent publications found by Claude's web search, at most 20, each link once. Only pages the search results or citations include are returned; may be empty"
           },
           "searchedAt": {
             "type": "string",
             "format": "date-time",
             "description": "When the search was answered, UTC, second precision",
             "example": "2026-11-15T14:00:00Z"
+          },
+          "kept": {
+            "type": "boolean",
+            "description": "True when this is the account's search of the day answered again: one search per account per UTC day, and later requests the same day get its result with no new search. False for a new search"
           }
         },
         "required": [
           "items",
-          "provider",
-          "searchedAt"
+          "searchedAt",
+          "kept"
         ]
       },
       "DiscoverItem": {
@@ -692,7 +686,7 @@
           },
           "link": {
             "type": "string",
-            "description": "The page's address as the provider's search returned it: an absolute https URL",
+            "description": "The page's address as the web search returned it: an absolute https URL",
             "example": "https://news.example.com/science/new-telescope-first-light/"
           },
           "source": {
@@ -736,18 +730,23 @@
             "type": "string",
             "enum": [
               "invalid_request",
-              "invalid_key",
+              "unauthorized",
+              "subscription_required",
+              "ai_plan_required",
               "rate_limited",
-              "quota_exceeded",
+              "daily_limit_reached",
+              "internal_error",
               "provider_error",
-              "timeout",
-              "internal_error"
+              "auth_unavailable",
+              "entitlement_unavailable",
+              "search_unavailable",
+              "timeout"
             ],
             "description": "Machine-readable reason"
           },
           "message": {
             "type": "string",
-            "description": "Fixed human-readable text for the code; never the provider's own words"
+            "description": "Fixed human-readable text for the code; never Anthropic's own words"
           }
         },
         "required": [
@@ -758,16 +757,6 @@
       "DiscoverRequest": {
         "type": "object",
         "properties": {
-          "provider": {
-            "type": "string",
-            "enum": [
-              "anthropic",
-              "openai",
-              "gemini",
-              "perplexity"
-            ],
-            "description": "Whose API the key is for"
-          },
           "interests": {
             "type": "array",
             "items": {
@@ -784,12 +773,11 @@
           },
           "timezone": {
             "type": "string",
-            "description": "IANA time zone name of the device (`UTC`, or Area/Location such as America/Chicago); sets what \"today\" is. Offsets such as +05:00 and abbreviations such as CST are refused. Defaults to UTC",
+            "description": "IANA time zone name of the device (`UTC`, or Area/Location such as America/Chicago); sets what \"today\" is in the search. Offsets such as +05:00 and abbreviations such as CST are refused. Defaults to UTC. The daily limit counts UTC days whatever this says",
             "example": "America/Chicago"
           }
         },
         "required": [
-          "provider",
           "interests"
         ]
       },
@@ -1324,6 +1312,949 @@
           "appAccountToken"
         ],
         "additionalProperties": false
+      },
+      "SyncCalendarLinkPage": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncCalendarLink"
+            },
+            "description": "Rows changed after the cursor, in the server's order of writes: at most limit rows and, past the first row, at most 524288 bytes of row JSON"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
+            "example": "42.0"
+          },
+          "more": {
+            "type": "boolean",
+            "description": "True when there may be more rows after this page (it holds limit rows, or it stopped early at the page's byte budget of 524288 bytes of rows): ask again at once with the new cursor"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+          }
+        },
+        "required": [
+          "rows",
+          "cursor",
+          "more",
+          "reset"
+        ]
+      },
+      "SyncCalendarLink": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The row's UUID, lower case"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "description": "The time of the change that won, Unix ms (as stored: held to the server's clock)"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True for a deletion (a tombstone): every other field is null; remove the row"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true,
+            "description": "Null on a deletion"
+          },
+          "url": {
+            "type": "string",
+            "nullable": true,
+            "description": "The link; null on a deletion"
+          },
+          "createdAt": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt",
+          "deleted",
+          "name",
+          "url",
+          "createdAt"
+        ]
+      },
+      "SyncError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "unauthorized",
+              "subscription_required",
+              "rate_limited",
+              "internal_error",
+              "auth_unavailable",
+              "entitlement_unavailable",
+              "sync_unavailable"
+            ],
+            "description": "Machine-readable reason"
+          },
+          "message": {
+            "type": "string",
+            "description": "Fixed human-readable text for the code"
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ]
+      },
+      "SyncPushAnswer": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncPushResult"
+            },
+            "description": "One per row, in the order sent"
+          }
+        },
+        "required": [
+          "results"
+        ]
+      },
+      "SyncPushResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The row's id, lower case"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "stale",
+              "limit_reached"
+            ],
+            "description": "applied: stored. stale: the server holds a change as new or newer; pull to get it. limit_reached: a new row past this collection's limit per account; not stored (the rest of the push was)"
+          }
+        },
+        "required": [
+          "id",
+          "outcome"
+        ]
+      },
+      "SyncCalendarLinkPush": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncCalendarLinkChange"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "1 to 100 changes, each id once. The whole body must also fit in 64 KB"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "SyncCalendarLinkChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+            "description": "The row's UUID, either case (answers use lower case)",
+            "example": "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True to delete the row. A deletion carries only id, updatedAt and deleted; it is kept as a tombstone so other phones remove the row too"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "What the person calls the calendar, 1 to 200 UTF-16 units (the phone has no limit of its own yet)"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^(?:https?|webcal):\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
+            "description": "The link as pasted (https, http or webcal), at most 2048 UTF-16 units, no white space, control or invisible format characters. A credential: stored encrypted, never logged"
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When it was added, Unix ms"
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One change: a live row with every field (optional ones may be null or left out), or a deletion with only id, updatedAt and deleted: true"
+      },
+      "SyncSitePage": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncSite"
+            },
+            "description": "Rows changed after the cursor, in the server's order of writes: at most limit rows and, past the first row, at most 524288 bytes of row JSON"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
+            "example": "42.0"
+          },
+          "more": {
+            "type": "boolean",
+            "description": "True when there may be more rows after this page (it holds limit rows, or it stopped early at the page's byte budget of 524288 bytes of rows): ask again at once with the new cursor"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+          }
+        },
+        "required": [
+          "rows",
+          "cursor",
+          "more",
+          "reset"
+        ]
+      },
+      "SyncSite": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The row's UUID, lower case"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "description": "The time of the change that won, Unix ms (as stored: held to the server's clock)"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True for a deletion (a tombstone): every other field is null; remove the row"
+          },
+          "url": {
+            "type": "string",
+            "nullable": true
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "category": {
+            "type": "string",
+            "nullable": true
+          },
+          "mode": {
+            "type": "string",
+            "nullable": true,
+            "description": "feed or links; null on a deletion"
+          },
+          "feedUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt",
+          "deleted",
+          "url",
+          "title",
+          "category",
+          "mode",
+          "feedUrl",
+          "createdAt"
+        ]
+      },
+      "SyncSitePush": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncSiteChange"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "1 to 100 changes, each id once. The whole body must also fit in 64 KB"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "SyncSiteChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+            "description": "The row's UUID, either case (answers use lower case)",
+            "example": "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True to delete the row. A deletion carries only id, updatedAt and deleted; it is kept as a tombstone so other phones remove the row too"
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
+            "description": "The page address in resolve's normal form, exactly as the phone stores it, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 240,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "The site's name, at most 240 UTF-16 units (the phone keeps 120 characters)"
+          },
+          "category": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 100,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "The person's category, at most 100 UTF-16 units (the phone keeps 24 characters)"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "feed",
+              "links"
+            ],
+            "description": "feed: read feedUrl; links: read the page's article links"
+          },
+          "feedUrl": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
+            "description": "The feed address in feed mode, else null"
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When it was added, Unix ms"
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One change: a live row with every field (optional ones may be null or left out), or a deletion with only id, updatedAt and deleted: true"
+      },
+      "SyncSavedItemPage": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncSavedItem"
+            },
+            "description": "Rows changed after the cursor, in the server's order of writes: at most limit rows and, past the first row, at most 524288 bytes of row JSON"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
+            "example": "42.0"
+          },
+          "more": {
+            "type": "boolean",
+            "description": "True when there may be more rows after this page (it holds limit rows, or it stopped early at the page's byte budget of 524288 bytes of rows): ask again at once with the new cursor"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+          }
+        },
+        "required": [
+          "rows",
+          "cursor",
+          "more",
+          "reset"
+        ]
+      },
+      "SyncSavedItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The row's UUID, lower case"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "description": "The time of the change that won, Unix ms (as stored: held to the server's clock)"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True for a deletion (a tombstone): every other field is null; remove the row"
+          },
+          "link": {
+            "type": "string",
+            "nullable": true
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "source": {
+            "type": "string",
+            "nullable": true
+          },
+          "published": {
+            "type": "integer",
+            "nullable": true
+          },
+          "dateSource": {
+            "type": "string",
+            "nullable": true,
+            "description": "published or first_seen; null on a deletion"
+          },
+          "excerpt": {
+            "type": "string",
+            "nullable": true
+          },
+          "category": {
+            "type": "string",
+            "nullable": true
+          },
+          "notes": {
+            "type": "string",
+            "nullable": true
+          },
+          "savedAt": {
+            "type": "integer",
+            "nullable": true
+          },
+          "origin": {
+            "type": "string",
+            "nullable": true,
+            "description": "site or ai; null on a deletion"
+          },
+          "interest": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt",
+          "deleted",
+          "link",
+          "title",
+          "source",
+          "published",
+          "dateSource",
+          "excerpt",
+          "category",
+          "notes",
+          "savedAt",
+          "origin",
+          "interest"
+        ]
+      },
+      "SyncSavedItemPush": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncSavedItemChange"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "1 to 100 changes, each id once. The whole body must also fit in 64 KB"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "SyncSavedItemChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+            "description": "The row's UUID, either case (answers use lower case)",
+            "example": "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True to delete the row. A deletion carries only id, updatedAt and deleted; it is kept as a tombstone so other phones remove the row too"
+          },
+          "link": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^https?:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
+            "description": "The article's address, exactly as the phone stores it, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 600,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "Headline, at most 600 UTF-16 units (the phone keeps 300 characters)"
+          },
+          "source": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 240,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "Publication name, at most 240 UTF-16 units (the phone keeps 120 characters)"
+          },
+          "published": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9999999999999,
+            "description": "Publication time (or first seen), Unix ms"
+          },
+          "dateSource": {
+            "type": "string",
+            "enum": [
+              "published",
+              "first_seen"
+            ]
+          },
+          "excerpt": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 0,
+            "maxLength": 1200,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "At most 1200 UTF-16 units (the phone keeps 600 characters), or null"
+          },
+          "category": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 200,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "The category when saved, at most 200 UTF-16 units (the phone keeps a category of 24 characters, or for an AI-found article its interest of 80 code points)"
+          },
+          "notes": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 4000,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "The person's notes, at most 4000 UTF-16 units (the phone allows 2000 characters); tab and line breaks allowed"
+          },
+          "savedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When it was saved, Unix ms"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "site",
+              "ai"
+            ],
+            "description": "site: from a followed site; ai: found by AI search (keeps its label after AI is off)"
+          },
+          "interest": {
+            "type": "string",
+            "nullable": true,
+            "minLength": 0,
+            "maxLength": 200,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "For an AI-found article, the interest it matched (the phone keeps 80 code points), at most 200 UTF-16 units; else null"
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One change: a live row with every field (optional ones may be null or left out), or a deletion with only id, updatedAt and deleted: true"
+      },
+      "SyncListItemPage": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncListItem"
+            },
+            "description": "Rows changed after the cursor, in the server's order of writes: at most limit rows and, past the first row, at most 524288 bytes of row JSON"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
+            "example": "42.0"
+          },
+          "more": {
+            "type": "boolean",
+            "description": "True when there may be more rows after this page (it holds limit rows, or it stopped early at the page's byte budget of 524288 bytes of rows): ask again at once with the new cursor"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+          }
+        },
+        "required": [
+          "rows",
+          "cursor",
+          "more",
+          "reset"
+        ]
+      },
+      "SyncListItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The row's UUID, lower case"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "description": "The time of the change that won, Unix ms (as stored: held to the server's clock)"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True for a deletion (a tombstone): every other field is null; remove the row"
+          },
+          "kind": {
+            "type": "string",
+            "nullable": true,
+            "description": "do or get; null on a deletion"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "isDone": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt",
+          "deleted",
+          "kind",
+          "title",
+          "isDone",
+          "createdAt"
+        ]
+      },
+      "SyncListItemPush": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncListItemChange"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "1 to 100 changes, each id once. The whole body must also fit in 64 KB"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "SyncListItemChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+            "description": "The row's UUID, either case (answers use lower case)",
+            "example": "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True to delete the row. A deletion carries only id, updatedAt and deleted; it is kept as a tombstone so other phones remove the row too"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "do",
+              "get"
+            ],
+            "description": "Which list"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "The line as typed, 1 to 1000 UTF-16 units (the phone has no limit of its own yet); tab and line breaks allowed"
+          },
+          "isDone": {
+            "type": "boolean"
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When it was added, Unix ms"
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One change: a live row with every field (optional ones may be null or left out), or a deletion with only id, updatedAt and deleted: true"
+      },
+      "SyncSettings": {
+        "type": "object",
+        "properties": {
+          "zip": {
+            "$ref": "#/components/schemas/SyncSettingZip"
+          },
+          "hudHue": {
+            "$ref": "#/components/schemas/SyncSettingHudHue"
+          },
+          "hudLightness": {
+            "$ref": "#/components/schemas/SyncSettingHudLightness"
+          }
+        },
+        "description": "Every synced setting the account has stored; one left out has never been synced (use the phone's own)"
+      },
+      "SyncSettingZip": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^\\d{5}$",
+            "description": "The 5-digit US zip Today follows; null when the person removed it"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          }
+        },
+        "required": [
+          "value",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One setting with the phone's time of its last change"
+      },
+      "SyncSettingHudHue": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 360,
+            "description": "The HUD accent's hue in degrees (0 to 360); null is the default orange-red"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          }
+        },
+        "required": [
+          "value",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One setting with the phone's time of its last change"
+      },
+      "SyncSettingHudLightness": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 1,
+            "description": "How far the accent is mixed toward white, 0 to 1; null is 0"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          }
+        },
+        "required": [
+          "value",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One setting with the phone's time of its last change"
+      },
+      "SyncSettingsPushAnswer": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncSettingResult"
+            }
+          }
+        },
+        "required": [
+          "results"
+        ]
+      },
+      "SyncSettingResult": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "zip",
+              "hudHue",
+              "hudLightness"
+            ],
+            "description": "The setting"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "stale"
+            ],
+            "description": "applied: stored. stale: the server holds a change as new or newer; pull to get it"
+          }
+        },
+        "required": [
+          "key",
+          "outcome"
+        ]
+      },
+      "SyncSettingsPush": {
+        "type": "object",
+        "properties": {
+          "zip": {
+            "$ref": "#/components/schemas/SyncSettingZip"
+          },
+          "hudHue": {
+            "$ref": "#/components/schemas/SyncSettingHudHue"
+          },
+          "hudLightness": {
+            "$ref": "#/components/schemas/SyncSettingHudLightness"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Any of the synced settings, each with its own updatedAt; at least one"
+      },
+      "AccountDeleted": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "description": "Always true: the account and everything stored with it are gone, every session of it included"
+          },
+          "appleAccessRevoked": {
+            "type": "boolean",
+            "description": "True when Apple confirmed that the app's Sign in with Apple access was revoked. False when no authorization code was sent, the server cannot revoke, or Apple refused or failed: then show the person how to remove Seasign under Settings > Apple Account > Sign in with Apple"
+          },
+          "subscriptionMayRenew": {
+            "type": "boolean",
+            "description": "True when the account held an App Store subscription that may still renew. Deleting the account does not cancel it: tell the person to cancel it in the App Store's Manage Subscriptions"
+          }
+        },
+        "required": [
+          "deleted",
+          "appleAccessRevoked",
+          "subscriptionMayRenew"
+        ]
+      },
+      "AccountError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "unauthorized",
+              "rate_limited",
+              "internal_error",
+              "auth_unavailable",
+              "deletion_unavailable"
+            ],
+            "description": "Machine-readable reason"
+          },
+          "message": {
+            "type": "string",
+            "description": "Fixed human-readable text for the code"
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ]
       }
     },
     "parameters": {}
@@ -1636,21 +2567,11 @@
     "/v1/discover": {
       "post": {
         "operationId": "postDiscover",
-        "summary": "Recent publications on the user's interests, found by the user's own LLM provider",
-        "parameters": [
+        "summary": "Recent publications on the user's interests, found by Claude with web search (AI plan only, one search a day)",
+        "description": "Needs a session (`Authorization: Bearer <token>` from sign-in) and an active subscription of the AI plan, which the server checks with Apple at least hourly. One search per account per UTC day: a later request the same day answers that search's result again, marked `kept`, whatever interests it sends",
+        "security": [
           {
-            "schema": {
-              "type": "string",
-              "minLength": 16,
-              "maxLength": 512,
-              "pattern": "^[\\x21-\\x7e]+$",
-              "description": "The user's own API key for the chosen provider, from the device's Keychain. Used for this one call and never stored or logged. 16 to 512 printable ASCII characters, no spaces",
-              "example": "example-key-not-real-0000"
-            },
-            "required": true,
-            "description": "The user's own API key for the chosen provider, from the device's Keychain. Used for this one call and never stored or logged. 16 to 512 printable ASCII characters, no spaces",
-            "name": "x-llm-key",
-            "in": "header"
+            "bearerAuth": []
           }
         ],
         "requestBody": {
@@ -1665,7 +2586,7 @@
         },
         "responses": {
           "200": {
-            "description": "What the search found",
+            "description": "What the search found, new or kept from earlier today",
             "content": {
               "application/json": {
                 "schema": {
@@ -1675,7 +2596,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: no X-LLM-Key header or one of the wrong shape, a body that is not JSON or not sent as application/json, an unknown provider, no interests or more than 20, an interest empty or over 80 characters, or a time zone that is not a known IANA name",
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no interests or more than 20, an interest empty or over 80 characters, or a time zone that is not a known IANA name",
             "content": {
               "application/json": {
                 "schema": {
@@ -1685,7 +2606,7 @@
             }
           },
           "401": {
-            "description": "invalid_key: the provider did not accept the key",
+            "description": "unauthorized: no session, or one that has ended; sign in again",
             "content": {
               "application/json": {
                 "schema": {
@@ -1694,8 +2615,8 @@
               }
             }
           },
-          "402": {
-            "description": "quota_exceeded: the key's account has no credit or quota left with the provider; retrying will not help until it is topped up",
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). ai_plan_required: the subscription is active but is the plan without AI search",
             "content": {
               "application/json": {
                 "schema": {
@@ -1705,11 +2626,11 @@
             }
           },
           "429": {
-            "description": "rate_limited: too many requests from this network (Retry-After gives the seconds to wait), or the provider is limiting requests for this key; try again later. The body has the same shape either way",
+            "description": "rate_limited: too many requests from this network (Retry-After gives the seconds to wait). daily_limit_reached: this account's search of the day has already been used and there is no result kept to answer with (Retry-After gives the seconds to the next UTC day)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before asking again",
-                "required": false,
+                "required": true,
                 "schema": {
                   "type": "integer",
                   "example": 60
@@ -1735,7 +2656,17 @@
             }
           },
           "502": {
-            "description": "provider_error: the provider failed or answered in a way that could not be read",
+            "description": "provider_error: the search could not be completed (Anthropic failed, refused or answered in a way that could not be read); try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be read. entitlement_unavailable: the subscription could not be checked (Apple unreachable or not confirming it, the server's App Store keys missing, or a storage error); not a lapse. search_unavailable: AI search is not set up on this server, or the day's search could not be recorded. Nothing was sent to Anthropic. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -1745,7 +2676,7 @@
             }
           },
           "504": {
-            "description": "timeout: the provider took more than 25 seconds",
+            "description": "timeout: the search took more than 25 seconds; it counts as the day's search",
             "content": {
               "application/json": {
                 "schema": {
@@ -2372,11 +3303,1200 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server. verification_unavailable: the subscription could not be checked with Apple now (Apple unreachable or failing, the server's App Store keys missing, or a storage error); nothing was written. Try again later; do not treat this as a lapse",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. verification_unavailable: the subscription could not be checked with Apple now (Apple unreachable or failing, the server's App Store keys missing, or a storage error); nothing was written. Try again later; do not treat this as a lapse",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SubscriptionError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sync/calendar-links": {
+      "get": {
+        "operationId": "getSyncCalendarLinks",
+        "summary": "Pull CalendarLink rows changed since a cursor (subscribers only)",
+        "description": "Pasted calendar links (Google Calendar connections are not synced). At most 10 per account. The id is any UUID. The link is a credential: stored encrypted, sent only in these bodies. Needs a session and an active subscription of either plan. Page with cursor until more is false. Needs the server's calendar-link key: without it, 503 sync_unavailable.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+              "example": "0"
+            },
+            "required": false,
+            "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,2}$",
+              "description": "Rows per page, 1 to 200; default 100",
+              "example": "100"
+            },
+            "required": false,
+            "description": "Rows per page, 1 to 200; default 100",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncCalendarLinkPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a cursor that is not one the server gives, or a limit that is not a whole number from 1 to 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written, or calendar links cannot be encrypted or read on this server now. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSyncCalendarLinks",
+        "summary": "Push CalendarLink changes (subscribers only)",
+        "description": "Pasted calendar links (Google Calendar connections are not synced). At most 10 per account. The id is any UUID. The link is a credential: stored encrypted, sent only in these bodies. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is. Needs the server's calendar-link key: without it, 503 sync_unavailable.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncCalendarLinkPush"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What happened to each row",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPushAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no rows or more than 100, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content. Nothing was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written, or calendar links cannot be encrypted or read on this server now. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sync/sites": {
+      "get": {
+        "operationId": "getSyncSites",
+        "summary": "Pull Site rows changed since a cursor (subscribers only)",
+        "description": "Followed sites. At most 50 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of url in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one page followed on two phones is one row (the three starter sites included). Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+              "example": "0"
+            },
+            "required": false,
+            "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,2}$",
+              "description": "Rows per page, 1 to 200; default 100",
+              "example": "100"
+            },
+            "required": false,
+            "description": "Rows per page, 1 to 200; default 100",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncSitePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a cursor that is not one the server gives, or a limit that is not a whole number from 1 to 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSyncSites",
+        "summary": "Push Site changes (subscribers only)",
+        "description": "Followed sites. At most 50 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of url in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one page followed on two phones is one row (the three starter sites included). Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncSitePush"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What happened to each row",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPushAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no rows or more than 100, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content, or an id that is not the UUIDv5 of url. Nothing was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sync/saved-items": {
+      "get": {
+        "operationId": "getSyncSavedItems",
+        "summary": "Pull SavedItem rows changed since a cursor (subscribers only)",
+        "description": "Saved articles with the person's notes. At most 1000 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of link in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one article saved on two phones is one row. Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+              "example": "0"
+            },
+            "required": false,
+            "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,2}$",
+              "description": "Rows per page, 1 to 200; default 100",
+              "example": "100"
+            },
+            "required": false,
+            "description": "Rows per page, 1 to 200; default 100",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncSavedItemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a cursor that is not one the server gives, or a limit that is not a whole number from 1 to 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSyncSavedItems",
+        "summary": "Push SavedItem changes (subscribers only)",
+        "description": "Saved articles with the person's notes. At most 1000 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of link in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one article saved on two phones is one row. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncSavedItemPush"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What happened to each row",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPushAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no rows or more than 100, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content, or an id that is not the UUIDv5 of link. Nothing was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sync/list-items": {
+      "get": {
+        "operationId": "getSyncListItems",
+        "summary": "Pull ListItem rows changed since a cursor (subscribers only)",
+        "description": "Do and Get list lines. At most 500 per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 (\"Go outside\", do) and 91928e8f-224c-5416-8417-78246ee4e83f (\"Concert tickets\", get). Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+              "example": "0"
+            },
+            "required": false,
+            "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,2}$",
+              "description": "Rows per page, 1 to 200; default 100",
+              "example": "100"
+            },
+            "required": false,
+            "description": "Rows per page, 1 to 200; default 100",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncListItemPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a cursor that is not one the server gives, or a limit that is not a whole number from 1 to 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSyncListItems",
+        "summary": "Push ListItem changes (subscribers only)",
+        "description": "Do and Get list lines. At most 500 per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 (\"Go outside\", do) and 91928e8f-224c-5416-8417-78246ee4e83f (\"Concert tickets\", get). Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncListItemPush"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What happened to each row",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPushAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no rows or more than 100, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content. Nothing was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sync/settings": {
+      "get": {
+        "operationId": "getSyncSettings",
+        "summary": "Pull the synced settings (subscribers only)",
+        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced, nor (until decided) the AI mode and interests. Needs a session and an active subscription of either plan. Always the whole set; no cursor",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSyncSettings",
+        "summary": "Push changed settings (subscribers only)",
+        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced, nor (until decided) the AI mode and interests. Needs a session and an active subscription of either plan",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncSettingsPush"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What happened to each setting sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncSettingsPushAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no setting, a setting not listed, or a value of the wrong shape. Nothing was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/account": {
+      "delete": {
+        "operationId": "deleteAccount",
+        "summary": "Delete the signed-in account and everything stored with it",
+        "description": "Needs a session: `Authorization: Bearer <token>` from sign-in; no subscription is needed. Deletes the account, every session of it, its subscription records, synced data and AI search results, at once. The App Store subscription is not cancelled (see subscriptionMayRenew). After a 200 every request with this account's sessions is 401; a retry after a lost answer is therefore 401 too, which means the account is gone",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "Optional. The authorization code from a Sign in with Apple request made for this deletion (ASAuthorizationAppleIDCredential.authorizationCode as UTF-8 text). Apple's codes are single use and short-lived, so ask just before deleting. The server exchanges it and revokes the app's Sign in with Apple access; it is never stored or logged. Missing or not 1 to 1024 printable ASCII characters: ignored, and appleAccessRevoked is false",
+              "example": "c1a2b3c4d5e6f.0.abcd.EXAMPLE-not-real"
+            },
+            "required": false,
+            "description": "Optional. The authorization code from a Sign in with Apple request made for this deletion (ASAuthorizationAppleIDCredential.authorizationCode as UTF-8 text). Apple's codes are single use and short-lived, so ask just before deleting. The server exchanges it and revokes the app's Sign in with Apple access; it is never stored or logged. Missing or not 1 to 1024 printable ASCII characters: ignored, and appleAccessRevoked is false",
+            "name": "x-apple-authorization-code",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "Optional. This phone's APNs device token in hex, as sent to /v1/google/watch: its Google watch channels are deleted with the account. Missing or of the wrong shape: ignored",
+              "example": "00fc13adff785122b4ad28809a3420982341241421348097878e577c991de8f0"
+            },
+            "required": false,
+            "description": "Optional. This phone's APNs device token in hex, as sent to /v1/google/watch: its Google watch channels are deleted with the account. Missing or of the wrong shape: ignored",
+            "name": "x-device-token",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "description": "Optional. The user's Google access token, used only to stop this phone's channels at Google; never stored or logged. Missing or of the wrong shape: the channels are deleted here and end at Google by themselves within 7 days",
+              "example": "ya29.example-token-not-real"
+            },
+            "required": false,
+            "description": "Optional. The user's Google access token, used only to stop this phone's channels at Google; never stored or logged. Missing or of the wrong shape: the channels are deleted here and end at Google by themselves within 7 days",
+            "name": "x-google-token",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account is deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a request body over 64 KB (the API's cap on every /v1 route, checked before the session); nothing was deleted. The route reads no body: send none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended (also after the account was deleted); sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. deletion_unavailable: the account could not be deleted now (a storage error); nothing was deleted. Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountError"
                 }
               }
             }

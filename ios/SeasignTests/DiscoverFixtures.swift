@@ -4,8 +4,8 @@ import OpenAPIRuntime
 
 @testable import Seasign
 
-/// The obviously fake key every test uses. Never a real or realistic key.
-let fakeKey = "test-key-not-real-0000"
+/// The obviously fake session token the tests send. Never a real one.
+let fakeSession = SessionToken.sample.secret
 
 /// A `POST /v1/discover` answer as the API sends it: a dated item, an undated
 /// one with no excerpt or interest, and one whose link is not https.
@@ -37,10 +37,13 @@ let discoverJSONThreeItems = """
       "interest": "tide pools"
     }
   ],
-  "provider": "anthropic",
-  "searchedAt": "2026-11-15T23:00:00Z"
+  "searchedAt": "2026-11-15T23:00:00Z",
+  "kept": false
 }
 """
+
+/// The same answer as the day's search answered again (`kept: true`).
+let discoverJSONKept = discoverJSONThreeItems.replacingOccurrences(of: #""kept": false"#, with: #""kept": true"#)
 
 /// The fixed error body the API sends for `code`.
 func discoverErrorJSON(_ code: String) -> String {
@@ -51,8 +54,8 @@ func discoverErrorJSON(_ code: String) -> String {
 /// request until the test releases it, to make two searches overlap.
 ///
 /// It reflects as nothing: it stands in for the network, and what it
-/// records (the key header included) is not part of the app's state that the
-/// leak test dumps.
+/// records (the session header included) is not part of the app's state
+/// that the leak test dumps.
 final class DiscoverStub: ClientTransport, CustomReflectable, @unchecked Sendable {
     var customMirror: Mirror { Mirror(self, children: [:]) }
 
@@ -76,7 +79,7 @@ final class DiscoverStub: ClientTransport, CustomReflectable, @unchecked Sendabl
     var count: Int { lock.withLock { recorded.count } }
 
     /// Answers every request with `status` and `json`, and a `Retry-After`
-    /// header when `retryAfter` is given (Seasign's own 429 sends one).
+    /// header when `retryAfter` is given (every 429 of the API sends one).
     func answer(_ status: HTTPResponse.Status, _ json: String, retryAfter: String? = nil) {
         lock.withLock {
             self.status = status
@@ -133,8 +136,17 @@ final class DiscoverStub: ClientTransport, CustomReflectable, @unchecked Sendabl
     }
 }
 
-func stubbedDiscoverAPI(_ stub: DiscoverStub) -> SeasignAPI {
-    SeasignAPI(serverURL: URL(string: "https://example.test")!, transport: stub)
+/// The API over `stub`, signed in with the fake session unless told otherwise.
+func stubbedDiscoverAPI(
+    _ stub: DiscoverStub,
+    session: any SessionTokenStore = InMemorySessionTokenStore(.sample)
+) -> SeasignAPI {
+    SeasignAPI(serverURL: URL(string: "https://example.test")!, transport: stub, session: session)
+}
+
+/// The `Authorization` header a request carried.
+func authorization(_ recorded: DiscoverStub.Recorded) -> String? {
+    recorded.request.headerFields[.authorization]
 }
 
 /// An error whose description holds whatever it was given, standing in for a

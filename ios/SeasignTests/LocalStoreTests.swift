@@ -639,6 +639,62 @@ import Testing
         #expect(try ModelContext(userOnly).fetch(FetchDescriptor<Settings>()).first?.hudLightness == 0.4)
     }
 
+    /// Task 230 added the optional `Settings.aiSharingConfirmed`. Stores
+    /// written with the schema just before it (`Settings` declared again, as
+    /// it was after task 206, in `Task229Schema`) open with nothing lost: the
+    /// fields earlier builds wrote and no longer read are kept, and the
+    /// confirmation reads as not given, so an earlier Let AI Search choice
+    /// sends nothing until the person confirms.
+    @Test func storesFromBeforeTheAIConfirmationOpenAndKeepEverything() throws {
+        defer { cleanUp() }
+        do {
+            let user: [any PersistentModel.Type] = [
+                Task229Schema.Settings.self, ListItem.self, CalendarLink.self, Site.self, SavedItem.self, SearchCount.self,
+                GoogleAccount.self, GoogleCalendarChoice.self,
+            ]
+            let old = try ModelContainer(
+                for: Schema(user + SeasignSchema.cacheModels),
+                configurations: [
+                    ModelConfiguration("user", schema: Schema(user), url: files.user),
+                    ModelConfiguration("cache", schema: Schema(SeasignSchema.cacheModels), url: files.cache),
+                ]
+            )
+            let context = ModelContext(old)
+            context.insert(ListItem(kind: .get, title: "Oat milk", createdAt: instant("2026-11-15T12:00:00Z")))
+            let settings = Task229Schema.Settings(zip: "10001")
+            settings.aiModeRaw = "ai_search"
+            settings.aiProviderRaw = "openai"
+            settings.aiInterestsText = "tide pools"
+            settings.aiDailyCap = 5
+            settings.hudHue = 210
+            settings.hudLightness = 0.4
+            context.insert(settings)
+            context.insert(SearchCount(day: "2026-11-15", count: 2))
+            try context.save()
+        }
+
+        do {
+            let opened = try LocalStore.open(files)
+            #expect(opened.cache == .kept)
+            let context = ModelContext(opened.container)
+            #expect(try titles(opened.container) == ["Oat milk"])
+            let settings = try #require(try context.fetch(FetchDescriptor<Settings>()).first)
+            #expect(settings.aiModeRaw == "ai_search")
+            #expect(settings.aiInterestsText == "tide pools")
+            #expect(settings.aiProviderRaw == "openai")
+            #expect(settings.aiDailyCap == 5)
+            #expect(settings.hudLightness == 0.4)
+            #expect(settings.aiSharingConfirmed == nil)
+            #expect(try context.fetch(FetchDescriptor<SearchCount>()).map(\.count) == [2])
+            settings.aiSharingConfirmed = true
+            try context.save()
+        }
+
+        let again = try LocalStore.open(files)
+        let context = ModelContext(again.container)
+        #expect(try context.fetch(FetchDescriptor<Settings>()).first?.aiSharingConfirmed == true)
+    }
+
     /// A saved article and its notes are the user's: they survive the loss
     /// of the cache, where its feed item was.
     @Test func savedItemsSurviveABrokenCache() throws {
@@ -1115,6 +1171,29 @@ enum Task205Schema {
         var aiLastProblemRaw: String?
         var voiceIdentifier: String?
         var hudHue: Double?
+
+        init(zip: String? = nil) {
+            self.zip = zip
+        }
+    }
+}
+
+/// `Settings` exactly as it was before task 230 added `aiSharingConfirmed`
+/// (after task 206), for `storesFromBeforeTheAIConfirmationOpenAndKeepEverything`.
+enum Task229Schema {
+    @Model
+    final class Settings {
+        var zip: String?
+        var aiModeRaw: String?
+        var aiProviderRaw: String?
+        var aiInterestsText: String?
+        var aiDailyCap: Int?
+        var aiLastSentAt: Date?
+        var aiKeyRefused: Bool?
+        var aiLastProblemRaw: String?
+        var voiceIdentifier: String?
+        var hudHue: Double?
+        var hudLightness: Double?
 
         init(zip: String? = nil) {
             self.zip = zip

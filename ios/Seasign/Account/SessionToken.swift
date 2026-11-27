@@ -1,0 +1,214 @@
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import Security
+
+/// The Seasign session token from sign-in (Better Auth's bearer token), held
+/// only for as long as one request needs it.
+///
+/// Like `GoogleSecret`, it prints, reflects and debug-prints as `<redacted>`,
+/// so a token that ends up in an interpolation, a `dump`, a test failure or a
+/// debugger summary shows nothing. It is not `Codable`: it is stored only in
+/// the Keychain (`SessionTokenStore`).
+struct SessionToken: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// The token itself. Read only where the `Authorization` header is set.
+    let secret: String
+
+    /// Nil for an empty token or one with characters a header cannot carry
+    /// (anything outside printable ASCII, spaces included).
+    init?(_ secret: String) {
+        let bytes = Array(secret.utf8)
+        guard !bytes.isEmpty, bytes.count <= 4096, bytes.allSatisfy({ (0x21...0x7E).contains($0) }) else { return nil }
+        self.secret = secret
+    }
+
+    var description: String { "<redacted>" }
+    var debugDescription: String { "<redacted>" }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// Where the session token lives. The app uses `KeychainSessionTokenStore`;
+/// tests and the DEBUG samples use an in-memory one, so they never touch the
+/// real Keychain.
+///
+/// Sign-in (task 14) is not built yet, so in the app this store is empty and
+/// the person counts as signed out: no request that needs a session is sent
+/// (`SessionBearer`, `SeasignAPI.discover`, `AISearchModel`). Task 14 saves
+/// the token here after Sign in with Apple.
+protocol SessionTokenStore: Sendable {
+    /// The stored token, or nil when none is stored. Throws when the store
+    /// cannot be read (for example before the phone's first unlock).
+    func read() throws -> SessionToken?
+    /// Replaces the stored token.
+    func save(_ token: SessionToken) throws
+    /// Removes the token; removing when none is stored is not an error.
+    func delete() throws
+}
+
+extension SessionTokenStore {
+    /// The token, or nil when none is stored or the store cannot be read now.
+    /// A read that fails counts as signed out for this one request; nothing
+    /// is deleted because of it.
+    func current() -> SessionToken? {
+        (try? read()) ?? nil
+    }
+}
+
+/// The token as one generic password in this app's Keychain, like the Google
+/// refresh token (`KeychainGoogleTokenStore`) but under its own service:
+/// readable after the phone's first unlock, never synchronised through
+/// iCloud and never moved to another device by a backup
+/// (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). Needs no entitlement.
+struct KeychainSessionTokenStore: SessionTokenStore {
+    var service = "seasign.session-token"
+    var account = "default"
+
+    private var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+        ]
+    }
+
+    func read() throws -> SessionToken? {
+        var request = query
+        request[kSecReturnData as String] = kCFBooleanTrue
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainFailure(status: status) }
+        guard let data = result as? Data, let text = String(data: data, encoding: .utf8),
+              let token = SessionToken(text)
+        else { throw KeychainFailure(status: errSecDecode) }
+        return token
+    }
+
+    func save(_ token: SessionToken) throws {
+        let data = Data(token.secret.utf8)
+        let update: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecSuccess { return }
+        guard status == errSecItemNotFound else { throw KeychainFailure(status: status) }
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let added = SecItemAdd(add as CFDictionary, nil)
+        guard added == errSecSuccess else { throw KeychainFailure(status: added) }
+    }
+
+    func delete() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainFailure(status: status)
+        }
+    }
+}
+
+/// Adds `Authorization: Bearer <session token>` to the requests that need a
+/// session, and only to those (`operations`, the operations the spec marks
+/// with `bearerAuth`). The token is read from `store` for each request, so a
+/// sign-in or sign-out takes effect on the next one.
+///
+/// With no token (signed out, or the Keychain cannot be read now), a request
+/// that needs one is not sent at all: `intercept` throws `SessionMissing`
+/// before the transport. Nor is the token sent over plain http while
+/// `needsHTTPS` is on (Release builds; see `SeasignAPI.keyNeedsHTTPSByDefault`).
+struct SessionBearer: ClientMiddleware {
+    /// Thrown in place of sending a request that needs a session.
+    struct SessionMissing: Error, Equatable {}
+
+    /// The operations of `openapi/openapi.json` with `security: bearerAuth`.
+    /// A new route that needs a session is added here.
+    static let operations: Set<String> = [
+        "postDiscover",
+        "postSubscriptionLink",
+        "deleteAccount",
+        "getSyncCalendarLinks", "postSyncCalendarLinks",
+        "getSyncSites", "postSyncSites",
+        "getSyncSavedItems", "postSyncSavedItems",
+        "getSyncListItems", "postSyncListItems",
+        "getSyncSettings", "postSyncSettings",
+    ]
+
+    let store: any SessionTokenStore
+    let needsHTTPS: Bool
+
+    func intercept(
+        _ request: HTTPRequest,
+        body: HTTPBody?,
+        baseURL: URL,
+        operationID: String,
+        next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        var request = request
+        // Never forwarded from anywhere else: only this middleware sets it.
+        request.headerFields[.authorization] = nil
+        guard Self.operations.contains(operationID) else {
+            return try await next(request, body, baseURL)
+        }
+        guard let token = store.current() else { throw SessionMissing() }
+        guard !needsHTTPS || baseURL.scheme?.lowercased() == "https" else { throw SessionMissing() }
+        request.headerFields[.authorization] = "Bearer " + token.secret
+        return try await next(request, body, baseURL)
+    }
+}
+
+#if DEBUG
+/// A session token store in memory, for tests and the DEBUG samples. It
+/// reflects and prints as nothing, like `SessionToken`.
+final class InMemorySessionTokenStore: SessionTokenStore, CustomStringConvertible, CustomReflectable, @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: SessionToken?
+    private var failure: KeychainFailure?
+
+    init(_ token: SessionToken? = nil) {
+        self.token = token
+    }
+
+    /// Makes every call throw, standing in for a Keychain that will not answer.
+    func setFailure(_ failure: KeychainFailure?) {
+        lock.withLock { self.failure = failure }
+    }
+
+    /// What is stored, read without the failure, for the tests.
+    var stored: SessionToken? {
+        lock.withLock { token }
+    }
+
+    func read() throws -> SessionToken? {
+        try lock.withLock {
+            if let failure { throw failure }
+            return token
+        }
+    }
+
+    func save(_ token: SessionToken) throws {
+        try lock.withLock {
+            if let failure { throw failure }
+            self.token = token
+        }
+    }
+
+    func delete() throws {
+        try lock.withLock {
+            if let failure { throw failure }
+            token = nil
+        }
+    }
+
+    var description: String { "InMemorySessionTokenStore" }
+    var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension SessionToken {
+    /// The obviously fake token the DEBUG samples and the tests use. Never sent
+    /// anywhere by a sample.
+    static let sample = SessionToken("test-session-not-real-0000")!
+}
+#endif

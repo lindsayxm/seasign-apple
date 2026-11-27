@@ -16,7 +16,7 @@ protocol GoogleTokenStore: Sendable {
 }
 
 /// The refresh token as one generic password in this app's Keychain, like
-/// the LLM key (`KeychainKeyStore`) but under its own service: readable after
+/// the session token (`KeychainSessionTokenStore`) but under its own service: readable after
 /// the phone's first unlock, never synchronised through iCloud and never
 /// moved to another device by a backup
 /// (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). Needs no entitlement.

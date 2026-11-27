@@ -5,7 +5,7 @@ import Security
 /// A Google OAuth secret: an access token, a refresh token, an authorization
 /// code or the PKCE verifier. Held only as long as it is needed.
 ///
-/// Like `APIKey`, it prints, reflects and debug-prints as `<redacted>`, so a
+/// Like `SessionToken`, it prints, reflects and debug-prints as `<redacted>`, so a
 /// token that ends up in an interpolation, a `dump`, a test failure or a
 /// debugger summary shows nothing. It is not `Codable`: the refresh token is
 /// stored only in the Keychain (`GoogleTokenStore`) and nothing else is kept.

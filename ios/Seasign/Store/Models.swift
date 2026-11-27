@@ -6,8 +6,9 @@ import SwiftData
 ///
 /// Every field added after the first release is optional, with nil meaning
 /// the default, so a store written by an earlier build opens by lightweight
-/// migration with nothing lost (`LocalStoreTests`). The AI search key is not
-/// here: it lives only in the Keychain (`APIKeyStore`).
+/// migration with nothing lost (`LocalStoreTests`). No field is ever
+/// removed or retyped: the ones marked "no longer used" are kept so older
+/// stores open unchanged, and nothing reads or writes them.
 @Model
 final class Settings {
     /// The 5-digit US zip the Today scene follows. A fresh install starts with
@@ -15,16 +16,19 @@ final class Settings {
     var zip: String?
     /// An `AIMode` raw value; nil is Use My List.
     var aiModeRaw: String?
-    /// An `AIProvider` raw value; nil is `AIProvider.default`.
+    /// No longer used (task 230: no choice of provider). Was the provider
+    /// the person's own key was for.
     var aiProviderRaw: String?
     /// The interests exactly as typed; `InterestList.parse` reads them.
     var aiInterestsText: String?
-    /// Searches allowed per day; nil is `DailyCap.default`.
+    /// No longer used (task 230: the server allows one search a day). Was
+    /// the phone's own daily cap.
     var aiDailyCap: Int?
-    /// When the last search was sent, for spacing automatic searches.
+    /// No longer used (task 230). Was when the last search was sent, for the
+    /// phone's own spacing.
     var aiLastSentAt: Date?
-    /// True after the provider refused the key: automatic searches stop
-    /// until the key or provider changes.
+    /// No longer used (task 230: no key of the person's own). Was set after
+    /// the provider refused that key.
     var aiKeyRefused: Bool?
     /// An `AISearchProblem` raw value: how the last search went wrong.
     var aiLastProblemRaw: String?
@@ -41,15 +45,20 @@ final class Settings {
     /// white. Read through `HUDAccent.clampedLightness`, which holds it to
     /// 0...1; `HUDAccent.rgb(hue:lightness:)` turns both into the colour.
     var hudLightness: Double?
+    /// True once the person confirmed that AI search sends their interests
+    /// to Anthropic (task 230; asked the first time AI search is turned on).
+    /// nil or false: not confirmed, and nothing is ever sent.
+    var aiSharingConfirmed: Bool?
 
     init(zip: String? = nil) {
         self.zip = zip
     }
 }
 
-/// How many AI searches were sent on one local calendar day (`SearchDay.key`,
-/// in the zip's time zone when known, else the phone's). Lives in the user
-/// store: losing it would let the day's cap be spent again.
+/// No longer used (task 230: the server counts the one search a day). Was
+/// how many AI searches the phone sent on one local calendar day. Kept in the
+/// schema so stores written by earlier builds open unchanged; nothing reads
+/// or writes it.
 @Model
 final class SearchCount {
     /// "2026-11-16".

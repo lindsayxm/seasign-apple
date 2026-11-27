@@ -170,9 +170,10 @@ struct TodayView: View {
                     await events.refresh(force: eventsForce)
                 }
                 Task { await feed.refresh() }
-                // The Keychain is asked again first: one that could not be
-                // read at launch (before the first unlock) may be readable now.
-                ai.refreshKeyStatus()
+                // The Keychain is asked again first: a session token that
+                // could not be read at launch (before the first unlock) may
+                // be readable now.
+                ai.refreshSessionStatus()
                 Task { await ai.refreshIfDue() }
                 // Google push channels with under two days left are replaced.
                 google.appOpened()

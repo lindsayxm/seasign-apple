@@ -11,16 +11,15 @@ import Testing
 @Suite @MainActor struct SubscriptionWiringTests {
     private let stub = DiscoverStub()
 
-    /// AI search on `subscription`, configured with a key (in memory: the
-    /// stand-in for the real Keychain) and interests, its choice on Let AI
-    /// Search while `realStore` answered Subscribed.
+    /// AI search on `subscription`, signed in (a session token in memory: the
+    /// stand-in for the real Keychain) with interests.
     private func aiSearch(on subscription: any SubscriptionSource, realStore: ScriptedSubscriptionStore) async throws -> AISearchModel {
         let context = try inMemoryContext()
         let feed = FeedModel(api: stubbedFeedAPI(FeedStub()), context: context)
         let ai = AISearchModel(
             api: stubbedDiscoverAPI(stub),
             context: context,
-            keyStore: InMemoryKeyStore(APIKey(typed: fakeKey)),
+            sessionStore: InMemorySessionTokenStore(.sample),
             feed: feed,
             subscription: subscription,
             zone: { TimeZone(identifier: "America/New_York")! }
@@ -64,7 +63,7 @@ import Testing
         #expect(wiring.gate.standing == debugState)
         let ai = try await aiSearch(on: wiring.ai, realStore: store)
         await wiring.ai.refresh()
-        #expect(ai.setMode(.aiSearch))
+        #expect(ai.confirmSharing())
 
         // The real store can't be read (every phone until the product exists).
         store.reading = .failed

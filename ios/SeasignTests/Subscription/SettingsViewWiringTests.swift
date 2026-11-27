@@ -154,18 +154,19 @@ final class HostedView {
     /// VoiceOver finds them in the samples.
     private static func usableLabels(_ elements: [HostedElement]) -> [String] {
         ["Default HUD color", "Disconnect Google", "Restore purchases", "Manage subscription", "Refresh headlines now"]
-            + elements.map(\.label).filter { $0.hasPrefix("Remove ") && $0 != "Remove API key" }
+            + elements.map(\.label).filter { $0.hasPrefix("Remove ") }
     }
 
     /// Labels of locked controls: following a site, adding a calendar
     /// link, the Google calendar switches (the sample's "Personal" and
-    /// "Holidays"), New events go to, the voice, and the AI section's
-    /// "Remove API key", locked whole (the hard rule; the section's future
-    /// is task 230). Not pinned here: Connect Google (the sample is
+    /// "Holidays"), New events go to, the voice, and the AI section's pill,
+    /// locked whole (the hard rule; since task 230 the section has no key;
+    /// its multi-line interests field reports no "not enabled" trait to
+    /// VoiceOver, so the pill stands for the section). Not pinned here: Connect Google (the sample is
     /// connected, so it is not shown).
     private static let lockedLabels = [
         "Web page address", "Category", "Follow site", "Calendar link",
-        "Personal", "Holidays", "New events go to", "Change voice", "Remove API key",
+        "Personal", "Holidays", "New events go to", "Change voice", "AI search",
     ]
 
     @Test(arguments: [SubscriptionStanding.lapsed, .unknown])

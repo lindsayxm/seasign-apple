@@ -316,10 +316,12 @@ final class FeedModel {
     /// Blends what AI search found into the cache: cleaned like site items,
     /// https links only, nothing older than 7 days, and an article a
     /// followed site already has stays the site's (`FeedStore.upsertDiscovered`).
-    func applyDiscovered(_ answer: DiscoverAnswer, provider: AIProvider) {
+    /// Every search runs on Seasign's Claude key, so `provider` is
+    /// `AIProvider.seasign` unless a test says otherwise.
+    func applyDiscovered(_ answer: DiscoverAnswer, provider: AIProvider = .seasign) {
         let current = now()
         let incoming = answer.items.compactMap {
-            Self.entry(fromDiscovered: $0, provider: answer.provider ?? provider, searchedAt: answer.searchedAt, now: current)
+            Self.entry(fromDiscovered: $0, provider: provider, searchedAt: answer.searchedAt, now: current)
         }
         store.upsertDiscovered(incoming)
         store.prune(now: current, keepingSites: Set(sites.map(\.id)))
@@ -496,8 +498,8 @@ extension FeedModel {
                     interest: "lake ice"
                 ),
             ],
-            provider: .anthropic,
-            searchedAt: now.addingTimeInterval(-2 * 3600)
+            searchedAt: now.addingTimeInterval(-2 * 3600),
+            kept: false
         )
         let current = now
         let incoming = answer.items.compactMap {

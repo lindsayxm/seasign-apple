@@ -1,5 +1,6 @@
 import Foundation
 import HTTPTypes
+import Security
 import SwiftData
 import Testing
 
@@ -20,7 +21,7 @@ private final class FailingWrites {
 /// A clock and time zone the tests can move.
 private final class AIClock: @unchecked Sendable {
     private let lock = NSLock()
-    /// 18:05 on Sunday 15 November 2026 in New York.
+    /// 18:05 on Sunday 15 November 2026 in New York (23:05 UTC).
     private var value = instant("2026-11-15T23:05:00Z")
     private var zoneValue = TimeZone(identifier: "America/New_York")!
     var now: Date {
@@ -34,6 +35,10 @@ private final class AIClock: @unchecked Sendable {
     func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
 }
 
+/// AI search on Seasign's own key (task 230): the toggle, the one-time
+/// confirmation, the session, the server's answers (new, kept, the daily
+/// limit, 401, 403, 429, 502, 503, 504) and blending. The hard rule's four
+/// conditions each have their own tests in `AISendRuleTests`.
 @Suite @MainActor struct AISearchModelTests {
     private let clock = AIClock()
     private let stub = DiscoverStub()
@@ -43,40 +48,48 @@ private final class AIClock: @unchecked Sendable {
         var context: ModelContext
         var feed: FeedModel
         var ai: AISearchModel
-        var keys: InMemoryKeyStore
+        var session: InMemorySessionTokenStore
     }
 
-    /// A model with AI search configured and on unless told otherwise.
+    /// A model subscribed on the AI tier and signed in, with interests,
+    /// confirmed and on unless told otherwise.
     private func setup(
         context: ModelContext? = nil,
-        key: String? = fakeKey,
+        session: SessionToken? = .sample,
         interests: String = "tide pools, new telescopes",
+        confirmed: Bool = true,
         on: Bool = true,
-        cap: Int = 3
+        writes: FailingWrites? = nil
     ) throws -> Setup {
         let context = try context ?? inMemoryContext()
         let clock = clock
         let feed = FeedModel(api: stubbedFeedAPI(feedStub), context: context, now: { clock.now })
-        let keys = InMemoryKeyStore(key.flatMap(APIKey.init(typed:)))
+        let tokens = InMemorySessionTokenStore(session)
         let ai = AISearchModel(
-            api: stubbedDiscoverAPI(stub),
+            api: stubbedDiscoverAPI(stub, session: tokens),
             context: context,
-            keyStore: keys,
+            sessionStore: tokens,
             feed: feed,
             subscription: TestSubscription(.ai),
             now: { clock.now },
-            zone: { clock.zone }
+            zone: { clock.zone },
+            commit: { context in
+                if let writes { try writes.commit(context) } else { try context.save() }
+            }
         )
         ai.setInterests(interests)
-        ai.setDailyCap(cap)
-        if on { #expect(ai.setMode(.aiSearch)) }
-        return Setup(context: context, feed: feed, ai: ai, keys: keys)
+        if confirmed { ai.confirmSharing() }
+        if !on { ai.setMode(.myList) }
+        return Setup(context: context, feed: feed, ai: ai, session: tokens)
+    }
+
+    private func settingsRow(_ context: ModelContext) throws -> Settings {
+        try #require(try context.fetch(FetchDescriptor<Settings>()).first)
     }
 
     // MARK: My list
 
-    /// Acceptance criterion: with the toggle on Use My List no
-    /// `/v1/discover` call is made, by any path.
+    /// With the toggle on Use My List no `/v1/discover` call is made, by any path.
     @Test func useMyListNeverCallsDiscover() async throws {
         let s = try setup(on: false)
         #expect(s.ai.mode == .myList)
@@ -99,196 +112,352 @@ private final class AIClock: @unchecked Sendable {
         #expect(stub.count == 1)
     }
 
-    @Test func theToggleNeedsAKeyAndAnInterest() throws {
-        let noKey = try setup(key: nil, on: false)
-        #expect(!noKey.ai.setMode(.aiSearch))
-        #expect(noKey.ai.mode == .myList)
-        #expect(noKey.ai.precondition == .needsKey)
-
-        let noInterests = try setup(interests: " , ", on: false)
-        #expect(!noInterests.ai.setMode(.aiSearch))
-        #expect(noInterests.ai.precondition == .needsInterests)
-
-        try noKey.ai.saveKey(fakeKey)
-        #expect(noKey.ai.setMode(.aiSearch))
-        #expect(noKey.ai.isActive)
+    @Test func theToggleNeedsAnInterest() throws {
+        let s = try setup(interests: " , ", on: false)
+        #expect(!s.ai.setMode(.aiSearch))
+        #expect(s.ai.precondition == .needsInterests)
+        #expect(!s.ai.precondition.locksToggle)
+        #expect(s.ai.precondition.message == "Add at least one interest below to let AI search.")
+        s.ai.setInterests("tide pools")
+        #expect(s.ai.setMode(.aiSearch))
+        #expect(s.ai.isActive)
     }
 
-    @Test func settingsPersistInTheUserStoreWithoutTheKey() throws {
+    @Test func settingsPersistInTheUserStore() throws {
         let context = try inMemoryContext()
-        let first = try setup(context: context, cap: 5)
-        first.ai.setProvider(.perplexity)
-        let row = try #require(try context.fetch(FetchDescriptor<Settings>()).first)
+        let first = try setup(context: context)
+        let row = try settingsRow(context)
         #expect(row.aiModeRaw == "ai_search")
-        #expect(row.aiProviderRaw == "perplexity")
         #expect(row.aiInterestsText == "tide pools, new telescopes")
-        #expect(row.aiDailyCap == 5)
+        #expect(row.aiSharingConfirmed == true)
 
-        // Relaunch with the same store and Keychain.
+        // Relaunch with the same store and Keychain: no question again.
         let clock = clock
         let again = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: context, keyStore: first.keys,
+            api: stubbedDiscoverAPI(stub, session: first.session), context: context, sessionStore: first.session,
             feed: first.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
         )
         #expect(again.mode == .aiSearch)
-        #expect(again.provider == .perplexity)
-        #expect(again.dailyCap == 5)
-        #expect(again.hasKey)
+        #expect(again.confirmed)
+        #expect(!again.needsConfirmation)
+        #expect(again.sessionStatus == .present)
         #expect(again.isActive)
     }
 
-    // MARK: Counting and the cap
+    // MARK: The one-time confirmation
 
-    /// Acceptance criterion: searches stop once the daily cap is reached.
-    @Test func searchesStopAtTheCap() async throws {
-        let s = try setup(cap: 2)
+    /// The first turn-on needs the confirmation: until it is given the pill
+    /// cannot move and nothing is stored; once given it is stored, AI search
+    /// turns on, and it is never asked again.
+    @Test func theFirstTurnOnNeedsTheConfirmation() async throws {
+        let s = try setup(confirmed: false)
+        #expect(s.ai.needsConfirmation)
+        #expect(!s.ai.precondition.locksToggle)
+        #expect(!s.ai.setMode(.aiSearch))
+        #expect(s.ai.mode == .myList)
+        #expect(s.ai.shownMode == .myList)
+        #expect(try settingsRow(s.context).aiSharingConfirmed == nil)
+        #expect(try settingsRow(s.context).aiModeRaw != "ai_search")
         await s.ai.searchNow()
+        #expect(stub.count == 0)
+
+        #expect(s.ai.confirmSharing())
+        #expect(s.ai.confirmed)
+        #expect(!s.ai.needsConfirmation)
+        #expect(s.ai.mode == .aiSearch)
+        #expect(s.ai.shownMode == .aiSearch)
+        #expect(try settingsRow(s.context).aiSharingConfirmed == true)
+        #expect(try settingsRow(s.context).aiModeRaw == "ai_search")
+        // Off and on again: no second question.
+        #expect(s.ai.setMode(.myList))
+        #expect(s.ai.setMode(.aiSearch))
         await s.ai.searchNow()
-        #expect(s.ai.usedToday == 2)
-        #expect(s.ai.usageLine == "2 of 2 searches used today")
-        #expect(s.ai.capReached)
-        #expect(!s.ai.canSearchNow)
+        #expect(stub.count == 1)
+    }
+
+    /// Declining (the dialog's cancel calls nothing) leaves Use My List and
+    /// stores nothing; the question comes again next time.
+    @Test func decliningLeavesUseMyListAndStoresNothing() async throws {
+        let s = try setup(confirmed: false)
+        #expect(s.ai.needsConfirmation)
+        #expect(s.ai.shownMode == .myList)
+        #expect(try settingsRow(s.context).aiSharingConfirmed == nil)
+        await s.ai.refreshIfDue()
         await s.ai.searchNow()
-        clock.advance(10 * 3600)
+        #expect(stub.count == 0)
+        #expect(s.ai.needsConfirmation)
+    }
+
+    /// A confirmation that cannot be written is not given: AI search stays off.
+    @Test func aConfirmationThatCannotBeWrittenLeavesAIOff() async throws {
+        let writes = FailingWrites()
+        let s = try setup(confirmed: false, writes: writes)
+        writes.fail = true
+        #expect(!s.ai.confirmSharing())
+        #expect(!s.ai.confirmed)
+        #expect(s.ai.mode == .myList)
+        writes.fail = false
+        await s.ai.searchNow()
+        #expect(stub.count == 0)
+    }
+
+    /// An install upgraded from a build with the person's own key may have
+    /// Let AI Search stored and no confirmation: nothing is sent and the pill
+    /// shows Use My List until they confirm.
+    @Test func anUpgradedInstallWithAISearchStoredButNotConfirmedSendsNothing() async throws {
+        let context = try inMemoryContext()
+        let row = SkyStore(context: context).settings()
+        row.aiModeRaw = AIMode.aiSearch.rawValue
+        row.aiInterestsText = "tide pools"
+        row.aiProviderRaw = "openai"
+        row.aiDailyCap = 5
+        row.aiLastProblemRaw = "invalid_key"
+        try context.save()
+        let s = try setup(context: context, interests: "tide pools", confirmed: false, on: true)
+        #expect(s.ai.mode == .aiSearch)
+        #expect(s.ai.shownMode == .myList)
+        #expect(!s.ai.isActive)
+        #expect(!s.feed.showsAI)
+        // A problem stored by the old build reads as none.
+        #expect(s.ai.problem == nil)
+        await s.ai.refreshIfDue()
+        await s.ai.searchNow()
+        #expect(stub.count == 0)
+        #expect(s.ai.confirmSharing())
+        await s.ai.searchNow()
+        #expect(stub.count == 1)
+    }
+
+    // MARK: The server's answers
+
+    /// A new search: its items are shown and automatic searches wait for the
+    /// next UTC day (the server would only answer the same result again).
+    @Test func aNewSearchHoldsAutomaticSearchesUntilTheNextUTCDay() async throws {
+        let s = try setup()
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 1)
+        #expect(s.ai.lastSearch == .init(at: clock.now, found: 3, kept: false))
+        #expect(s.ai.resultLine == "The last search found 3 articles.")
+        #expect(s.ai.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+        clock.advance(50 * 60)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 1)
+        // Search now does not wait: the server decides.
+        await s.ai.searchNow()
+        #expect(stub.count == 2)
+        clock.advance(11 * 60)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 3)
+    }
+
+    /// The kept answer: the day's search answered again. Its results are
+    /// shown and Settings says so.
+    @Test func aKeptAnswerShowsTheKeptResults() async throws {
+        let s = try setup()
+        stub.answer(.ok, discoverJSONKept)
+        await s.ai.searchNow()
+        #expect(s.ai.problem == nil)
+        #expect(s.ai.lastSearch?.kept == true)
+        #expect(s.ai.resultLine == "Today's AI search was already done. It found 3 articles.")
+        #expect(s.feed.entries.filter(\.isAI).count == 2)
+        #expect(s.feed.headlines(now: clock.now, timeZone: clock.zone).filter(\.isAI).count == 2)
+        #expect(s.ai.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+    }
+
+    /// 429 `daily_limit_reached`: the problem, and when the next search can
+    /// run, from `Retry-After` (here 55 minutes, to the next UTC midnight).
+    /// Automatic searches wait for it; nothing AI-found is hidden.
+    @Test func theDailyLimitShowsWhenTheNextSearchCanRun() async throws {
+        let s = try setup()
+        stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "3300")
+        await s.ai.searchNow()
+        #expect(s.ai.problem == .dailyLimitReached)
+        #expect(s.ai.problem?.message == "Today's AI search has been used.")
+        let next = clock.now.addingTimeInterval(3300)
+        #expect(s.ai.nextSearchAt == next)
+        let line = try #require(s.ai.nextSearchLine)
+        #expect(line == "The next search can run after " + next.formatted(date: .omitted, time: .shortened) + ".")
+        #expect(s.ai.isActive)
+        stub.answer(.ok, discoverJSONThreeItems)
+        clock.advance(3000)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 1)
+        clock.advance(301)
         await s.ai.refreshIfDue()
         #expect(stub.count == 2)
+        #expect(s.ai.problem == nil)
+        #expect(s.ai.nextSearchLine == nil)
     }
 
-    /// A failed or timed-out search may still be billed, so it counts.
-    @Test(arguments: [
-        (HTTPResponse.Status(code: 402), "quota_exceeded"),
-        (.init(code: 429), "rate_limited"),
-        (.init(code: 500), "internal_error"),
-        (.init(code: 502), "provider_error"),
-        (.init(code: 504), "timeout"),
-    ])
-    func failedSearchesCount(status: HTTPResponse.Status, code: String) async throws {
+    /// A daily-limit delay is not cut to an hour like the network limit's.
+    @Test func aLongDailyDelayIsKept() async throws {
         let s = try setup()
-        stub.answer(status, discoverErrorJSON(code))
+        stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "80000")
         await s.ai.searchNow()
-        #expect(s.ai.usedToday == 1)
-        #expect(s.ai.problem != nil)
+        #expect(s.ai.nextSearchAt == clock.now.addingTimeInterval(80_000))
     }
 
-    @Test func aNetworkFailureCounts() async throws {
+    /// Seasign's per-network limit (429 `rate_limited`): its own message, and
+    /// automatic searches wait out its delay; Search now does not.
+    @Test func ourRateLimitHoldsAutomaticSearchesOnly() async throws {
         let s = try setup()
-        stub.fail(with: URLError(.timedOut))
+        stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: "120")
         await s.ai.searchNow()
-        #expect(s.ai.usedToday == 1)
-        #expect(s.ai.problem == .unavailable)
-    }
-
-    /// 400 and 401 prove no provider call was billed: the search is given back.
-    @Test(arguments: [
-        (HTTPResponse.Status(code: 400), "invalid_request", AISearchProblem.invalidRequest),
-        (.init(code: 401), "invalid_key", .invalidKey),
-    ])
-    func refusedRequestsAreGivenBack(status: HTTPResponse.Status, code: String, problem: AISearchProblem) async throws {
-        let s = try setup()
-        stub.answer(status, discoverErrorJSON(code))
-        await s.ai.searchNow()
-        #expect(stub.count == 1)
-        #expect(s.ai.usedToday == 0)
-        #expect(s.ai.problem == problem)
-    }
-
-    /// Acceptance criterion: Seasign's own rate limit (429 with
-    /// `Retry-After`) refused the search before any provider call, so it is
-    /// given back and gets its own message, which does not blame the provider.
-    @Test func ourRateLimitIsGivenBackWithItsOwnMessage() async throws {
-        let s = try setup()
-        stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: "60")
-        await s.ai.searchNow()
-        #expect(stub.count == 1)
-        #expect(s.ai.usedToday == 0)
         #expect(s.ai.problem == .limitedByServer)
         #expect(s.ai.problem?.message == "Too many searches from this network. Try again in a minute.")
-        // Not the key's fault: automatic searches are not stopped.
-        #expect(!s.ai.keyRefused)
-        let row = try #require(try s.context.fetch(FetchDescriptor<Settings>()).first)
-        #expect(row.aiKeyRefused == nil)
-        #expect(row.aiLastProblemRaw == "server_rate_limited")
-        // Search now stays allowed.
+        #expect(s.ai.nextSearchAt == clock.now.addingTimeInterval(120))
+        #expect(try settingsRow(s.context).aiLastProblemRaw == "server_rate_limited")
         #expect(s.ai.canSearchNow)
-    }
-
-    /// Acceptance criterion: the provider's 429 (no `Retry-After`, or one
-    /// that is not a number) may have been billed, so it still counts.
-    @Test(arguments: [nil, "soon"] as [String?])
-    func theProvidersRateLimitStillCounts(retryAfter: String?) async throws {
-        let s = try setup()
-        stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: retryAfter)
-        await s.ai.searchNow()
-        #expect(s.ai.usedToday == 1)
-        #expect(s.ai.problem == .rateLimited)
-        #expect(s.ai.problem?.message == "Your provider is limiting searches right now. Try again later.")
-        #expect(!s.ai.keyRefused)
-        #expect(s.ai.retryNotBefore == nil)
-    }
-
-    /// Automatic searches wait for the delay Seasign's limit asked for (and
-    /// the spacing, which runs from when the refused search was sent).
-    @Test func ourRateLimitHoldsOffAutomaticSearches() async throws {
-        let s = try setup(cap: 20)
-        stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: "120")
-        let sentAt = clock.now
-        await s.ai.searchNow()
-        #expect(s.ai.retryNotBefore == sentAt.addingTimeInterval(120))
         stub.answer(.ok, discoverJSONThreeItems)
-        // Take the spacing out of the way, so only the delay can hold.
-        let row = try #require(try s.context.fetch(FetchDescriptor<Settings>()).first)
-        row.aiLastSentAt = sentAt.addingTimeInterval(-86_400)
-        try s.context.save()
         clock.advance(90)
         await s.ai.refreshIfDue()
         #expect(stub.count == 1)
-        clock.advance(31)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 2)
-        #expect(s.ai.problem == nil)
-        #expect(s.ai.usedToday == 1)
-    }
-
-    /// "Search now" is not held by the delay; it just asks again.
-    @Test func searchNowIsNotHeldByOurRateLimit() async throws {
-        let s = try setup()
-        stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: "60")
-        await s.ai.searchNow()
-        stub.answer(.ok, discoverJSONThreeItems)
-        clock.advance(10)
         await s.ai.searchNow()
         #expect(stub.count == 2)
-        #expect(s.ai.problem == nil)
-        #expect(s.ai.usedToday == 1)
     }
 
-    /// A delay from the server is kept within 1 to 3600 seconds.
-    @Test func anOutlandishDelayIsClamped() async throws {
+    /// The network limit's delay is kept within 1 to 3600 seconds.
+    @Test func anOutlandishNetworkDelayIsClamped() async throws {
         let s = try setup()
         stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: "999999")
-        let sentAt = clock.now
         await s.ai.searchNow()
-        #expect(s.ai.retryNotBefore == sentAt.addingTimeInterval(3600))
-        #expect(s.ai.usedToday == 0)
+        #expect(s.ai.nextSearchAt == clock.now.addingTimeInterval(3600))
     }
 
-    /// The count is written before the request leaves.
-    @Test func theSearchIsCountedWhenSent() async throws {
+    /// 401: treated as signed out. The token is deleted, nothing more is
+    /// sent by either path, the toggle shows Use My List and says sign-in is
+    /// needed; the stored choice is kept for the next sign-in.
+    @Test func a401SignsOut() async throws {
         let s = try setup()
-        stub.hold(true)
-        let search = Task { await s.ai.searchNow() }
-        while stub.waitingCount == 0 { await Task.yield() }
-        #expect(s.ai.usedToday == 1)
-        #expect(try s.context.fetch(FetchDescriptor<SearchCount>()).map(\.count) == [1])
-        stub.release()
-        await search.value
-        #expect(s.ai.usedToday == 1)
+        stub.answer(.init(code: 401), discoverErrorJSON("unauthorized"))
+        await s.ai.searchNow()
+        #expect(stub.count == 1)
+        #expect(s.ai.problem == .sessionEnded)
+        #expect(s.session.stored == nil)
+        #expect(s.ai.sessionStatus == .absent)
+        #expect(s.ai.precondition == .signInNeeded)
+        #expect(s.ai.precondition.message == "AI search needs you to sign in.")
+        #expect(s.ai.shownMode == .myList)
+        #expect(!s.ai.isActive)
+        #expect(!s.ai.canSearchNow)
+        #expect(!s.ai.setMode(.aiSearch))
+        #expect(s.ai.mode == .aiSearch)
+        stub.answer(.ok, discoverJSONThreeItems)
+        clock.advance(2 * 86_400)
+        await s.ai.refreshIfDue()
+        await s.ai.searchNow()
+        #expect(stub.count == 1)
+
+        // Signed in again (task 14 saves a token): back on by itself.
+        try s.session.save(.sample)
+        s.ai.refreshSessionStatus()
+        #expect(s.ai.isActive)
+        await s.ai.searchNow()
+        #expect(stub.count == 2)
     }
 
-    /// Two refreshes that race never pass the cap: the second is dropped
-    /// while the first is in flight.
+    /// 403: the server refused AI for this account (a lapse or the plan
+    /// without AI, as it sees it). AI is off on this phone: AI-found items
+    /// are hidden and automatic searches stop; Search now can try again, and
+    /// a search that succeeds turns AI back on.
+    @Test(arguments: [("subscription_required", AISearchProblem.subscriptionRequired), ("ai_plan_required", .aiPlanRequired)])
+    func a403TurnsAIOff(code: String, problem: AISearchProblem) async throws {
+        let s = try setup()
+        await s.ai.searchNow()
+        #expect(s.feed.showsAI)
+        stub.answer(.init(code: 403), discoverErrorJSON(code))
+        await s.ai.searchNow()
+        #expect(s.ai.problem == problem)
+        #expect(s.ai.serverRefusal == problem)
+        #expect(!s.ai.isActive)
+        #expect(!s.feed.showsAI)
+        #expect(!s.feed.entries.contains { $0.isAI })
+        clock.advance(2 * 86_400)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 2)
+        // The person's choice is kept.
+        #expect(s.ai.mode == .aiSearch)
+        stub.answer(.ok, discoverJSONThreeItems)
+        await s.ai.searchNow()
+        #expect(stub.count == 3)
+        #expect(s.ai.serverRefusal == nil)
+        #expect(s.ai.isActive)
+        #expect(s.feed.showsAI)
+    }
+
+    /// 503 (any of its codes) and 502 are "try later": never a lapse. AI
+    /// stays on, AI-found items stay, and the next automatic search goes.
+    @Test(arguments: [
+        (HTTPResponse.Status(code: 503), "entitlement_unavailable", AISearchProblem.serviceUnavailable),
+        (.init(code: 503), "auth_unavailable", .serviceUnavailable),
+        (.init(code: 503), "search_unavailable", .serviceUnavailable),
+        (.init(code: 502), "provider_error", .providerError),
+        (.init(code: 500), "internal_error", .internalError),
+        (.init(code: 400), "invalid_request", .invalidRequest),
+    ])
+    func tryLaterAnswersAreNeverALapse(status: HTTPResponse.Status, code: String, problem: AISearchProblem) async throws {
+        let s = try setup()
+        await s.ai.searchNow()
+        stub.answer(status, discoverErrorJSON(code))
+        clock.advance(2 * 86_400)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 2)
+        #expect(s.ai.problem == problem)
+        #expect(s.ai.serverRefusal == nil)
+        #expect(s.ai.isActive)
+        #expect(s.feed.showsAI)
+        #expect(s.ai.sessionStatus == .present)
+        #expect(s.ai.problem?.message.contains("subscription") == false)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 3)
+    }
+
+    /// 504: the server counts a timed-out search as the day's, so automatic
+    /// searches wait for the next UTC day.
+    @Test func aTimeoutHoldsUntilTheNextUTCDay() async throws {
+        let s = try setup()
+        stub.answer(.init(code: 504), discoverErrorJSON("timeout"))
+        await s.ai.searchNow()
+        #expect(s.ai.problem == .timeout)
+        #expect(s.ai.problem?.message == "The search took too long. It counts as today's search.")
+        #expect(s.ai.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+    }
+
+    @Test func aNetworkFailureIsUnavailable() async throws {
+        let s = try setup()
+        stub.fail(with: URLError(.timedOut))
+        await s.ai.searchNow()
+        #expect(s.ai.problem == .unavailable)
+        #expect(s.ai.isActive)
+        #expect(s.ai.nextSearchAt == nil)
+    }
+
+    // MARK: The session
+
+    /// A Keychain that cannot be read now (before the first unlock) is not
+    /// "signed out": nothing is sent and the stored choice stays; once it
+    /// reads, AI search is back with nothing done by the person.
+    @Test func anUnreadableSessionSendsNothingAndChangesNothing() async throws {
+        let s = try setup()
+        s.session.setFailure(KeychainFailure(status: errSecInteractionNotAllowed))
+        await s.ai.searchNow()
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 0)
+        #expect(s.ai.sessionStatus == .unknown)
+        #expect(s.ai.precondition == .sessionUnreadable)
+        #expect(s.ai.mode == .aiSearch)
+        #expect(try settingsRow(s.context).aiModeRaw == "ai_search")
+        #expect(s.session.stored != nil)
+        s.session.setFailure(nil)
+        s.ai.refreshSessionStatus()
+        #expect(s.ai.isActive)
+        await s.ai.searchNow()
+        #expect(stub.count == 1)
+    }
+
+    /// One search at a time: refreshes that race send once.
     @Test func racingSearchesAreSerialised() async throws {
-        let s = try setup(cap: 1)
+        let s = try setup()
         stub.hold(true)
         let first = Task { await s.ai.searchNow() }
         let second = Task { await s.ai.refreshIfDue() }
@@ -300,96 +469,9 @@ private final class AIClock: @unchecked Sendable {
         await second.value
         await third.value
         #expect(stub.count == 1)
-        #expect(s.ai.usedToday == 1)
     }
 
-    @Test func automaticSearchesAreSpacedThroughTheDay() async throws {
-        let s = try setup(cap: 3)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 1)
-        clock.advance(7 * 3600)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 1)
-        // "Search now" ignores the spacing.
-        await s.ai.searchNow()
-        #expect(stub.count == 2)
-        // The spacing runs from the last search sent.
-        clock.advance(7 * 3600)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 2)
-        clock.advance(3600)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 3)
-    }
-
-    @Test func theSpacingSurvivesARelaunch() async throws {
-        let s = try setup()
-        await s.ai.refreshIfDue()
-        let clock = clock
-        let again = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: s.keys,
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        clock.advance(3600)
-        await again.refreshIfDue()
-        #expect(stub.count == 1)
-        #expect(again.usedToday == 1)
-    }
-
-    /// The count is per local calendar day: a new day starts at midnight in
-    /// the zip's (or phone's) zone, and a 400/401 is given back to the day it
-    /// was charged to.
-    @Test func theCountStartsAgainAtLocalMidnight() async throws {
-        clock.now = instant("2026-11-16T04:00:00Z") // 23:00 on the 15th in New York
-        let s = try setup(cap: 2)
-        await s.ai.searchNow()
-        await s.ai.searchNow()
-        #expect(s.ai.capReached)
-        clock.now = instant("2026-11-16T04:59:00Z") // 23:59
-        await s.ai.searchNow()
-        #expect(stub.count == 2)
-        clock.now = instant("2026-11-16T05:01:00Z") // 00:01 on the 16th
-        #expect(s.ai.usedToday == 0)
-        await s.ai.searchNow()
-        #expect(stub.count == 3)
-        #expect(s.ai.counts == ["2026-11-15": 2, "2026-11-16": 1])
-    }
-
-    @Test func aRefundAfterMidnightGoesToTheDayCharged() async throws {
-        clock.now = instant("2026-11-16T04:59:00Z") // 23:59 on the 15th in New York
-        let s = try setup()
-        stub.answer(.init(code: 400), discoverErrorJSON("invalid_request"))
-        stub.hold(true)
-        let search = Task { await s.ai.searchNow() }
-        while stub.waitingCount == 0 { await Task.yield() }
-        clock.now = instant("2026-11-16T05:01:00Z")
-        stub.release()
-        await search.value
-        #expect(s.ai.counts["2026-11-15"] == 0)
-        #expect(s.ai.counts["2026-11-16"] == nil)
-    }
-
-    /// The day follows the time zone in use: a zip in another zone (or a
-    /// move) changes which day "today" is, and the spacing, measured in
-    /// absolute time, still holds for automatic searches.
-    @Test func theDayFollowsTheTimeZone() async throws {
-        clock.now = instant("2026-11-16T04:00:00Z") // 23:00 on the 15th in New York, 13:00 on the 16th in Tokyo
-        let s = try setup(cap: 1)
-        await s.ai.searchNow()
-        #expect(s.ai.capReached)
-        clock.zone = TimeZone(identifier: "Asia/Tokyo")!
-        #expect(s.ai.today == "2026-11-16")
-        #expect(s.ai.usedToday == 0)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 1) // 24 h spacing at a cap of 1
-        await s.ai.searchNow()
-        #expect(stub.count == 2)
-        #expect(s.ai.capReached)
-        clock.zone = TimeZone(identifier: "America/New_York")!
-        #expect(s.ai.capReached)
-    }
-
-    @Test func theTimeZoneSentIsAnIANAName() async throws {
+    @Test func theRequestCarriesTheSessionInterestsAndAnIANAZoneOnly() async throws {
         let s = try setup()
         clock.zone = TimeZone(secondsFromGMT: -5 * 3600)!
         await s.ai.searchNow()
@@ -400,238 +482,12 @@ private final class AIClock: @unchecked Sendable {
         #expect(bodies[0]["timezone"] == nil)
         #expect(bodies[1]["timezone"] as? String == "America/Chicago")
         #expect(bodies[1]["interests"] as? [String] == ["tide pools", "new telescopes"])
-    }
-
-    /// If the count cannot be written, nothing is sent: the cap could not be kept.
-    @Test func aCountThatCannotBeWrittenSendsNothing() async throws {
-        let context = try inMemoryContext()
-        let clock = clock
-        let feed = FeedModel(api: stubbedFeedAPI(feedStub), context: context, now: { clock.now })
-        let failing = FailingWrites()
-        let ai = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: context, keyStore: InMemoryKeyStore(APIKey(typed: fakeKey)),
-            feed: feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }, commit: failing.commit
-        )
-        ai.setInterests("tide pools")
-        #expect(ai.setMode(.aiSearch))
-        failing.fail = true
-        await ai.searchNow()
-        #expect(stub.count == 0)
-        #expect(ai.problem == .countNotSaved)
-        #expect(ai.usedToday == 0)
-        #expect(try context.fetch(FetchDescriptor<SearchCount>()).isEmpty)
-    }
-
-    /// The key never leaves the phone it was saved on, so a store restored
-    /// elsewhere arrives with AI search on and no key: the pill goes back to
-    /// Use My List. So does a store whose interests are empty.
-    @Test func aRelaunchWithoutTheKeyShowsUseMyList() throws {
-        let s = try setup()
-        #expect(s.ai.mode == .aiSearch)
-        let clock = clock
-        let restored = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: InMemoryKeyStore(),
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        #expect(restored.mode == .myList)
-        #expect(!restored.isActive)
-        #expect(!s.feed.showsAI)
-        #expect(try s.context.fetch(FetchDescriptor<Settings>()).first?.aiModeRaw == "my_list")
-    }
-
-    /// A Keychain that cannot be read right now (say, before the first
-    /// unlock) does not change the user's choice.
-    @Test func anUnreadableKeychainAtLaunchLeavesTheChoiceAlone() throws {
-        let s = try setup()
-        let clock = clock
-        let locked = InMemoryKeyStore(APIKey(typed: fakeKey))
-        locked.setFailure(KeychainFailure(status: -25308))
-        let again = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: locked,
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        #expect(again.mode == .aiSearch)
-        #expect(again.problem == .keyUnreadable)
-        #expect(try s.context.fetch(FetchDescriptor<Settings>()).first?.aiModeRaw == "ai_search")
-    }
-
-    /// Before the first unlock the Keychain cannot be read. That is not "no
-    /// key": the pill keeps its place, Settings does not ask for the key,
-    /// nothing is sent, and once the Keychain answers (the app becomes
-    /// active, Settings opens, or the next search attempt) all is as before.
-    @Test func aKeychainLockedAtLaunchIsNotAMissingKeyAndIsReadAgain() async throws {
-        let s = try setup()
-        let clock = clock
-        let locked = InMemoryKeyStore(APIKey(typed: fakeKey))
-        locked.setFailure(KeychainFailure(status: -25308))
-        let ai = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: locked,
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        #expect(ai.keyStatus == .unknown)
-        #expect(!ai.hasKey)
-        #expect(ai.precondition == .keyUnreadable)
-        #expect(ai.precondition != .needsKey)
-        #expect(ai.mode == .aiSearch)
-        #expect(!ai.canSearchNow)
-        // Never sent while unknown, by either trigger.
-        await ai.searchNow()
-        await ai.refreshIfDue()
-        #expect(stub.count == 0)
-        #expect(ai.usedToday == 0)
-        #expect(ai.keyStatus == .unknown)
-
-        // Unlocked: becoming active re-reads it.
-        locked.setFailure(nil)
-        ai.refreshKeyStatus()
-        #expect(ai.keyStatus == .saved)
-        #expect(ai.problem == nil)
-        #expect(ai.isActive)
-        #expect(s.feed.showsAI)
-        await ai.refreshIfDue()
-        #expect(stub.count == 1)
-    }
-
-    /// The search attempt itself asks the Keychain again, so a key locked
-    /// away at launch is used once it can be read, even with no other recheck.
-    @Test func aSearchAttemptReadsTheKeychainAgain() async throws {
-        let s = try setup()
-        let clock = clock
-        let locked = InMemoryKeyStore(APIKey(typed: fakeKey))
-        locked.setFailure(KeychainFailure(status: -25308))
-        let ai = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: locked,
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        locked.setFailure(nil)
-        await ai.refreshIfDue()
-        #expect(stub.count == 1)
-        #expect(ai.keyStatus == .saved)
-    }
-
-    /// A recheck that finds the Keychain readable and empty applies the
-    /// rule a launch would have: back to Use My List.
-    @Test func aRecheckThatFindsNoKeyMovesTheToggleBack() throws {
-        let s = try setup()
-        let clock = clock
-        let locked = InMemoryKeyStore()
-        locked.setFailure(KeychainFailure(status: -25308))
-        let ai = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: locked,
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        #expect(ai.mode == .aiSearch)
-        locked.setFailure(nil)
-        ai.refreshKeyStatus()
-        #expect(ai.keyStatus == .missing)
-        #expect(ai.precondition == .needsKey)
-        #expect(ai.mode == .myList)
-        #expect(try s.context.fetch(FetchDescriptor<Settings>()).first?.aiModeRaw == "my_list")
-    }
-
-    /// A key that becomes unreadable after launch stops searches without
-    /// counting one or switching anything off.
-    @Test func aKeyThatBecomesUnreadableIsUnknownNotMissing() async throws {
-        let s = try setup()
-        #expect(s.ai.keyStatus == .saved)
-        s.keys.setFailure(KeychainFailure(status: -25308))
-        s.ai.refreshKeyStatus()
-        #expect(s.ai.keyStatus == .unknown)
-        #expect(s.ai.mode == .aiSearch)
-        #expect(s.ai.precondition == .keyUnreadable)
-        #expect(!s.feed.showsAI)
-        s.keys.setFailure(nil)
-        s.ai.refreshKeyStatus()
-        #expect(s.ai.isActive)
-        #expect(s.feed.showsAI)
-    }
-
-    /// An unreadable-key problem kept from an earlier launch goes once the key reads.
-    @Test func aStaleUnreadableKeyProblemIsClearedWhenTheKeyReads() throws {
-        let s = try setup()
-        s.keys.setFailure(KeychainFailure(status: -25308))
-        s.ai.refreshKeyStatus()
-        #expect(try s.context.fetch(FetchDescriptor<Settings>()).first?.aiLastProblemRaw == "key_unreadable")
-        s.keys.setFailure(nil)
-        let clock = clock
-        let again = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: s.keys,
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        #expect(again.problem == nil)
-        #expect(try s.context.fetch(FetchDescriptor<Settings>()).first?.aiLastProblemRaw == nil)
-    }
-
-    @Test func anUnreadableKeySendsNothingAndCountsNothing() async throws {
-        let s = try setup()
-        s.keys.setFailure(KeychainFailure(status: -25300))
-        await s.ai.searchNow()
-        #expect(stub.count == 0)
-        #expect(s.ai.problem == .keyUnreadable)
-        #expect(s.ai.usedToday == 0)
-    }
-
-    // MARK: Invalid key
-
-    @Test func anInvalidKeyStopsAutomaticSearchesUntilTheKeyOrProviderChanges() async throws {
-        let s = try setup(cap: 20)
-        stub.answer(.init(code: 401), discoverErrorJSON("invalid_key"))
-        await s.ai.refreshIfDue()
-        #expect(s.ai.keyRefused)
-        #expect(s.ai.problem == .invalidKey)
-        stub.answer(.ok, discoverJSONThreeItems)
-        clock.advance(86_400)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 1)
-
-        // A new provider lifts it.
-        s.ai.setProvider(.openai)
-        #expect(!s.ai.keyRefused)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 2)
-
-        // Refused again, then a new key lifts it.
-        stub.answer(.init(code: 401), discoverErrorJSON("invalid_key"))
-        clock.advance(86_400)
-        await s.ai.refreshIfDue()
-        #expect(s.ai.keyRefused)
-        try s.ai.saveKey("test-key-not-real-1111")
-        #expect(!s.ai.keyRefused)
-        #expect(s.ai.problem == nil)
-        stub.answer(.ok, discoverJSONThreeItems)
-        clock.advance(2 * 3600)
-        await s.ai.refreshIfDue()
-        #expect(stub.count == 4)
-    }
-
-    @Test func theStopSurvivesARelaunch() async throws {
-        let s = try setup()
-        stub.answer(.init(code: 401), discoverErrorJSON("invalid_key"))
-        await s.ai.refreshIfDue()
-        let clock = clock
-        let again = AISearchModel(
-            api: stubbedDiscoverAPI(stub), context: s.context, keyStore: s.keys,
-            feed: s.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
-        )
-        #expect(again.keyRefused)
-        #expect(again.problem == .invalidKey)
-        clock.advance(2 * 86_400)
-        await again.refreshIfDue()
-        #expect(stub.count == 1)
-    }
-
-    /// A 401 for a key that was replaced while the search was in flight does
-    /// not stop searches with the new key.
-    @Test func aRefusalOfAReplacedKeyDoesNotStopTheNewOne() async throws {
-        let s = try setup()
-        stub.answer(.init(code: 401), discoverErrorJSON("invalid_key"))
-        stub.hold(true)
-        let search = Task { await s.ai.searchNow() }
-        while stub.waitingCount == 0 { await Task.yield() }
-        try s.ai.saveKey("test-key-not-real-2222")
-        stub.release()
-        await search.value
-        #expect(!s.ai.keyRefused)
+        // No key and no provider any more.
+        #expect(Set(bodies[1].keys) == ["interests", "timezone"])
+        for request in stub.requests {
+            #expect(authorization(request) == "Bearer " + fakeSession)
+            #expect(request.request.headerFields[HTTPField.Name("x-llm-key")!] == nil)
+        }
     }
 
     // MARK: Blending
@@ -739,18 +595,6 @@ private final class AIClock: @unchecked Sendable {
         #expect(stub.count == 1)
     }
 
-    @Test func removingTheKeyHidesAIItemsAndTurnsAISearchOff() async throws {
-        let s = try setup()
-        await s.ai.searchNow()
-        try s.ai.removeKey()
-        #expect(!s.ai.hasKey)
-        #expect(s.ai.mode == .myList)
-        #expect(!s.feed.entries.contains { $0.isAI })
-        #expect(try s.keys.read() == nil)
-        await s.ai.searchNow()
-        #expect(stub.count == 1)
-    }
-
     @Test func removingEveryInterestHidesAIItemsAndTurnsAISearchOff() async throws {
         let s = try setup()
         await s.ai.searchNow()
@@ -768,7 +612,6 @@ private final class AIClock: @unchecked Sendable {
         let pools = try #require(s.feed.entries.first { $0.interest == "tide pools" })
         #expect(saved.save(ReadingItem(pools)))
         s.ai.setMode(.myList)
-        try s.ai.removeKey()
         let entry = try #require(saved.entries.first)
         #expect(entry.item.isAI)
         #expect(entry.item.interest == "tide pools")
@@ -817,32 +660,13 @@ private final class AIClock: @unchecked Sendable {
         await search.value
     }
 
-    @Test func aKeyOfTheWrongShapeIsNotSaved() throws {
-        let s = try setup(key: nil, on: false)
-        #expect(throws: AISearchModel.KeyProblem.invalidShape) { try s.ai.saveKey("short") }
-        #expect(throws: AISearchModel.KeyProblem.invalidShape) { try s.ai.saveKey("has a space in the key 000") }
-        #expect(!s.ai.hasKey)
-        s.keys.setFailure(KeychainFailure(status: -25299))
-        #expect(throws: AISearchModel.KeyProblem.notSaved) { try s.ai.saveKey(fakeKey) }
-        #expect(!s.ai.hasKey)
-    }
-
-    @Test func changingProviderKeepsTheKeyAndWarns() throws {
-        let s = try setup()
-        s.ai.setProvider(.gemini)
-        #expect(s.ai.hasKey)
-        #expect(try s.keys.read()?.secret == fakeKey)
-        #expect(s.ai.providerChangedSinceKey)
-        try s.ai.saveKey(fakeKey)
-        #expect(!s.ai.providerChangedSinceKey)
-    }
 }
 
 /// `-debugAI` never reaches the real Keychain, even when its samples cannot be built.
 @Suite @MainActor struct DebugAIFallbackTests {
     private struct SampleFailure: Error {}
 
-    @Test func aFailedFeedSampleStillUsesTheInMemoryKeyStore() throws {
+    @Test func aFailedFeedSampleStillUsesTheInMemorySession() throws {
         let context = try inMemoryContext()
         let feed = FeedModel(context: context)
         let saved = SavedModel(context: context)
@@ -855,32 +679,52 @@ private final class AIClock: @unchecked Sendable {
         #expect(samples.feed === feed)
     }
 
-    @Test func theWorkingSampleUsesTheInMemoryKeyStoreToo() throws {
+    @Test func theWorkingSampleUsesTheInMemorySessionToo() throws {
         let context = try inMemoryContext()
         let samples = SeasignApp.debugSamples(
             feed: FeedModel(context: context), saved: SavedModel(context: context),
             subscription: TestSubscription(.ai), showFeed: true, showSaved: false, showAI: true
         )
-        #expect(try #require(samples.ai).isDebugFrozenInMemory)
+        let ai = try #require(samples.ai)
+        #expect(ai.isDebugFrozenInMemory)
+        #expect(ai.isActive)
+        #expect(ai.confirmed)
     }
 
-    /// The fallback sends nothing, even with a key and Search now.
+    /// The fallback sends nothing, even signed in, confirmed and with Search now.
     @Test func theFallbackSendsNothing() async throws {
         let context = try inMemoryContext()
         let feed = FeedModel(context: context)
         let ai = AISearchModel.debugFallback(feed: feed, context: context, subscription: TestSubscription(.ai))
         #expect(ai.isDebugFrozenInMemory)
-        #expect(ai.hasKey)
+        #expect(ai.sessionStatus == .present)
         ai.setInterests("tide pools")
-        #expect(ai.setMode(.aiSearch))
+        #expect(ai.confirmSharing())
         await ai.searchNow()
-        #expect(ai.usedToday == 0)
         #expect(ai.lastSearch == nil)
+        #expect(ai.problem == nil)
+    }
+
+    /// `-debugAIConfirmation YES`: the sample is not confirmed, on Use My
+    /// List, and asks the AI section to show the confirmation.
+    @Test func theConfirmationSampleAsksOnce() throws {
+        let context = try inMemoryContext()
+        let samples = SeasignApp.debugSamples(
+            feed: FeedModel(context: context), saved: SavedModel(context: context),
+            subscription: TestSubscription(.ai), showFeed: true, showSaved: false, showAI: true,
+            aiAsksConfirmation: true
+        )
+        let ai = try #require(samples.ai)
+        #expect(ai.isDebugFrozenInMemory)
+        #expect(ai.debugShowsConfirmation)
+        #expect(ai.needsConfirmation)
+        #expect(ai.shownMode == .myList)
+        #expect(!samples.feed.showsAI)
     }
 }
 
 /// Task 198: the DEBUG flags for the states nobody had seen keep to stores
-/// held in memory and the fake key store.
+/// held in memory.
 @Suite @MainActor struct DebugStateFlagTests {
     @Test func aSavedProblemAloneUsesTheInMemorySavedStore() throws {
         let context = try inMemoryContext()
@@ -901,19 +745,6 @@ private final class AIClock: @unchecked Sendable {
         #expect(none.saved === saved && none.saved.problem == nil)
     }
 
-    @Test func theUnreadableKeySampleSaysTheKeyCannotBeRead() throws {
-        let context = try inMemoryContext()
-        let samples = SeasignApp.debugSamples(
-            feed: FeedModel(context: context), saved: SavedModel(context: context),
-            subscription: TestSubscription(.ai), showFeed: true, showSaved: false, showAI: true, aiKeyUnreadable: true
-        )
-        let ai = try #require(samples.ai)
-        #expect(ai.isDebugFrozenInMemory)
-        #expect(ai.keyStatus == .unknown)
-        ai.refreshKeyStatus()
-        #expect(ai.keyStatus == .unknown)
-    }
-
     @Test func theFullNotesSampleIsAtTheLimit() throws {
         let saved = try SavedModel.sample(context: try inMemoryContext(), notesFull: true)
         #expect(saved.entries.contains { saved.notes(for: $0.id).count == SavedModel.notesLimit })
@@ -931,12 +762,13 @@ private final class AIClock: @unchecked Sendable {
     }
 }
 
-/// The key is in the Keychain (here, the in-memory fake) and in the request
-/// header, and nowhere else: not in the store files on disk, not in
-/// UserDefaults, not in any description of the model or its problems.
-@Suite(.serialized) @MainActor struct AIKeyLeakTests {
-    @Test func theKeyIsNowhereButTheKeychainAndTheHeader() async throws {
-        let directory = FileManager.default.temporaryDirectory.appending(path: "AIKeyLeakTests-\(UUID().uuidString)")
+/// The session token is in the Keychain (here, the in-memory fake) and in
+/// the `Authorization` header, and nowhere else: not in the store files on
+/// disk, not in UserDefaults, not in the request body, not in any
+/// description of the model or its problems.
+@Suite(.serialized) @MainActor struct AISessionLeakTests {
+    @Test func theTokenIsNowhereButTheKeychainAndTheHeader() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "AISessionLeakTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let files = LocalStore.Files(
             user: directory.appending(path: "default.store"),
@@ -948,86 +780,180 @@ private final class AIClock: @unchecked Sendable {
             let container = try LocalStore.open(files).container
             let context = container.mainContext
             let feed = FeedModel(api: stubbedFeedAPI(FeedStub()), context: context, now: { clock.now })
-            let keys = InMemoryKeyStore()
+            let tokens = InMemorySessionTokenStore(.sample)
             let ai = AISearchModel(
-                api: stubbedDiscoverAPI(stub), context: context, keyStore: keys,
+                api: stubbedDiscoverAPI(stub, session: tokens), context: context, sessionStore: tokens,
                 feed: feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
             )
-            try ai.saveKey("  " + fakeKey + "\n")
             ai.setInterests("tide pools")
-            ai.setDailyCap(20)
-            #expect(ai.setMode(.aiSearch))
+            #expect(ai.confirmSharing())
             await ai.searchNow()
-            // Every answer the API can give, so every problem path runs.
-            // 429 twice: the provider's (no Retry-After) and Seasign's own.
-            for (code, retryAfter) in [(400, nil), (401, nil), (402, nil), (429, nil), (429, "60"), (500, nil), (502, nil), (504, nil)] as [(Int, String?)] {
-                stub.answer(.init(code: code), #"{"error":"x","message":"\#(fakeKey)"}"#, retryAfter: retryAfter)
-                try ai.saveKey(fakeKey)
+            // Every answer the API can give, so every problem path runs; the
+            // body echoes the token, which must not travel any further.
+            for (code, retryAfter, error) in [
+                (400, nil, "invalid_request"), (403, nil, "subscription_required"), (403, nil, "ai_plan_required"),
+                (429, "60", "rate_limited"), (429, "3600", "daily_limit_reached"), (500, nil, "internal_error"),
+                (502, nil, "provider_error"), (503, nil, "search_unavailable"), (504, nil, "timeout"),
+            ] as [(Int, String?, String)] {
+                stub.answer(.init(code: code), #"{"error":"\#(error)","message":"\#(fakeSession)"}"#, retryAfter: retryAfter)
                 await ai.searchNow()
-                #expect(!String(describing: ai.problem as Any).contains(fakeKey))
-                #expect(!(ai.problem?.message.contains(fakeKey) ?? false))
+                #expect(!String(describing: ai.problem as Any).contains(fakeSession))
+                #expect(!(ai.problem?.message.contains(fakeSession) ?? false))
             }
-            stub.fail(with: EchoingError(text: fakeKey))
+            stub.fail(with: EchoingError(text: fakeSession))
             await ai.searchNow()
             let saved = SavedModel(context: context)
             for entry in feed.allEntries { saved.save(ReadingItem(entry)) }
 
-            #expect(stub.requests.allSatisfy { $0.request.headerFields[RawKeyHeader.name] == fakeKey })
-            #expect(stub.requests.allSatisfy { !String(decoding: $0.body, as: UTF8.self).contains(fakeKey) })
+            #expect(stub.requests.count == 11)
+            #expect(stub.requests.allSatisfy { authorization($0) == "Bearer " + fakeSession })
+            #expect(stub.requests.allSatisfy { !String(decoding: $0.body, as: UTF8.self).contains(fakeSession) })
 
             var dumped = ""
             dump(ai, to: &dumped, maxDepth: 6, maxItems: 5_000)
             // Positive control: the dump reaches what the model does hold.
             #expect(dumped.contains("tide pools"))
-            #expect(dumped.contains("InMemoryKeyStore"))
-            #expect(!dumped.contains(fakeKey))
-            #expect(!String(describing: ai).contains(fakeKey))
-            #expect(!String(reflecting: keys).contains(fakeKey))
+            #expect(dumped.contains("InMemorySessionTokenStore"))
+            #expect(!dumped.contains(fakeSession))
+            #expect(!String(describing: ai).contains(fakeSession))
+            #expect(!String(reflecting: tokens).contains(fakeSession))
+            #expect(String(describing: SessionToken.sample) == "<redacted>")
+            #expect(String(reflecting: SessionToken.sample) == "<redacted>")
 
             // Every attribute of every row, read back through SwiftData.
             var rows = ""
             for settings in try context.fetch(FetchDescriptor<Settings>()) { dump(settings, to: &rows) }
             for item in try context.fetch(FetchDescriptor<FeedItem>()) { dump(item.entry, to: &rows) }
             for item in try context.fetch(FetchDescriptor<SavedItem>()) { dump(item.readingItem, to: &rows) }
-            for count in try context.fetch(FetchDescriptor<SearchCount>()) { rows += count.day }
             #expect(!rows.isEmpty)
-            #expect(!rows.contains(fakeKey))
+            #expect(!rows.contains(fakeSession))
         }
 
         // The SQLite files themselves, with their side files.
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
         #expect(names.contains("default.store"))
-        let needle = Data(fakeKey.utf8)
+        let needle = Data(fakeSession.utf8)
         for name in names {
             let data = try Data(contentsOf: directory.appending(path: name))
-            #expect(data.range(of: needle) == nil, "the key is in \(name)")
-            // Not as UTF-16 either.
-            #expect(data.range(of: fakeKey.data(using: .utf16LittleEndian)!) == nil, "the key is in \(name)")
+            #expect(data.range(of: needle) == nil, "the token is in \(name)")
+            #expect(data.range(of: fakeSession.data(using: .utf16LittleEndian)!) == nil, "the token is in \(name)")
         }
 
         // Nothing in UserDefaults.
         let defaults = UserDefaults.standard.dictionaryRepresentation()
-        #expect(!String(describing: defaults).contains(fakeKey))
+        #expect(!String(describing: defaults).contains(fakeSession))
     }
 }
 
-/// The real Keychain, under a service of the tests' own so the app's item
-/// is never touched.
-@Suite(.serialized) struct KeychainKeyStoreTests {
-    private let store = KeychainKeyStore(service: "seasign.tests.llm-api-key", account: "test")
+/// The real Keychain, under services of the tests' own so the app's items
+/// are never touched.
+@Suite(.serialized) struct KeychainSessionTokenStoreTests {
+    private let store = KeychainSessionTokenStore(service: "seasign.tests.session-token", account: "test")
 
     @Test func savesReadsReplacesAndDeletes() throws {
         defer { try? store.delete() }
         try store.delete()
         #expect(try store.read() == nil)
-        try store.save(APIKey(typed: fakeKey)!)
-        #expect(try store.read()?.secret == fakeKey)
-        #expect(try store.storedAccessibility() == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
-        try store.save(APIKey(typed: "test-key-not-real-1111")!)
-        #expect(try store.read()?.secret == "test-key-not-real-1111")
+        try store.save(.sample)
+        #expect(try store.read() == .sample)
+        let other = try #require(SessionToken("test-session-not-real-1111"))
+        try store.save(other)
+        #expect(try store.read() == other)
         try store.delete()
         #expect(try store.read() == nil)
         // Deleting when there is nothing is fine.
         try store.delete()
+    }
+
+    @Test func theTokenNeverSharesTheGoogleTokensService() {
+        #expect(KeychainSessionTokenStore().service == "seasign.session-token")
+        #expect(KeychainSessionTokenStore().service != KeychainGoogleTokenStore().service)
+        #expect(KeychainSessionTokenStore().service != LegacyLLMKey.service)
+    }
+
+    @Test func aTokenAHeaderCannotCarryIsRefused() {
+        #expect(SessionToken("") == nil)
+        #expect(SessionToken("has a space") == nil)
+        #expect(SessionToken("line\nbreak") == nil)
+        #expect(SessionToken("tökén") == nil)
+        #expect(SessionToken("abc.DEF-123_~+/=") != nil)
+    }
+}
+
+/// The LLM key earlier builds stored is deleted once, the first time this
+/// build runs, and nothing else in the Keychain is touched.
+@Suite(.serialized) struct LegacyLLMKeyTests {
+    private let service = "seasign.tests.llm-api-key"
+    private let neighbour = "seasign.tests.neighbour"
+
+    private func put(_ value: String, service: String, account: String = "default") throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(add as CFDictionary, nil)
+        try #require(status == errSecSuccess)
+    }
+
+    private func exists(service: String, account: String = "default") -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
+    private func remove(service: String, account: String = "default") {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    @Test func theOldKeyIsDeletedOnceAndNothingElse() throws {
+        let defaults = try #require(UserDefaults(suiteName: "LegacyLLMKeyTests-\(UUID().uuidString)"))
+        defer {
+            remove(service: service)
+            remove(service: service, account: "other")
+            remove(service: neighbour)
+        }
+        try put("test-key-not-real-0000", service: service)
+        try put("other-account-not-real", service: service, account: "other")
+        try put("neighbour-not-real-0000", service: neighbour)
+
+        #expect(LegacyLLMKey.removeOnce(defaults: defaults, service: service))
+        #expect(!exists(service: service))
+        #expect(defaults.bool(forKey: LegacyLLMKey.doneKey))
+        // Another account under the same service, and another service, stay.
+        #expect(exists(service: service, account: "other"))
+        #expect(exists(service: neighbour))
+
+        // Once only: a key that appears later is not looked for again.
+        try put("test-key-not-real-1111", service: service)
+        #expect(LegacyLLMKey.removeOnce(defaults: defaults, service: service))
+        #expect(exists(service: service))
+    }
+
+    @Test func nothingStoredStillCountsAsDone() throws {
+        let defaults = try #require(UserDefaults(suiteName: "LegacyLLMKeyTests-\(UUID().uuidString)"))
+        remove(service: service)
+        #expect(LegacyLLMKey.removeOnce(defaults: defaults, service: service))
+        #expect(defaults.bool(forKey: LegacyLLMKey.doneKey))
+    }
+
+    /// The app's own query names the app's service and account.
+    @Test func theAppDeletesTheOldServiceOnly() {
+        #expect(LegacyLLMKey.service == "seasign.llm-api-key")
+        #expect(LegacyLLMKey.account == "default")
     }
 }

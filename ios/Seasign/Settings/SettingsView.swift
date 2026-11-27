@@ -38,10 +38,13 @@ struct SettingsView: View {
             GoogleSettingsSection()
             CalendarSettingsSection()
             SitesSettingsSection()
-            // Only disabled when read-only: further work on this section is
-            // on hold by the user's decision.
+            // Disabled when read-only; AI search itself also needs the AI
+            // tier, a session and the one-time confirmation (`AIRule`).
             AISettingsSection()
                 .settingsAction(.aiSearch)
+                #if DEBUG
+                .debugScrollsIntoView(when: "ai")
+                #endif
             VoiceSettingsSection()
                 .settingsAction(.chooseVoice)
             SubscriptionSettingsSection()
@@ -54,6 +57,27 @@ struct SettingsView: View {
 }
 
 #if DEBUG
+extension View {
+    /// Debug-only: `-debugSettingsSection <name>` scrolls Settings to the
+    /// section marked with that name when it opens, for screenshots taken
+    /// with launch arguments alone.
+    func debugScrollsIntoView(when name: String) -> some View {
+        let wanted = UserDefaults.standard.string(forKey: "debugSettingsSection") == name
+        return id("debugSettingsSection." + name)
+            .background {
+                if wanted {
+                    ScrollViewReader { proxy in
+                        Color.clear.onAppear {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo("debugSettingsSection." + name, anchor: .top)
+                            }
+                        }
+                    }
+                }
+            }
+    }
+}
+
 /// Debug-only: forces the scene's time of day, moon phase and weather. The
 /// values live in `UserDefaults`, which launch arguments can also set; see
 /// `SceneDebugOverride`.
