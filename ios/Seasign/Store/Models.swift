@@ -57,7 +57,8 @@ final class Settings {
     var aiNextSearchAt: Date?
     /// An `AISearchProblem` raw value when the server refused AI search for
     /// this account (403 `subscription_required` / `ai_plan_required`) and
-    /// nothing has cleared it yet (task 238). nil: no refusal.
+    /// nothing has cleared it yet (a 200, or a subscription read that is not
+    /// the AI tier; task 238). nil: no refusal.
     var aiServerRefusalRaw: String?
     /// True after a 400 `invalid_request` until the interests change or a
     /// search succeeds (task 238): no automatic search meanwhile.

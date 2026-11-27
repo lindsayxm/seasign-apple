@@ -49,8 +49,11 @@ import SwiftData
 ///   and automatic searches stop. Kept in the store
 ///   (`Settings.aiServerRefusalRaw`), so a relaunch does not show AI as on;
 ///   cleared by a search that succeeds (Search now may always try) or by
-///   the subscription changing to Subscribed on the AI tier from an
-///   answered state that was not (a renewal or an upgrade).
+///   a subscription read that answers anything but Subscribed on the AI
+///   tier (free, lapsed, the 2.99 tier; the hard rule stops AI then
+///   anyway), so a renewal or an upgrade that follows, in this run or a
+///   later one, is not locked out by an old refusal. A read that says the
+///   AI tier clears nothing: the 403 came while the phone said so.
 @MainActor
 @Observable
 final class AISearchModel {
@@ -100,9 +103,6 @@ final class AISearchModel {
     /// deletion failed): it counts as no session until the Keychain reads
     /// empty. Memory only.
     @ObservationIgnored private(set) var sessionRefused = false
-    /// The last subscription read that was an answer (not Unknown), to tell
-    /// a change to Subscribed on the AI tier from a first read that says so.
-    @ObservationIgnored private var lastAnswered: SubscriptionAccess?
 
     /// Called after a 401 has removed the session token (task 14: the
     /// account's `sessionDidEnd`).
@@ -367,17 +367,15 @@ final class AISearchModel {
     // MARK: The subscription
 
     /// After every subscription read that lands. A 403 refusal is cleared
-    /// when the subscription changes to Subscribed on the AI tier from an
-    /// answered state that was not (free, lapsed, the 2.99 tier): a renewal
-    /// or an upgrade is not locked out by an old refusal. A first read that
-    /// says Subscribed (after a relaunch, from Unknown) clears nothing: the
-    /// 403 came while the phone already said so.
+    /// by an answered read that is not Subscribed on the AI tier (free,
+    /// lapsed, the 2.99 tier; Unknown is no answer): the hard rule keeps AI
+    /// off then anyway, and the renewal or upgrade that may follow, in this
+    /// run or after a relaunch, is then not locked out by the old refusal.
+    /// A read that says the AI tier (a first read after a relaunch
+    /// included) clears nothing: the 403 came while the phone said so.
     private func judged(_ access: SubscriptionAccess) {
-        if access.state != .unknown {
-            if serverRefusal != nil, let previous = lastAnswered, !AIRule.mayRun(previous), AIRule.mayRun(access) {
-                setServerRefusal(nil)
-            }
-            lastAnswered = access
+        if serverRefusal != nil, access.state != .unknown, !AIRule.mayRun(access) {
+            setServerRefusal(nil)
         }
         updateVisibility()
     }

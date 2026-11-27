@@ -1286,8 +1286,8 @@ extension GoogleCalendarModel {
     /// session (task 238, `SeasignApp.wireGooglePush`): paused stops this
     /// phone's channels, allowed sets them up again. The events still come
     /// from Today's own poll either way.
-    func setPushPermit(_ permit: GooglePushPermit) {
-        watch.setPermit(permit)
+    func setPushPermit(_ permit: GooglePushPermit, acting: Bool = true) {
+        watch.setPermit(permit, acting: acting)
     }
 
     /// Each turn of Today's Google poll: whether the channels are still live

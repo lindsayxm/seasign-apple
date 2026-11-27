@@ -237,10 +237,17 @@ final class GoogleWatchKeeper {
     /// The subscription or the session changed (the app's wiring,
     /// `SeasignApp.wireGooglePush`). Allowed: the channels are set up the
     /// normal way. Paused: they are stopped once. Held: nothing is sent,
-    /// and a watch not yet sent is dropped.
-    func setPermit(_ value: GooglePushPermit) {
+    /// and a watch not yet sent is dropped. `acting` false (the permit the
+    /// app starts with, set inside `App.init`, before the app has finished
+    /// launching): only noted, nothing is asked of the system or sent; the
+    /// launch (`sync(.launch)`) acts on it.
+    func setPermit(_ value: GooglePushPermit, acting: Bool = true) {
         guard value != permit else { return }
         permit = value
+        guard acting else {
+            updateLive()
+            return
+        }
         switch value {
         case .allowed:
             sync(.permit)

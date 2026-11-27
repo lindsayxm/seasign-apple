@@ -260,12 +260,12 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(third.isActive)
     }
 
-    /// A renewal is not locked out by an old refusal: the subscription
-    /// lapses, then a read says Subscribed on the AI tier again, and the
-    /// refusal is cleared (and stays cleared after a relaunch). A first read
-    /// after a relaunch that says Subscribed (from Unknown) clears nothing,
-    /// since the 403 came while the phone already said so.
-    @Test func aRenewalClearsTheRefusalButAFirstReadDoesNot() async throws {
+    /// A renewal is not locked out by an old refusal: a read that says
+    /// lapsed clears it (AI stays off by the hard rule), and the renewal
+    /// that follows has AI on again. A first read after a relaunch that
+    /// says the AI tier (from Unknown) clears nothing, since the 403 came
+    /// while the phone already said so.
+    @Test func aLapseClearsTheRefusalButAFirstReadOnTheAITierDoesNot() async throws {
         let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
         let subscription = SubscriptionModel(store: store)
         await subscription.refresh()
@@ -288,25 +288,54 @@ private final class SplitSubscription: SubscriptionSource {
         await trigger(second, times: 2)
         #expect(stub.count == 1)
 
-        // Lapsed, then renewed.
+        // Lapsed: the refusal goes, and AI stays off by the hard rule.
         store.reading = FixedSubscriptionStore.reading(for: .lapsed)
         await relaunched.refresh()
-        #expect(second.serverRefusal == .subscriptionRequired)
+        #expect(second.serverRefusal == nil)
+        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
+        #expect(!second.isActive)
+        await trigger(second, times: 2)
+        #expect(stub.count == 1)
+        // Renewed.
         store.reading = FixedSubscriptionStore.reading(for: .ai)
         await relaunched.refresh()
-        #expect(second.serverRefusal == nil)
         #expect(second.isActive)
         #expect(feed.showsAI)
-        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
         stub.answer(.ok, discoverJSONThreeItems)
         await trigger(second)
         #expect(stub.count == 2)
     }
 
-    /// An upgrade from the 2.99 tier to the AI tier clears an
-    /// `ai_plan_required` refusal the same way; Unknown in between does not
-    /// count as the state before.
-    @Test func anUpgradeClearsTheRefusal() async throws {
+    /// The lapse seen in one run, the renewal while the app was closed: the
+    /// next launch's first read says the AI tier and AI is on.
+    @Test func aRenewalAcrossARelaunchIsNotLockedOut() async throws {
+        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
+        let subscription = SubscriptionModel(store: store)
+        await subscription.refresh()
+        let launch = try firstLaunch(subscription: subscription)
+        let (first, _) = open(launch)
+        stub.answer(.init(code: 403), discoverErrorJSON("subscription_required"))
+        await first.searchNow()
+        store.reading = FixedSubscriptionStore.reading(for: .lapsed)
+        await subscription.refresh()
+        #expect(first.serverRefusal == nil)
+
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
+        let relaunched = SubscriptionModel(store: store)
+        let (second, feed) = open(Launch(context: launch.context, tokens: launch.tokens, subscription: relaunched))
+        await relaunched.refresh()
+        #expect(second.serverRefusal == nil)
+        #expect(second.isActive)
+        #expect(feed.showsAI)
+        stub.answer(.ok, discoverJSONThreeItems)
+        await trigger(second)
+        #expect(stub.count == 2)
+    }
+
+    /// The 2.99 tier clears an `ai_plan_required` refusal the same way, so
+    /// the upgrade that follows has AI on; Unknown (a failed read) does not
+    /// count.
+    @Test func theBaseTierClearsTheRefusalButAFailedReadDoesNot() async throws {
         let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
         let subscription = SubscriptionModel(store: store)
         await subscription.refresh()
@@ -321,11 +350,11 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(ai.serverRefusal == .aiPlanRequired)
         store.reading = FixedSubscriptionStore.reading(for: .base)
         await subscription.refresh()
-        store.reading = .failed
-        await subscription.refresh()
+        #expect(ai.serverRefusal == nil)
+        #expect(!ai.isActive)
         store.reading = FixedSubscriptionStore.reading(for: .ai)
         await subscription.refresh()
-        #expect(ai.serverRefusal == nil)
+        #expect(ai.isActive)
     }
 
     // MARK: "Try later"

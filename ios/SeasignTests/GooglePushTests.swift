@@ -1521,16 +1521,10 @@ final class FakeReceiver: RemotePushReceiver {
         #expect(!model.watch.isLive)
     }
 
-    /// The account's ended session and the app's wiring both pause: the
-    /// channels are stopped once, not twice, and the next app open sets
-    /// nothing up (task 14's known gap).
-    @Test func anEndedSessionStopsTheChannelsOnceAndTheNextOpenWatchesNothing() async throws {
-        let context = ModelContext(try SeasignSchema.inMemoryContainer())
-        let model = try await watching(context)
-        let tokens = InMemorySessionTokenStore(.sample)
-        let subscription = SubscriptionModel(store: FixedSubscriptionStore(standing: .ai))
-        await subscription.refresh()
-        let account = AccountModel(
+    /// An account that sends nothing (frozen parts, a fake Apple), for the
+    /// wiring's tests.
+    private func makeAccount(_ tokens: InMemorySessionTokenStore, _ subscription: SubscriptionModel) throws -> AccountModel {
+        AccountModel(
             store: tokens,
             appleUsers: InMemoryAppleUserStore(),
             auth: AuthClient(serverURL: URL(string: "https://sample.invalid")!, needsHTTPS: true),
@@ -1540,6 +1534,73 @@ final class FakeReceiver: RemotePushReceiver {
             purchaseLink: { nil },
             defaults: try #require(UserDefaults(suiteName: "GooglePushPermit-\(UUID().uuidString)"))
         )
+    }
+
+    /// The app's own order: the wiring runs inside `App.init` (no session:
+    /// paused) and only notes the permit, asking nothing of the system;
+    /// then the launch asks for the device token once, and the unwatch
+    /// follows the token. A later read that lands acts as usual.
+    @Test func theWiringNotesThePermitAndTheLaunchActsOnIt() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let store = InMemoryGoogleTokenStore()
+        _ = try await watching(context, store: store)
+        endpoint.answer("refresh_token", FakeGoogleEndpoint.tokens(access: FakeGoogle.access2, refresh: nil))
+        let registrations = Counter()
+        // The app's model: held until the wiring says otherwise.
+        let relaunched = model(context, store: store, registrations: registrations, permit: .held)
+        let subscription = SubscriptionModel(store: FixedSubscriptionStore(standing: .ai))
+        let account = try makeAccount(InMemorySessionTokenStore(nil), subscription)
+        SeasignApp.wireGooglePush(subscription: subscription, account: account, google: relaunched)
+        #expect(relaunched.watch.permit == .paused)
+        #expect(registrations.value == 0)
+        try await idle(relaunched)
+        #expect(unwatches.isEmpty)
+
+        relaunched.launched()
+        #expect(registrations.value == 1)
+        relaunched.registered(FakeDevice.token)
+        try await waitUntil { unwatches.count == 1 }
+        try await idle(relaunched)
+        // A read that lands later (still no session) sends nothing more.
+        await subscription.refresh()
+        relaunched.appOpened()
+        try await idle(relaunched)
+        #expect(unwatches.count == 1)
+        #expect(watches.count == 1)
+        #expect(registrations.value == 1)
+    }
+
+    /// Signed in and the subscription not read yet: held at start (nothing
+    /// sent at launch), then the read says Subscribed and push is set up.
+    @Test func theFirstReadSayingSubscribedAllowsPush() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let store = InMemoryGoogleTokenStore()
+        let registrations = Counter()
+        let model = try await connected(context, store: store, registrations: registrations, permit: .held)
+        let subscription = SubscriptionModel(store: FixedSubscriptionStore(standing: .base))
+        let account = try makeAccount(InMemorySessionTokenStore(.sample), subscription)
+        SeasignApp.wireGooglePush(subscription: subscription, account: account, google: model)
+        #expect(model.watch.permit == .held)
+        model.launched()
+        model.registered(FakeDevice.token)
+        try await idle(model)
+        #expect(watches.isEmpty)
+        await subscription.refresh()
+        #expect(model.watch.permit == .allowed)
+        try await idle(model)
+        #expect(watches.count == 1)
+        #expect(model.watch.isLive)
+    }
+
+    /// The account's ended session and the app's wiring both pause: the
+    /// channels are stopped once, not twice, and the next app open sets
+    /// nothing up (task 14's known gap).
+    @Test func anEndedSessionStopsTheChannelsOnceAndTheNextOpenWatchesNothing() async throws {
+        let context = ModelContext(try SeasignSchema.inMemoryContainer())
+        let model = try await watching(context)
+        let subscription = SubscriptionModel(store: FixedSubscriptionStore(standing: .ai))
+        await subscription.refresh()
+        let account = try makeAccount(InMemorySessionTokenStore(.sample), subscription)
         account.google = model
         SeasignApp.wireGooglePush(subscription: subscription, account: account, google: model)
         #expect(model.watch.permit == .allowed)

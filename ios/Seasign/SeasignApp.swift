@@ -245,21 +245,23 @@ struct SeasignApp: App {
     /// `plans/2026-11-24-account-and-subscription.md`): allowed while
     /// Subscribed (either tier) and signed in, paused (channels stopped)
     /// while free, lapsed or signed out, held (nothing sent) while either is
-    /// not known. Set now, before the relay hands Google its launch, and
-    /// again after every subscription read that lands and every change to
+    /// not known. The first permit is only noted (this runs inside
+    /// `App.init`, before the app has finished launching, so nothing is
+    /// asked of the system here): the relay's launch acts on it. Set again,
+    /// acting, after every subscription read that lands and every change to
     /// the session.
     @MainActor
     static func wireGooglePush(subscription: any SubscriptionSource, account: AccountModel, google: GoogleCalendarModel) {
-        let update: @MainActor (SubscriptionState) -> Void = { [weak account, weak google] state in
+        let update: @MainActor (SubscriptionState, Bool) -> Void = { [weak account, weak google] state, acting in
             guard let account, let google else { return }
-            google.setPushPermit(GooglePushPermit.from(state: state, session: account.sessionStatus))
+            google.setPushPermit(GooglePushPermit.from(state: state, session: account.sessionStatus), acting: acting)
         }
-        subscription.whenJudged { access in update(access.state) }
+        subscription.whenJudged { access in update(access.state, true) }
         account.onSessionStatusChange = { [weak subscription] _ in
             guard let subscription else { return }
-            update(subscription.access.state)
+            update(subscription.access.state, true)
         }
-        update(subscription.access.state)
+        update(subscription.access.state, false)
     }
 
     /// The subscription's parts: the real model (StoreKit in the app), the

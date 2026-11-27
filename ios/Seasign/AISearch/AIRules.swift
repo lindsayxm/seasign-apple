@@ -402,9 +402,9 @@ enum AISearchProblem: Equatable, Sendable {
 
     /// The server refused AI search for this account (a lapse or the plan
     /// without AI, as it sees it): AI is off on this phone, across
-    /// relaunches, until a search succeeds or the subscription changes to
-    /// Subscribed on the AI tier (AI-found items hidden, no automatic
-    /// searches).
+    /// relaunches, until a search succeeds or a subscription read answers
+    /// anything but the AI tier (so a renewal or upgrade after it is not
+    /// locked out) (AI-found items hidden, no automatic searches).
     var turnsAIOff: Bool {
         self == .subscriptionRequired || self == .aiPlanRequired
     }
