@@ -14,6 +14,17 @@
 		"enabled": true
 	},
 	"upload_source_maps": true,
+	// The morning refresh (task 225, src/lib/morning-refresh.ts): followed
+	// sites of subscribed accounts into the feed cache, never AI. Cron runs in
+	// UTC. Every 30 minutes from 10:00 to 16:30 UTC (14 runs a day): the app
+	// takes only US zip codes, and this keeps the feed cache (30 minutes, the
+	// feed route's SITE_TTL) warm from 10:00 to 17:00 UTC, which covers 6 to 9
+	// in the morning in the Eastern, Central, Mountain and Pacific zones in both
+	// standard and daylight time. One expression, so one of the account's Cron
+	// Triggers (5 on the Free plan).
+	"triggers": {
+		"crons": ["*/30 10-16 * * *"]
+	},
 	"vars": {
 		// Must equal APP_BUNDLE_ID in ../app-identity.xcconfig.
 		// `npm test` runs scripts/check-identity.mjs and fails when they differ.

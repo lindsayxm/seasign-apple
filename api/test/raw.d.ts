@@ -8,6 +8,11 @@ declare module "*.jsonc?raw" {
   const text: string;
   export default text;
 }
+// Used by test/morning-refresh.test.ts to check what src/lib/morning-refresh.ts imports.
+declare module "*.ts?raw" {
+  const text: string;
+  export default text;
+}
 declare module "*.html?raw" {
   const text: string;
   export default text;
