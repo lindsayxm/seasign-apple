@@ -393,6 +393,75 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         #expect(gate.mayBuy(.base))
     }
 
+    /// The lead's case (task 220's re-review): the Free popup has no TRY
+    /// AGAIN once the products load, so the hung read is followed by another
+    /// kind of read (the app coming to the foreground). That one landing
+    /// Free frees buying.
+    @Test func aHungReadIsClearedByAnyNewerReadThatLands() async {
+        let store = GatedSubscriptionStore()
+        let model = SubscriptionModel(store: store)
+        let launch = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(0) })
+        store.answer(0, with: FixedSubscriptionStore.reading(for: .free))
+        _ = await launch.value
+        let storefront = ScriptedStorefront()
+        storefront.purchaseOutcome = .cancelled
+        let gate = UpgradeModel(subscription: model, storefront: storefront, patience: .milliseconds(100))
+        await gate.loadOffer()
+
+        let hung = Task { await gate.tryAgain() }
+        #expect(await pollUntil { store.isWaiting(1) })
+        #expect(await pollUntil { gate.busy == nil })
+        #expect(!gate.mayBuy(.base))
+
+        let foreground = Task { await gate.refreshSubscription() }
+        #expect(await pollUntil { store.isWaiting(2) })
+        #expect(!gate.mayBuy(.base))
+        store.answer(2, with: FixedSubscriptionStore.reading(for: .free))
+        await foreground.value
+        #expect(gate.mayBuy(.base))
+        await gate.upgrade(to: .base, Self.refused)
+        #expect(storefront.purchases == 1)
+
+        store.answer(1, with: FixedSubscriptionStore.reading(for: .free))
+        await hung.value
+    }
+
+    /// A read that started BEFORE the TRY AGAIN tap does not end the block
+    /// when it lands; one started after does.
+    @Test func aReadStartedBeforeTheTapDoesNotClearIt() async {
+        let store = GatedSubscriptionStore()
+        let model = SubscriptionModel(store: store)
+        let launch = Task { await model.refresh() }
+        #expect(await pollUntil { store.isWaiting(0) })
+        store.answer(0, with: FixedSubscriptionStore.reading(for: .free))
+        _ = await launch.value
+        let storefront = ScriptedStorefront()
+        storefront.purchaseOutcome = .cancelled
+        let gate = UpgradeModel(subscription: model, storefront: storefront, patience: .milliseconds(100))
+        await gate.loadOffer()
+
+        let early = Task { await gate.refreshSubscription() }
+        #expect(await pollUntil { store.isWaiting(1) })
+        let hung = Task { await gate.tryAgain() }
+        #expect(await pollUntil { store.isWaiting(2) })
+        store.answer(1, with: FixedSubscriptionStore.reading(for: .free))
+        await early.value
+        #expect(await pollUntil { gate.busy == nil })
+        #expect(!gate.mayBuy(.base))
+        await gate.upgrade(to: .base, Self.refused)
+        #expect(storefront.purchases == 0)
+
+        let later = Task { await gate.refreshSubscription() }
+        #expect(await pollUntil { store.isWaiting(3) })
+        store.answer(3, with: FixedSubscriptionStore.reading(for: .free))
+        await later.value
+        #expect(gate.mayBuy(.base))
+
+        store.answer(2, with: FixedSubscriptionStore.reading(for: .free))
+        await hung.value
+    }
+
     /// No product, no price: never a hard-coded one, and nothing to buy.
     @Test(arguments: [SettingsGate.PopupKind.free, .lapsed])
     func aProductThatWillNotLoadShowsNoPrice(_ kind: SettingsGate.PopupKind) {

@@ -766,6 +766,18 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         #expect(discover.count == 0)
     }
 
+    /// A deletion that answers 200 stops AI at once too.
+    @Test func aDeletionStopsAI() async throws {
+        let (h, ai) = try pair(token: .sample)
+        #expect(ai.isActive)
+        await h.account.deleteAccount()
+        #expect(h.account.deletion != nil)
+        #expect(!ai.isActive)
+        await ai.searchNow()
+        await ai.refreshIfDue()
+        #expect(discover.count == 0)
+    }
+
     /// A 401 from discover itself ends the session in the account too, and
     /// this phone's push channels are stopped.
     @Test func a401FromDiscoverEndsTheAccountsSession() async throws {

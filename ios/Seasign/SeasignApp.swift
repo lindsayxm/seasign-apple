@@ -179,17 +179,21 @@ struct SeasignApp: App {
             let ai = sample.ai ?? (showAI
                 ? AISearchModel.debugFallback(feed: sample.feed, context: container.mainContext, subscription: aiSubscription)
                 : AISearchModel(context: container.mainContext, feed: sample.feed, subscription: aiSubscription, zone: zone))
-            // `-debugAccount signedIn|signedOut`: a frozen account sample (a
-            // fake session in memory, Subscribed on the AI tier, no Apple
-            // sheet, nothing sent); `-debugAccountDelete YES` with
-            // `signedIn` shows the deletion confirmation when the
-            // Subscription section appears. Never the real Keychain, never
-            // a real sign-in.
+            // `-debugAccount signedIn|signedOut|setupSheet|deleted`: a frozen
+            // account sample (a fake session in memory, Subscribed on the AI
+            // tier, no Apple sheet, nothing sent); `setupSheet` opens the
+            // sheet offered after a purchase (Settings must be open:
+            // `-debugOpenSettings YES`), `deleted` shows the notes after a
+            // deletion. `-debugAccountDelete YES` with `signedIn` shows the
+            // deletion confirmation when the Subscription section appears.
+            // Never the real Keychain, never a real sign-in.
             let account: AccountModel
             if let named = defaults.string(forKey: "debugAccount") {
                 account = AccountModel.sample(
                     signedIn: named == "signedIn",
-                    confirmingDeletion: defaults.bool(forKey: "debugAccountDelete")
+                    confirmingDeletion: defaults.bool(forKey: "debugAccountDelete"),
+                    showingSetup: named == "setupSheet",
+                    deleted: named == "deleted"
                 )
             } else {
                 account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)

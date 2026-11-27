@@ -457,7 +457,11 @@ final class AccountModel {
     /// a fake session in memory (never the real Keychain), a subscriber on
     /// the AI tier, and a Sign in with Apple that never shows. Nothing is
     /// ever sent: every action returns at once.
-    static func sample(signedIn: Bool, confirmingDeletion: Bool = false) -> AccountModel {
+    /// `showingSetup`: the sheet offered after a purchase is open
+    /// (`-debugAccount setupSheet`); `deleted`: the notes after a deletion
+    /// whose revocation failed and whose subscription may renew
+    /// (`-debugAccount deleted`).
+    static func sample(signedIn: Bool, confirmingDeletion: Bool = false, showingSetup: Bool = false, deleted: Bool = false) -> AccountModel {
         let subscription = SubscriptionModel(store: FixedSubscriptionStore(standing: .ai))
         subscription.start()
         let model = AccountModel(
@@ -472,6 +476,8 @@ final class AccountModel {
         )
         model.isFrozen = true
         model.debugShowsDeletionConfirmation = confirmingDeletion
+        if deleted { model.deletion = DeletionResult(appleAccessRevoked: false, subscriptionMayRenew: true) }
+        model.showsSetup = showingSetup && !deleted
         return model
     }
     #endif

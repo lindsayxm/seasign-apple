@@ -40,11 +40,12 @@ final class UpgradeModel {
     /// outlasted `patience` (`busy` is then cleared so TRY AGAIN can be
     /// tapped again).
     private(set) var rereadsInFlight = 0
-    /// The newest TRY AGAIN's re-read is still running. Nothing is bought
-    /// meanwhile: the answer on screen is the one being checked again (task
-    /// 220's review). Only the newest counts (task 14, from task 220's
-    /// re-review): an older read that never returns does not block buying
-    /// once a newer one has landed.
+    /// The newest TRY AGAIN tap has no read landed since it: nothing is
+    /// bought meanwhile, the answer on screen is the one being checked again
+    /// (task 220's review). Any read started at or after that tap that lands
+    /// ends it (`refreshSubscription`), so a TRY AGAIN read that never
+    /// returns does not block buying for the rest of the session (task 14,
+    /// from task 220's re-review).
     private(set) var newestRereadRunning = false
     /// A line about the last purchase or restore.
     private(set) var note: UpgradeNote?
@@ -153,9 +154,17 @@ final class UpgradeModel {
 
     // MARK: Reading
 
-    /// Reads the subscription again (the app coming to the foreground).
+    /// Reads the subscription again (the app coming to the foreground, the
+    /// popup opening, TRY AGAIN, after a purchase or restore). A read that
+    /// started at or after the newest TRY AGAIN tap and lands (not
+    /// cancelled) ends the block on buying (task 14, from task 220's
+    /// re-review): a TRY AGAIN whose read never returns no longer blocks
+    /// buying once any newer read has landed. A read started before the tap
+    /// never ends it.
     func refreshSubscription() async {
+        let startedAfterTap = tryAgainCount
         await subscription.refresh()
+        if !Task.isCancelled, startedAfterTap == tryAgainCount { newestRereadRunning = false }
     }
 
     /// The popup opened: read the subscription again and load the product.
