@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: [222]
 created: 2026-11-25T02:31:50Z
-updated: 2026-11-27T16:41:20Z
+updated: 2026-11-27T18:29:07Z
 ---
 
 ## Goal
@@ -30,3 +30,4 @@ Read plans/2026-11-24-account-and-subscription.md (phase B), memory/decisions/20
 
 - 2026-11-25T02:31:50Z [li] created (backlog)
 - 2026-11-27T16:41:20Z [lead] Lead, 2026-11-27, the user's decision: account deletion also revokes Sign in with Apple access. The phone sends a fresh Apple authorization code with the delete request (it asks for Sign in with Apple once more); the Worker exchanges it and calls Apple's revoke endpoint with a client secret signed by a Sign in with Apple key (secrets set by the user; missing secrets: decide with the lead whether deletion proceeds). Deleting the account's rows must not leave a user row without its account row (task 13 invariant).
+- 2026-11-27T18:29:07Z [lead] Lead, from task 224's review: deleting a user cascades its ai_searches rows; if the same Apple subscription is then linked to a new account, that account gets a fresh AI search the same day. Keep the day's use across deletion (for example a row keyed by a hash of the original transaction ID and the day, kept a few days), so delete-and-relink cannot repeat searches. Also: entitlements rows cascade on delete, so a deleted account's subscription can be linked again by the same person; that is intended.
