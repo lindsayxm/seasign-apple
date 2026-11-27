@@ -1,11 +1,11 @@
 ---
 id: 230
 title: iOS: AI search on Seasign's key: remove the key screen, provider choice, Keychain key and cap slider; the Anthropic notice; the new discover call
-status: backlog
-owner: 
-depends_on: [224]
+status: in-progress
+owner: implementer-2
+depends_on: []
 created: 2026-11-27T16:40:41Z
-updated: 2026-11-27T18:16:27Z
+updated: 2026-11-27T18:47:49Z
 ---
 
 ## Goal
@@ -32,3 +32,7 @@ Read plans/2026-11-27-two-tiers-and-own-ai-key.md, memory/decisions/2026-11-27-u
 - 2026-11-27T17:37:53Z [lead] Lead: first step here is npm run openapi in api/ (task 224 deliberately left the spec unwritten so the iOS lane kept building), then the Swift client regenerates at build.
 - 2026-11-27T18:16:26Z [lead] depends on: #14, #224 → #224
 - 2026-11-27T18:16:27Z [lead] Lead: order changed. This task now comes BEFORE task 14 (sign-in): it regenerates the spec (which by then also holds the sync routes of task 222 and the link route) and makes the app compile again. Sign-in does not exist yet, so build the discover call on a session-token source that task 14 will fill: with no token, no request is sent (the hard rule's 'signed out' case), tested.
+- 2026-11-27T18:47:09Z [lead] status: backlog → todo
+- 2026-11-27T18:47:49Z [lead] depends on: #224 → none
+- 2026-11-27T18:47:49Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-27T18:47:49Z [lead] Lead: claimed while task 224 is in its second review (its code is committed: eb9125d, 64ebc7e, 5abc3dc, 7c99dd6; the rework changed no route schema). Generate the spec from COMMITTED code only: another implementer has uncommitted work for DELETE /v1/account in api/. Make a clean export of HEAD's api/ in the scratchpad (git archive), link node_modules, run npm run openapi there and copy the resulting openapi.json into openapi/; check that the diff holds only discover, the link route's 503 text and the ten sync operations. Sync routes are in the spec but the phone does not call them until task 14.
