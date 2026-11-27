@@ -77,12 +77,18 @@ function hasRotatingSecrets(env: AuthBindings): boolean {
  * from the sub alone, so it is unique per Apple account and can never match
  * another account's. Better Auth lower-cases emails, so each capital letter
  * (and `_`, the escape) is written as `_` plus its lower-case form first:
- * two subs that differ only in letter case still get two values. Apple's subs
- * are digits, lower-case hex and dots, so in practice this is the sub as it
- * is. The reserved `.invalid` domain can never receive mail. Not an address
- * to show anyone or to look a user up by.
+ * two subs that differ only in letter case still get two values. Any
+ * character outside ASCII is written as `_-<hex code point>-` (task 226):
+ * lower-casing folds some of those together (`É` and `é`; the Kelvin sign and
+ * `K`), and the escape keeps them apart. Every escape starts with `_`, and
+ * what follows tells the three apart (`_` + `_`, `_` + a letter, `_-`), so the
+ * mapping stays one-to-one, and ASCII subs map as they did before. Apple's
+ * subs are digits, lower-case hex and dots, so in practice this is the sub as
+ * it is. The reserved `.invalid` domain can never receive mail. Not an
+ * address to show anyone or to look a user up by.
  */
-export const accountEmail = (sub: string) => `${sub.replace(/[A-Z_]/g, (char) => `_${char.toLowerCase()}`)}@apple.seasign.invalid`;
+export const accountEmail = (sub: string) =>
+  `${sub.replace(/[A-Z_]|[^\x00-\x7F]/gu, (char) => (char.charCodeAt(0) < 0x80 ? `_${char.toLowerCase()}` : `_-${char.codePointAt(0)!.toString(16)}-`))}@apple.seasign.invalid`;
 
 /**
  * Removes the user row a first sign-in left behind if it stopped between

@@ -422,6 +422,26 @@ describe("an account is Apple's sub, never the email", () => {
     expect(await db().select().from(user).all()).toHaveLength(2);
   });
 
+  it("ASCII subs map as before the non-ASCII escape (task 226): existing users keep their email", () => {
+    const before = (sub: string) => `${sub.replace(/[A-Z_]/g, (char) => `_${char.toLowerCase()}`)}@apple.seasign.invalid`;
+    for (const sub of [SUB, "001234.ABCDEF0123456789abcdef0123456789.0420", "a_B__c-+.~!", "_-41-", "Z"]) expect(accountEmail(sub), sub).toBe(before(sub));
+  });
+
+  it("subs outside ASCII that lower-case alike get distinct emails and are two users (task 226)", async () => {
+    // É/é fold together under toLowerCase, as do the Kelvin sign and K.
+    const pairs = [["001234.É.0420", "001234.é.0420"], ["001234.K.0420", "001234.K.0420"], ["001234.K.0420", "001234.k.0420"], ["001234._-e9-.0420", "001234.é.0420"]];
+    for (const [a, b] of pairs) {
+      expect(accountEmail(a!), `${a} ${b}`).not.toBe(accountEmail(b!));
+      expect(accountEmail(a!).toLowerCase()).not.toBe(accountEmail(b!).toLowerCase());
+    }
+    expect(accountEmail("\u{1F600}")).toBe("_-1f600-@apple.seasign.invalid");
+    mockApple();
+    const first = await signIn(await idToken(claims({ sub: "001234.É.0420" })));
+    const second = await signIn(await idToken(claims({ sub: "001234.é.0420" })));
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect(await db().select().from(user).all()).toHaveLength(2);
+  });
+
   it("the stored Apple email is never sent back: not on a later sign-in, not by get-session", async () => {
     mockApple();
     expect((await signIn(await idToken())).status).toBe(200);
