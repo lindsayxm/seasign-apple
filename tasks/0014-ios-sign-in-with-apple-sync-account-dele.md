@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: [13, 227, 229, 230]
 created: 2026-11-15T22:33:55Z
-updated: 2026-11-27T18:16:26Z
+updated: 2026-11-27T19:07:49Z
 ---
 
 ## Goal
@@ -37,3 +37,4 @@ Superseded design: read plans/2026-11-24-account-and-subscription.md (approved 2
 - 2026-11-27T17:05:38Z [lead] Lead, from task 227: the generated Swift client ignores the spec's bearerAuth scheme, so the app needs a client middleware that adds the session's bearer token. POST /v1/subscription/link answers {linked, active, tier, state, expiresAt, environment}; refusals are 422 not_linkable, 409 already_linked, 503 verification_unavailable.
 - 2026-11-27T17:27:43Z [lead] Lead, from task 226's rework: a 503 {error:"auth_unavailable"} from any session route means try again later, NOT signed out; only a 401 ends the session on the phone.
 - 2026-11-27T18:16:26Z [lead] depends on: #13, #227, #229 → #13, #227, #229, #230
+- 2026-11-27T19:07:49Z [lead] Lead, from task 222 and its review (sync contract for the phone): after EVERY full pull from cursor "0" (not only on reset) drop synced rows the pull did not return; store the cursor exactly as given. Sites and saved items must use UUIDv5 IDs of their URL (namespace 30e52bf9-b327-4203-8d86-34699adc1d77), so re-key existing rows and FeedItem.siteID / CachedFeedState with them; starter list items have fixed IDs and updatedAt 1600000000000 (see the task 222 entry in memory/architecture.md). Site and CalendarLink need updatedAt and local tombstones. Server limits: 10 calendar links, 50 sites, 500 list items, 1000 saved items, and field caps; cap fields before pushing (one bad row makes the whole push a 400) and handle limit_reached. Synced settings are zip, hudHue, hudLightness only; AI mode and interests are NOT synced (the user has not decided).
