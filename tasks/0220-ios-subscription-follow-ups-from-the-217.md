@@ -1,11 +1,11 @@
 ---
 id: 220
 title: iOS subscription: follow-ups from the #217 reviews
-status: review
+status: done
 owner: implementer-2
 depends_on: []
 created: 2026-11-25T01:03:30Z
-updated: 2026-11-27T20:13:09Z
+updated: 2026-11-27T20:39:20Z
 ---
 
 ## Goal
@@ -15,7 +15,7 @@ Left from task 217's two reviews; none breaks the hard rule. (1) A lapsed person
 ## Acceptance criteria
 
 - [x] Each item fixed, or closed with the user's decision recorded
-- [ ] Suite passes on both runtimes
+- [x] Suite passes on both runtimes
 
 ## Relevant files
 
@@ -51,3 +51,6 @@ Left from task 217's two reviews; none breaks the hard rule. (1) A lapsed person
 - 2026-11-27T20:00:06Z [implementer-2] Rework applied by implementer-2 (task 230's implementer), four commits: 046c4a0 (StoreKitPurchaseTests: iOS 26+ isUnfinished check and its comment removed; the finish seam log.ids == [latest.id] stays; comment now says the host app's Transaction.updates listener does run), 5ca2c25 (UpgradeModel.rereadsInFlight: mayBuy is false while any TRY AGAIN re-read runs, also after the patience clears busy; test nothingIsBoughtWhileATryAgainReadIsRunning, which fails with 3 issues when the rereadsInFlight check is removed from mayBuy), 654bf3b (EventsColumn.zipPromptLabel 'Set your zip code'; TodayPromptRoutingTests pins it), 3c1b299 (doc comment moved to settingsAccessFollowsTheState; HostedElement @MainActor, no warning in either build log). Full suite at 3c1b299's tree (with task 230's commits): iPhone 17 / iOS 27.2 'Test run with 1067 tests in 112 suites passed after 93.501 seconds.' ** TEST SUCCEEDED **; iPhone 16 / iOS 18.3.1 'Test run with 1067 tests in 112 suites passed after 96.152 seconds.' ** TEST SUCCEEDED **. One full iPhone 17 run each, not repeated.
 - 2026-11-27T20:00:06Z [implementer-2] status: in-progress → review
 - 2026-11-27T20:13:09Z [implementer-2] Correction to the run lines above: task 230's new AISendRuleTests.swift was not in the generated project for those runs (8 tests short). After xcodegen generate, at 7b585a2's tree: iPhone 17 / iOS 27.2 'Test run with 1075 tests in 113 suites passed after 121.411 seconds.' ** TEST SUCCEEDED **; iPhone 16 / iOS 18.3.1 'Test run with 1075 tests in 113 suites passed after 100.593 seconds.' ** TEST SUCCEEDED **.
+- 2026-11-27T20:38:34Z [implementer-2] criterion 2 met: Suite passes on both runtimes
+- 2026-11-27T20:38:42Z [implementer-2] re-review (reviewer, 2026-11-27, commits 046c4a0 5ca2c25 654bf3b 3c1b299; suite from a clean export of HEAD 193619c): criteria 1 and 2 met, criterion 2 now ticked. Suite: iPhone 17 / iOS 27.2 full suite 3 of 3 'Test run with 1075 tests in 113 suites passed' (TEST EXECUTE SUCCEEDED, test-without-building); iPhone 16 / iOS 18.3.1 'Test run with 1075 tests in 113 suites passed', TEST SUCCEEDED. Findings 1-5: (1) the iOS 26+ unfinished-list check and its comment are gone from StoreKitPurchaseTests; the finish seam check stays; the comment on the host app's Transaction.updates listener is now true. theListenerFinishesTransactions (StoreKitSubscriptionTests.swift:379) still relies on the same unfinished list on iOS 26+; it passed every run, but it is the same mechanism. (2) rereadsInFlight only adds a condition to mayBuy, so nothing can be bought that could not before. In a scratch copy with the guard switched off, nothingIsBoughtWhileATryAgainReadIsRunning fails (3 issues); with it on, it passes. Residual, low, fails closed: a TRY AGAIN read that never lands leaves rereadsInFlight at 1 for the rest of the app session, so buying stays blocked even after a later TRY AGAIN read lands Free, while SUBSCRIBE stays shown and enabled and a tap does nothing and says nothing (scratch probe test passed at HEAD, showing exactly this). Suggest: let any newer landed read clear the block, or show why the buttons wait. (3) zip prompt label 'Set your zip code', tested. (4) doc comment moved back; HostedElement @MainActor; the isolation warning no longer appears in the build log.
+- 2026-11-27T20:39:20Z [lead] status: review → done

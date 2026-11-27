@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-2
 depends_on: []
 created: 2026-11-15T22:33:55Z
-updated: 2026-11-27T20:14:25Z
+updated: 2026-11-27T20:39:20Z
 ---
 
 ## Goal
@@ -49,3 +49,5 @@ xcodebuild test passes on iPhone 17 / iOS 27.2 and iPhone 16 / iOS 18.3.1
 - 2026-11-27T20:14:24Z [lead] title: "iOS: Sign in with Apple, sync, account deletion" → "iOS: Sign in with Apple, linking the purchase, sign-out and account deletion"
 - 2026-11-27T20:14:24Z [lead] status: backlog → todo
 - 2026-11-27T20:14:25Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-27T20:16:24Z [implementer-2] Spec: git archive of HEAD's api/ and openapi/ into the scratchpad (node_modules symlinked), npm run openapi there: the result is byte-identical to openapi/openapi.json (api/ changes since 7b585a2 are 233/236, no route schema change). Nothing changed.
+- 2026-11-27T20:39:20Z [lead] Lead, from task 220's re-review (passed; one small addition for this task, which works in UpgradeModel): a TRY AGAIN read that never returns blocks buying for the rest of the app session (rereadsInFlight only goes down when that call returns), even after a later read comes back Free, while SUBSCRIBE stays visible and a tap does nothing. Let any newer read that lands clear the block for older reads, keeping the rule that nothing is bought while the newest re-read is in flight; test it. Also: theListenerFinishesTransactions (StoreKitSubscriptionTests.swift:379) still relies on StoreKit's unfinished list on iOS 26+, the list that misbehaved; give it the same finish seam if that is simple.
