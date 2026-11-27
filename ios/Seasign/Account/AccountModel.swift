@@ -135,6 +135,9 @@ final class AccountModel {
     /// The last link started because a subscription read showed a new
     /// purchase (task 239), for tests to wait on.
     @ObservationIgnored private(set) var changeLink: Task<Void, Never>?
+    /// The purchase that link was for (memory only): the gate's
+    /// `purchaseCompleted` for the same purchase then sends nothing more.
+    @ObservationIgnored private var changeLinkKey: String?
     #if DEBUG
     /// DEBUG sample only (`-debugAccountDelete YES`): Settings shows the
     /// deletion confirmation as soon as the Subscription section appears.
@@ -281,6 +284,16 @@ final class AccountModel {
         if deletion != nil { deletion = nil }
         switch readSession() {
         case .present:
+            // The read that confirmed this purchase may have started its
+            // link (`subscriptionJudged`): it answers first, and if it was
+            // for this purchase nothing more is sent (once is enough; a
+            // failure there is owed and waits like any other).
+            await changeLink?.value
+            let link = await purchaseLink()
+            if let key = link?.linkKey, key == changeLinkKey {
+                changeLinkKey = nil
+                return
+            }
             setLinkOwed(true)
             guard busy == nil else {
                 // A new purchase does not wait out an older failure's wait.
@@ -288,7 +301,7 @@ final class AccountModel {
                 return
             }
             busy = .linking
-            await performLink()
+            await performLink(link)
             busy = nil
         case .absent:
             if offersSignIn { showsSetup = true }
@@ -454,6 +467,7 @@ final class AccountModel {
               busy == nil, readSession() == .present
         else { return }
         busy = .linking
+        changeLinkKey = key
         setLinkOwed(true)
         await performLink(link)
         busy = nil
@@ -527,6 +541,7 @@ final class AccountModel {
         resetLinkWait()
         defaults.removeObject(forKey: Self.linkSettledKey)
         defaults.removeObject(forKey: Self.linkAttemptedKey)
+        changeLinkKey = nil
     }
 
     private func stopPush() {

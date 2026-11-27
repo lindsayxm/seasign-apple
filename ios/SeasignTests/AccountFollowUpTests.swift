@@ -474,6 +474,65 @@ private func waitUntil(_ condition: () -> Bool) async {
         #expect(!h.account.linkOwed)
     }
 
+    /// In the app the gate and the account read ONE subscription model:
+    /// an upgrade bought in the app is seen by the confirming read and by
+    /// `purchaseCompleted`, and is linked once, whether the read's link has
+    /// answered before the purchase is handed over or is still running.
+    @Test(arguments: [false, true])
+    func anInAppUpgradeIsLinkedOnce(heldLink: Bool) async {
+        let stub = AccountStub()
+        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .base))
+        let real = SubscriptionModel(store: store)
+        await real.refresh()
+        let purchase = PurchaseBox(samplePurchaseLink)
+        let defaults = UserDefaults(suiteName: "seasign.tests.account." + UUID().uuidString)!
+        let server = URL(string: "https://example.test")!
+        let tokens = InMemorySessionTokenStore(.sample)
+        let account = AccountModel(
+            store: tokens,
+            appleUsers: InMemoryAppleUserStore(),
+            auth: AuthClient(serverURL: server, transport: stub, needsHTTPS: true),
+            api: SeasignAPI(serverURL: server, transport: stub, keyNeedsHTTPS: true, session: tokens),
+            apple: FakeAppleSignIn(),
+            subscription: real,
+            purchaseLink: { purchase.read() },
+            defaults: defaults,
+            retryDelay: .zero
+        )
+        // The base purchase was linked earlier.
+        await account.linkNow()
+        #expect(stub.requests(AccountStub.link).count == 1)
+
+        if heldLink { stub.hold(AccountStub.link) }
+        let storefront = ScriptedStorefront()
+        let upgraded = self.upgraded
+        storefront.afterPurchase = {
+            purchase.link = upgraded
+            store.reading = FixedSubscriptionStore.reading(for: .ai)
+        }
+        let gate = UpgradeModel(subscription: real, storefront: storefront, confirmDelay: .zero)
+        gate.afterPurchase = { await account.purchaseCompleted() }
+        await gate.loadOffer()
+        if heldLink {
+            // The read's link is still waiting for its answer when the
+            // purchase is handed over.
+            let buying = Task { await gate.upgrade(to: .ai) { _, _ in .userCancelled } }
+            await waitUntil { stub.waitingCount == 1 }
+            #expect(stub.waitingCount == 1)
+            stub.release()
+            await buying.value
+        } else {
+            await account.changeLink?.value
+            await gate.upgrade(to: .ai) { _, _ in .userCancelled }
+        }
+        await account.changeLink?.value
+        #expect(storefront.purchases == 1)
+        let links = stub.requests(AccountStub.link)
+        #expect(links.count == 2)
+        #expect(links.last?.json?["transactionId"] as? String == "2000000123999000")
+        #expect(!account.linkOwed)
+    }
+
     /// Signed out, or not Subscribed: a read links nothing.
     @Test func nothingWithoutASessionOrASubscription() async {
         let signedOut = AccountHarness(.ai)
