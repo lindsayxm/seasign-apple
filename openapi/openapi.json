@@ -4492,7 +4492,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. deletion_unavailable: the account could not be deleted now (a storage error); nothing was deleted. Try again",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. deletion_unavailable: a storage error, so the deletion is not confirmed: usually nothing was deleted, but the deletion may have gone through with only its answer lost. Try again with the same session; a 401 then means the account is gone",
             "content": {
               "application/json": {
                 "schema": {
