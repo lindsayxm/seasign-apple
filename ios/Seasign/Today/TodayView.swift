@@ -95,7 +95,12 @@ struct TodayView: View {
         .allowsHitTesting(activity.takesTouches)
         // The scene's phase as Today appears, before the minute loop's
         // first turn; later changes are passed on below.
-        .onAppear { events.setAppActive(scenePhase == .active) }
+        .onAppear {
+            events.setAppActive(scenePhase == .active)
+            // AI search sends nothing automatic unless the scene is active,
+            // so a background launch for a push never searches (task 238).
+            ai.setAppActive(scenePhase == .active)
+        }
         #if DEBUG
         .onAppear {
             if debugOpenSettings { destination = .settings }
@@ -109,8 +114,15 @@ struct TodayView: View {
             Task { await feed.refresh() }
             // AI search on the same cadence, in its own task: a slow or
             // failing search never holds up or blanks the followed sites.
-            // It sends nothing unless AI search is on and a search is due.
-            Task { await ai.refreshIfDue() }
+            // It sends nothing unless AI search is on and a search is due,
+            // and only while the scene is active: the app has the
+            // remote-notification background mode, and a launch for a push
+            // can put this scene up in the background (task 238). If the
+            // scene is not active yet, the change to active below searches.
+            ai.setAppActive(scenePhase == .active)
+            if scenePhase == .active {
+                Task { await ai.refreshIfDue() }
+            }
         }
         // Refresh at launch, then whenever the sky (10 minutes) or the
         // pasted-link events (5 minutes, `EventsModel.refreshInterval`)
@@ -151,6 +163,7 @@ struct TodayView: View {
             // First: while the scene is not active the minute loop's turn
             // sends no events request (`EventsModel.isAppActive`).
             events.setAppActive(phase == .active)
+            ai.setAppActive(phase == .active)
             if phase != .active { starFlight.cancel() }
             // Notes typed in Saved are written before the app leaves the
             // foreground (Saved does this too; this covers it from the root).

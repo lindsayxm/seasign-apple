@@ -97,6 +97,8 @@ import Testing
             feed: feed,
             subscription: subscription
         )
+        // The scene is active, so the automatic path is really tried.
+        ai.setAppActive(true)
         return (ai, feed, subscription, tokens)
     }
 
@@ -113,6 +115,15 @@ import Testing
         await ai.searchNow()
         #expect(stub.count == 1)
         #expect(feed.showsAI)
+    }
+
+    /// The control for the automatic path: all four hold and the scene is
+    /// active, and Today's trigger sends (so the automatic half of every
+    /// "nothing" below is a real test, task 238).
+    @Test func allFourSendAutomatically() async throws {
+        let (ai, _, _, _) = try model()
+        await ai.refreshIfDue()
+        #expect(stub.count == 1)
     }
 
     /// Not Subscribed on the AI tier (base, free, lapsed, unknown): nothing.
@@ -189,6 +200,7 @@ import Testing
             feed: FeedModel(api: stubbedFeedAPI(feedStub), context: context),
             subscription: TestSubscription(.ai)
         )
+        ai.setAppActive(true)
         await tryEveryPath(ai)
         #expect(stub.count == 0)
         #expect(ai.sessionStatus == .absent)

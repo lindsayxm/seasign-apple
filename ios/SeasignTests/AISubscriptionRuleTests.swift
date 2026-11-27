@@ -102,6 +102,8 @@ private final class RuleClock: @unchecked Sendable {
             now: { clock.now },
             zone: { clock.zone }
         )
+        // The scene is active, so the automatic path is really tried.
+        ai.setAppActive(true)
         return (feed, ai)
     }
 

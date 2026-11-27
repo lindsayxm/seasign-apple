@@ -49,13 +49,27 @@ final class Settings {
     /// to Anthropic (task 230; asked the first time AI search is turned on).
     /// nil or false: not confirmed, and nothing is ever sent.
     var aiSharingConfirmed: Bool?
+    /// When the next automatic AI search may be sent (task 238): the next
+    /// UTC midnight after an answered search, or a wait the server gave
+    /// (429 `Retry-After`, a timed-out search). Kept so a relaunch asks
+    /// nothing; read back only when it is in the future and at most
+    /// `AISearchModel.longestStoredWait` ahead. nil: no wait.
+    var aiNextSearchAt: Date?
+    /// An `AISearchProblem` raw value when the server refused AI search for
+    /// this account (403 `subscription_required` / `ai_plan_required`) and
+    /// nothing has cleared it yet (task 238). nil: no refusal.
+    var aiServerRefusalRaw: String?
+    /// True after a 400 `invalid_request` until the interests change or a
+    /// search succeeds (task 238): no automatic search meanwhile.
+    var aiInvalidRequestHold: Bool?
 
     init(zip: String? = nil) {
         self.zip = zip
     }
 }
 
-/// No longer used (task 230: the server counts the one search a day). Was
+/// No longer used (task 230: the server counts the one search a day; task
+/// 238 keeps the server's wait in `Settings.aiNextSearchAt` instead). Was
 /// how many AI searches the phone sent on one local calendar day. Kept in the
 /// schema so stores written by earlier builds open unchanged; nothing reads
 /// or writes it.

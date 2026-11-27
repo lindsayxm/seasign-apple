@@ -37,7 +37,9 @@ struct AISettingsSection: View {
             ) { right in
                 // Interests typed with the keyboard still up count.
                 commitInterests()
-                if right, model.needsConfirmation, !model.precondition.locksToggle {
+                // The confirmation only when AI search could turn on right
+                // after it: not with no interest (task 238).
+                if right, model.asksConfirmationToTurnOn {
                     confirming = true
                 } else {
                     model.setMode(right ? .aiSearch : .myList)

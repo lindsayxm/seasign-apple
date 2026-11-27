@@ -716,6 +716,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
             feed: FeedModel(api: stubbedFeedAPI(feedStub), context: context),
             subscription: TestSubscription(standing)
         )
+        ai.setAppActive(true)
         h.account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
         ai.sessionEnded = { [weak account = h.account] in account?.sessionDidEnd() }
         return (h, ai)

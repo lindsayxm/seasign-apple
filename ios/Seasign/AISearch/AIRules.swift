@@ -401,8 +401,10 @@ enum AISearchProblem: Equatable, Sendable {
     }
 
     /// The server refused AI search for this account (a lapse or the plan
-    /// without AI, as it sees it): AI is off on this phone until a search
-    /// succeeds (AI-found items hidden, no automatic searches).
+    /// without AI, as it sees it): AI is off on this phone, across
+    /// relaunches, until a search succeeds or the subscription changes to
+    /// Subscribed on the AI tier (AI-found items hidden, no automatic
+    /// searches).
     var turnsAIOff: Bool {
         self == .subscriptionRequired || self == .aiPlanRequired
     }
@@ -439,11 +441,14 @@ enum AISearchProblem: Equatable, Sendable {
 
 /// Whether a search may be sent now. Pure, so every rule is tested on its own.
 ///
-/// There is no cap or spacing on the phone any more: the server allows one
-/// search per account per UTC day and answers later requests that day with
-/// the kept result. Automatic searches only wait for `notBefore`, an instant
-/// the server's answers give (see `AISearchModel`), so a phone that already
-/// has the day's result does not ask again on every launch.
+/// There is no cap on the phone: the server allows one search per account
+/// per UTC day and answers later requests that day with the kept result.
+/// Each request still costs the server a session read, the AI gate (which
+/// may ask Apple) and a database write, so automatic searches wait for
+/// `notBefore` (the server's wait, kept across relaunches, or the wait after
+/// a "try later" failure; see `AISearchModel`), stop after a 403, and stop
+/// after a 400 until the interests change. "Search now" waits for none of
+/// these; the server decides.
 struct SearchGate: Equatable, Sendable {
     enum Trigger: Sendable {
         /// A feed refresh (launch, return to the foreground): waits for `notBefore`.
@@ -465,6 +470,9 @@ struct SearchGate: Equatable, Sendable {
         case alreadySearching
         /// The server refused AI for this account; only Search now retries.
         case refusedByServer
+        /// A 400 came back for these interests; only Search now retries
+        /// until they change.
+        case heldAfterInvalidRequest
         case tooSoon(until: Date)
     }
 
@@ -479,8 +487,10 @@ struct SearchGate: Equatable, Sendable {
     var isSearching: Bool
     /// The server refused AI for this account (403) since the last success.
     var refusedByServer: Bool = false
-    /// Automatic searches wait until then (the day's result is in, or the
-    /// server's `Retry-After`).
+    /// A 400 came back and the interests have not changed since.
+    var heldAfterInvalidRequest: Bool = false
+    /// Automatic searches wait until then (the day's result is in, the
+    /// server's `Retry-After`, or the wait after a "try later" failure).
     var notBefore: Date? = nil
 
     func decide(_ trigger: Trigger, now: Date) -> Decision {
@@ -496,6 +506,7 @@ struct SearchGate: Equatable, Sendable {
         guard !isSearching else { return .alreadySearching }
         if trigger == .automatic {
             guard !refusedByServer else { return .refusedByServer }
+            guard !heldAfterInvalidRequest else { return .heldAfterInvalidRequest }
             if let notBefore, now < notBefore { return .tooSoon(until: notBefore) }
         }
         // Said again as one rule, so the four can never drift apart.

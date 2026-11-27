@@ -1,0 +1,642 @@
+import Foundation
+import HTTPTypes
+import Security
+import SwiftData
+import Testing
+
+@testable import Seasign
+
+/// A clock the tests can move.
+private final class WaitClock: @unchecked Sendable {
+    private let lock = NSLock()
+    /// 18:05 on Sunday 15 November 2026 in New York (23:05 UTC).
+    private var value = instant("2026-11-15T23:05:00Z")
+    var now: Date {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+    func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
+}
+
+/// A session store whose `delete` fails while reads keep answering the
+/// token, standing in for a Keychain that will not delete (task 238 item
+/// 5). `InMemorySessionTokenStore.setFailure` would break reads too, so a
+/// test with it would pass whatever the model did.
+private final class UndeletableSessionStore: SessionTokenStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var token: SessionToken?
+    var deleteFails = true
+    private(set) var deletes = 0
+
+    init(_ token: SessionToken?) { self.token = token }
+
+    func read() throws -> SessionToken? { lock.withLock { token } }
+    func save(_ token: SessionToken) throws { lock.withLock { self.token = token } }
+    func delete() throws {
+        try lock.withLock {
+            deletes += 1
+            if deleteFails { throw KeychainFailure(status: errSecInteractionNotAllowed) }
+            token = nil
+        }
+    }
+}
+
+@MainActor
+private final class EndedCounter {
+    var value = 0
+}
+
+/// A subscription whose `access` and whose fresh read can disagree, to pin
+/// that a search goes by the fresh read (`refresh()`'s answer), never by
+/// `access` (task 238 item 3).
+@MainActor
+private final class SplitSubscription: SubscriptionSource {
+    var access: SubscriptionAccess
+    var fresh: SubscriptionAccess
+    let hasAnswered = true
+    private(set) var reads = 0
+    /// Runs inside each read, before it returns.
+    var duringRead: (@MainActor () -> Void)?
+
+    init(access: SubscriptionStanding, fresh: SubscriptionStanding) {
+        self.access = SubscriptionAccess(standing: access, isSignedIn: false)
+        self.fresh = SubscriptionAccess(standing: fresh, isSignedIn: false)
+    }
+
+    func refresh() async -> SubscriptionAccess {
+        reads += 1
+        duringRead?()
+        return fresh
+    }
+
+    func whenJudged(_ handler: @escaping @MainActor (SubscriptionAccess) -> Void) {}
+}
+
+/// Task 238: the phone asks for AI search at most once per UTC day by
+/// itself and remembers that across relaunches; it keeps the server's 403
+/// across relaunches until a 200 or a change to Subscribed on the AI tier;
+/// it waits, growing, after "try later" failures and stops after a 400
+/// until the interests change; it never searches by itself while the scene
+/// is not active (a background launch for a push); and a 401 whose token
+/// will not delete stops the sends. `stub.count` is every discover request
+/// that reached the transport.
+@Suite @MainActor struct AISearchWaitTests {
+    private let clock = WaitClock()
+    private let stub = DiscoverStub()
+    private let feedStub = FeedStub()
+
+    /// The same store, Keychain and subscription a relaunch would find.
+    private struct Launch {
+        var context: ModelContext
+        var tokens: any SessionTokenStore
+        var subscription: any SubscriptionSource
+    }
+
+    /// AI search on: subscribed on the AI tier, signed in, confirmed,
+    /// interests set, stored as an earlier run left them.
+    private func firstLaunch(
+        tokens: any SessionTokenStore = InMemorySessionTokenStore(.sample),
+        subscription: any SubscriptionSource = TestSubscription(.ai)
+    ) throws -> Launch {
+        let context = try inMemoryContext()
+        let row = SkyStore(context: context).settings()
+        row.aiModeRaw = AIMode.aiSearch.rawValue
+        row.aiInterestsText = "tide pools, new telescopes"
+        row.aiSharingConfirmed = true
+        try context.save()
+        return Launch(context: context, tokens: tokens, subscription: subscription)
+    }
+
+    /// A model on `launch`, as the app makes one at each launch; the scene
+    /// is active unless told otherwise.
+    private func open(_ launch: Launch, active: Bool = true) -> (AISearchModel, FeedModel) {
+        let clock = clock
+        let feed = FeedModel(api: stubbedFeedAPI(feedStub), context: launch.context, now: { clock.now })
+        let ai = AISearchModel(
+            api: stubbedDiscoverAPI(stub, session: launch.tokens),
+            context: launch.context,
+            sessionStore: launch.tokens,
+            feed: feed,
+            subscription: launch.subscription,
+            now: { clock.now },
+            zone: { TimeZone(identifier: "America/New_York")! }
+        )
+        ai.setAppActive(active)
+        return (ai, feed)
+    }
+
+    private func settings(_ context: ModelContext) throws -> Settings {
+        try #require(try context.fetch(FetchDescriptor<Settings>()).first)
+    }
+
+    /// Automatic triggers, as Today sends them (launch, each return to the
+    /// foreground).
+    private func trigger(_ ai: AISearchModel, times: Int = 1) async {
+        for _ in 0..<times { await ai.refreshIfDue() }
+    }
+
+    // MARK: Once per UTC day, across relaunches
+
+    /// After a 200, two relaunches on the same UTC day send nothing (the
+    /// reviewer measured three requests); after UTC midnight one goes.
+    @Test(arguments: [false, true])
+    func relaunchesOnTheSameUTCDaySendNothing(kept: Bool) async throws {
+        let launch = try firstLaunch()
+        if kept { stub.answer(.ok, discoverJSONKept) }
+        let (first, _) = open(launch)
+        await trigger(first)
+        #expect(stub.count == 1)
+        #expect(try settings(launch.context).aiNextSearchAt == instant("2026-11-16T00:00:00Z"))
+
+        clock.advance(10 * 60)
+        let (second, _) = open(launch)
+        #expect(second.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+        await trigger(second, times: 3)
+        clock.advance(30 * 60)
+        let (third, _) = open(launch)
+        await trigger(third, times: 3)
+        #expect(stub.count == 1)
+        // Nothing from before the relaunch is shown as a new result.
+        #expect(third.lastSearch == nil)
+        #expect(third.resultLine == nil)
+
+        // 00:00 UTC: a new day, one request.
+        clock.now = instant("2026-11-16T00:00:01Z")
+        let (fourth, _) = open(launch)
+        #expect(fourth.nextSearchAt == nil)
+        await trigger(fourth, times: 3)
+        #expect(stub.count == 2)
+    }
+
+    /// The server's daily limit and a timed-out search are kept the same way.
+    @Test func theServersWaitsSurviveARelaunch() async throws {
+        let launch = try firstLaunch()
+        stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "3300")
+        let (first, _) = open(launch)
+        await first.searchNow()
+        let (second, _) = open(launch)
+        #expect(second.nextSearchAt == clock.now.addingTimeInterval(3300))
+        await trigger(second, times: 3)
+        #expect(stub.count == 1)
+        // Search now may always try; the server decides.
+        stub.answer(.init(code: 504), discoverErrorJSON("timeout"))
+        await second.searchNow()
+        #expect(stub.count == 2)
+        let (third, _) = open(launch)
+        #expect(third.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+        await trigger(third, times: 3)
+        #expect(stub.count == 2)
+    }
+
+    /// No answer shortens the day's wait: a Search now that meets the
+    /// network limit (60 s) after the day's result leaves it at midnight.
+    @Test func noAnswerShortensTheDaysWait() async throws {
+        let launch = try firstLaunch()
+        let (ai, _) = open(launch)
+        await trigger(ai)
+        stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: "60")
+        await ai.searchNow()
+        #expect(ai.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+        stub.answer(.init(code: 503), discoverErrorJSON("search_unavailable"))
+        await ai.searchNow()
+        #expect(ai.nextSearchAt == instant("2026-11-16T00:00:00Z"))
+        #expect(ai.automaticNotBefore == instant("2026-11-16T00:00:00Z"))
+        clock.advance(20 * 60)
+        await trigger(ai, times: 3)
+        #expect(stub.count == 3)
+    }
+
+    /// A stored wait in the past, or further ahead than any the server
+    /// gives (the clock was changed), is not believed.
+    @Test func anUnbelievableStoredWaitIsIgnored() async throws {
+        let launch = try firstLaunch()
+        try settings(launch.context).aiNextSearchAt = clock.now.addingTimeInterval(AISearchModel.longestStoredWait + 60)
+        try launch.context.save()
+        let (far, _) = open(launch)
+        #expect(far.nextSearchAt == nil)
+        try settings(launch.context).aiNextSearchAt = clock.now.addingTimeInterval(-60)
+        try launch.context.save()
+        let (past, _) = open(launch)
+        #expect(past.nextSearchAt == nil)
+        try settings(launch.context).aiNextSearchAt = clock.now.addingTimeInterval(AISearchModel.longestStoredWait)
+        try launch.context.save()
+        let (longest, _) = open(launch)
+        #expect(longest.nextSearchAt == clock.now.addingTimeInterval(AISearchModel.longestStoredWait))
+    }
+
+    // MARK: The 403, across relaunches
+
+    /// After a 403 a relaunch sends nothing by itself and AI does not show
+    /// as on (the reviewer saw a relaunch send again), even days later; the
+    /// person's Search now may try, and a 200 clears it for good.
+    @Test(arguments: [("subscription_required", AISearchProblem.subscriptionRequired), ("ai_plan_required", .aiPlanRequired)])
+    func a403SurvivesARelaunch(code: String, problem: AISearchProblem) async throws {
+        let launch = try firstLaunch()
+        let (first, _) = open(launch)
+        await trigger(first)
+        stub.answer(.init(code: 403), discoverErrorJSON(code))
+        await first.searchNow()
+        #expect(first.serverRefusal == problem)
+        #expect(try settings(launch.context).aiServerRefusalRaw == problem.rawValue)
+
+        clock.advance(3 * 86_400)
+        let (second, feed) = open(launch)
+        #expect(second.serverRefusal == problem)
+        #expect(!second.isActive)
+        #expect(!feed.showsAI)
+        #expect(second.problem == problem)
+        await trigger(second, times: 3)
+        #expect(stub.count == 2)
+
+        stub.answer(.ok, discoverJSONThreeItems)
+        await second.searchNow()
+        #expect(stub.count == 3)
+        #expect(second.serverRefusal == nil)
+        #expect(second.isActive)
+        #expect(feed.showsAI)
+        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
+        let (third, _) = open(launch)
+        #expect(third.serverRefusal == nil)
+        #expect(third.isActive)
+    }
+
+    /// A renewal is not locked out by an old refusal: the subscription
+    /// lapses, then a read says Subscribed on the AI tier again, and the
+    /// refusal is cleared (and stays cleared after a relaunch). A first read
+    /// after a relaunch that says Subscribed (from Unknown) clears nothing,
+    /// since the 403 came while the phone already said so.
+    @Test func aRenewalClearsTheRefusalButAFirstReadDoesNot() async throws {
+        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
+        let subscription = SubscriptionModel(store: store)
+        await subscription.refresh()
+        let launch = try firstLaunch(subscription: subscription)
+        let (first, _) = open(launch)
+        stub.answer(.init(code: 403), discoverErrorJSON("subscription_required"))
+        await first.searchNow()
+        #expect(first.serverRefusal == .subscriptionRequired)
+
+        // A relaunch: a new subscription model, Unknown, then its first read
+        // says the AI tier. The refusal stays.
+        let relaunched = SubscriptionModel(store: store)
+        let (second, feed) = open(Launch(context: launch.context, tokens: launch.tokens, subscription: relaunched))
+        await relaunched.refresh()
+        #expect(relaunched.access.tier == .ai)
+        #expect(second.serverRefusal == .subscriptionRequired)
+        #expect(!second.isActive)
+        await relaunched.refresh()
+        #expect(second.serverRefusal == .subscriptionRequired)
+        await trigger(second, times: 2)
+        #expect(stub.count == 1)
+
+        // Lapsed, then renewed.
+        store.reading = FixedSubscriptionStore.reading(for: .lapsed)
+        await relaunched.refresh()
+        #expect(second.serverRefusal == .subscriptionRequired)
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
+        await relaunched.refresh()
+        #expect(second.serverRefusal == nil)
+        #expect(second.isActive)
+        #expect(feed.showsAI)
+        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
+        stub.answer(.ok, discoverJSONThreeItems)
+        await trigger(second)
+        #expect(stub.count == 2)
+    }
+
+    /// An upgrade from the 2.99 tier to the AI tier clears an
+    /// `ai_plan_required` refusal the same way; Unknown in between does not
+    /// count as the state before.
+    @Test func anUpgradeClearsTheRefusal() async throws {
+        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
+        let subscription = SubscriptionModel(store: store)
+        await subscription.refresh()
+        let launch = try firstLaunch(subscription: subscription)
+        let (ai, _) = open(launch)
+        stub.answer(.init(code: 403), discoverErrorJSON("ai_plan_required"))
+        await ai.searchNow()
+        store.reading = .failed
+        await subscription.refresh()
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
+        await subscription.refresh()
+        #expect(ai.serverRefusal == .aiPlanRequired)
+        store.reading = FixedSubscriptionStore.reading(for: .base)
+        await subscription.refresh()
+        store.reading = .failed
+        await subscription.refresh()
+        store.reading = FixedSubscriptionStore.reading(for: .ai)
+        await subscription.refresh()
+        #expect(ai.serverRefusal == nil)
+    }
+
+    // MARK: "Try later"
+
+    /// The waits: 15 minutes, doubling, at most 6 hours.
+    @Test func theWaitGrowsToSixHours() {
+        let minutes = (1...8).map { AISearchModel.retryWait(afterFailures: $0) / 60 }
+        #expect(minutes == [15, 30, 60, 120, 240, 360, 360, 360])
+        #expect(AISearchModel.retryWait(afterFailures: 0) == 15 * 60)
+        #expect(AISearchModel.retryWait(afterFailures: 1_000) == 6 * 3600)
+    }
+
+    /// 500, 502, 503 and no network: never a lapse, and five automatic
+    /// triggers inside the wait send nothing (the reviewer saw five). The
+    /// wait grows with each failure in a row and a success ends it.
+    @Test(arguments: [
+        (HTTPResponse.Status(code: 500), "internal_error"),
+        (.init(code: 502), "provider_error"),
+        (.init(code: 503), "entitlement_unavailable"),
+        (.init(code: 503), "search_unavailable"),
+        (.init(code: 599), "network"),
+    ])
+    func tryLaterFailuresWaitAndTheWaitGrows(status: HTTPResponse.Status, code: String) async throws {
+        let launch = try firstLaunch()
+        let (ai, feed) = open(launch)
+        func fail() {
+            if code == "network" { stub.fail(with: URLError(.notConnectedToInternet)) } else { stub.answer(status, discoverErrorJSON(code)) }
+        }
+        fail()
+        await trigger(ai)
+        #expect(stub.count == 1)
+        #expect(ai.serverRefusal == nil)
+        #expect(ai.isActive)
+        #expect(feed.showsAI)
+        #expect(ai.problem?.message.contains("subscription") == false)
+        #expect(ai.retryAt == clock.now.addingTimeInterval(15 * 60))
+        await trigger(ai, times: 5)
+        clock.advance(14 * 60)
+        await trigger(ai, times: 5)
+        #expect(stub.count == 1)
+
+        clock.advance(60)
+        await trigger(ai)
+        #expect(stub.count == 2)
+        #expect(ai.retryAt == clock.now.addingTimeInterval(30 * 60))
+        clock.advance(29 * 60)
+        await trigger(ai, times: 5)
+        #expect(stub.count == 2)
+        clock.advance(60)
+        await trigger(ai)
+        #expect(stub.count == 3)
+        #expect(ai.retryAt == clock.now.addingTimeInterval(60 * 60))
+
+        // Search now does not wait; a success ends the wait and resets it.
+        stub.answer(.ok, discoverJSONThreeItems)
+        await ai.searchNow()
+        #expect(stub.count == 4)
+        #expect(ai.retryAt == nil)
+        #expect(ai.failuresInARow == 0)
+        #expect(ai.problem == nil)
+    }
+
+    /// A failure of Search now holds the automatic searches too.
+    @Test func aFailedSearchNowAlsoHoldsAutomaticSearches() async throws {
+        let launch = try firstLaunch()
+        let (ai, _) = open(launch)
+        stub.answer(.init(code: 502), discoverErrorJSON("provider_error"))
+        await ai.searchNow()
+        await trigger(ai, times: 3)
+        #expect(stub.count == 1)
+        #expect(ai.canSearchNow)
+        await ai.searchNow()
+        #expect(stub.count == 2)
+    }
+
+    /// After a 400 no automatic search until the parsed interests change
+    /// (a space or a repeated comma is no change), across a relaunch; Search
+    /// now may still try.
+    @Test func a400HoldsAutomaticSearchesUntilTheInterestsChange() async throws {
+        let launch = try firstLaunch()
+        let (first, _) = open(launch)
+        stub.answer(.init(code: 400), discoverErrorJSON("invalid_request"))
+        await trigger(first)
+        #expect(first.invalidRequestHold)
+        #expect(first.problem == .invalidRequest)
+        clock.advance(2 * 86_400)
+        await trigger(first, times: 3)
+        #expect(stub.count == 1)
+
+        let (second, _) = open(launch)
+        #expect(second.invalidRequestHold)
+        await trigger(second, times: 3)
+        second.setInterests("tide pools,  new telescopes, ")
+        await trigger(second, times: 3)
+        #expect(stub.count == 1)
+        await second.searchNow()
+        #expect(stub.count == 2)
+
+        stub.answer(.ok, discoverJSONThreeItems)
+        second.setInterests("tide pools, lake ice")
+        #expect(!second.invalidRequestHold)
+        #expect(try settings(launch.context).aiInvalidRequestHold == nil)
+        await trigger(second)
+        #expect(stub.count == 3)
+    }
+
+    /// A 400 hold also ends with a search that succeeds.
+    @Test func aSuccessEndsTheInvalidRequestHold() async throws {
+        let launch = try firstLaunch()
+        let (ai, _) = open(launch)
+        stub.answer(.init(code: 400), discoverErrorJSON("invalid_request"))
+        await ai.searchNow()
+        stub.answer(.ok, discoverJSONThreeItems)
+        await ai.searchNow()
+        #expect(!ai.invalidRequestHold)
+        #expect(try settings(launch.context).aiInvalidRequestHold == nil)
+    }
+
+    // MARK: The scene
+
+    /// A background launch (a push): Today's scene is not active, so the
+    /// automatic trigger sends nothing and does not even read the
+    /// subscription; once the scene is active it sends.
+    @Test func aBackgroundLaunchTriggersNothing() async throws {
+        let subscription = TestSubscription(.ai)
+        let launch = try firstLaunch(subscription: subscription)
+        let (ai, _) = open(launch, active: false)
+        #expect(!ai.isAppActive)
+        await trigger(ai, times: 3)
+        #expect(stub.count == 0)
+        #expect(subscription.reads == 0)
+        ai.setAppActive(true)
+        await trigger(ai)
+        #expect(stub.count == 1)
+        ai.setAppActive(false)
+        clock.advance(2 * 86_400)
+        await trigger(ai)
+        #expect(stub.count == 1)
+    }
+
+    /// A model is not active until Today says so.
+    @Test func aNewModelIsNotActive() throws {
+        let (ai, _) = open(try firstLaunch(), active: false)
+        #expect(!ai.isAppActive)
+        let fresh = AISearchModel(
+            context: try inMemoryContext(), sessionStore: InMemorySessionTokenStore(.sample),
+            feed: FeedModel(context: try inMemoryContext()), subscription: TestSubscription(.ai)
+        )
+        #expect(!fresh.isAppActive)
+    }
+
+    /// The scene leaves the foreground while the search reads the
+    /// subscription: the automatic search is not sent.
+    @Test func leavingTheForegroundDuringTheReadSendsNothing() async throws {
+        let subscription = SplitSubscription(access: .ai, fresh: .ai)
+        let launch = try firstLaunch(subscription: subscription)
+        let (ai, _) = open(launch)
+        subscription.duringRead = { [weak ai] in ai?.setAppActive(false) }
+        await trigger(ai)
+        #expect(subscription.reads == 1)
+        #expect(stub.count == 0)
+    }
+
+    // MARK: Item 3
+
+    /// The guard in `SeasignAPI.discover` on its own (task 238 item 3).
+    /// `SessionBearer` also refuses a request with no token, so a plain
+    /// "no token, nothing sent" test passes without the guard. Here the
+    /// server is plain http and `keyNeedsHTTPS` is on: the guard is the
+    /// only check that answers `signedOut` (without it, the https check
+    /// answers `unavailable` first), so removing it fails this test.
+    @Test func theDiscoverGuardAloneAnswersSignedOut() async throws {
+        let http = URL(string: "http://example.test")!
+        let signedOut = SeasignAPI(serverURL: http, transport: stub, keyNeedsHTTPS: true, session: InMemorySessionTokenStore())
+        await #expect(throws: SeasignAPI.DiscoverFailure.signedOut) {
+            _ = try await signedOut.discover(interests: ["tide pools"], timezone: "UTC")
+        }
+        // The control: with a token the same server is refused by the https
+        // check, as `unavailable`.
+        let signedIn = SeasignAPI(serverURL: http, transport: stub, keyNeedsHTTPS: true, session: InMemorySessionTokenStore(.sample))
+        await #expect(throws: SeasignAPI.DiscoverFailure.unavailable) {
+            _ = try await signedIn.discover(interests: ["tide pools"], timezone: "UTC")
+        }
+        #expect(stub.count == 0)
+    }
+
+    /// The search goes by `refresh()`'s answer, not by `access`: `access`
+    /// saying the AI tier while the fresh read says lapsed sends nothing,
+    /// by either path...
+    @Test func aFreshReadSayingLapsedStopsTheSendWhateverAccessSays() async throws {
+        let subscription = SplitSubscription(access: .ai, fresh: .lapsed)
+        let launch = try firstLaunch(subscription: subscription)
+        let (ai, _) = open(launch)
+        #expect(ai.isActive)
+        await trigger(ai)
+        await ai.searchNow()
+        #expect(subscription.reads == 2)
+        #expect(stub.count == 0)
+    }
+
+    /// ...and `access` saying lapsed while the fresh read says the AI tier
+    /// sends (the read made just now is the one that decides).
+    @Test func aFreshReadSayingTheAITierSendsWhateverAccessSays() async throws {
+        let subscription = SplitSubscription(access: .lapsed, fresh: .ai)
+        let launch = try firstLaunch(subscription: subscription)
+        let (ai, _) = open(launch)
+        #expect(!ai.isActive)
+        await ai.searchNow()
+        #expect(subscription.reads == 1)
+        #expect(stub.count == 1)
+    }
+
+    // MARK: Item 4
+
+    /// The confirmation shows only when AI search could turn on straight
+    /// after it: never with no interest, never while the toggle is locked,
+    /// never once given.
+    @Test func theConfirmationNeedsAnInterest() throws {
+        let context = try inMemoryContext()
+        let feed = FeedModel(context: context)
+        let ai = AISearchModel(context: context, sessionStore: InMemorySessionTokenStore(.sample), feed: feed, subscription: TestSubscription(.ai))
+        #expect(ai.needsConfirmation)
+        #expect(ai.precondition == .needsInterests)
+        #expect(!ai.asksConfirmationToTurnOn)
+        ai.setInterests(" , ")
+        #expect(!ai.asksConfirmationToTurnOn)
+        ai.setInterests("tide pools")
+        #expect(ai.asksConfirmationToTurnOn)
+        ai.setInterests("")
+        #expect(!ai.asksConfirmationToTurnOn)
+        ai.setInterests("tide pools")
+        #expect(ai.confirmSharing())
+        #expect(!ai.asksConfirmationToTurnOn)
+
+        for standing in [SubscriptionStanding.free, .base, .lapsed, .unknown] {
+            let locked = AISearchModel(
+                context: try inMemoryContext(), sessionStore: InMemorySessionTokenStore(.sample),
+                feed: FeedModel(context: try inMemoryContext()), subscription: TestSubscription(standing)
+            )
+            locked.setInterests("tide pools")
+            #expect(!locked.asksConfirmationToTurnOn, "\(standing)")
+        }
+        let signedOut = AISearchModel(
+            context: try inMemoryContext(), sessionStore: InMemorySessionTokenStore(nil),
+            feed: FeedModel(context: try inMemoryContext()), subscription: TestSubscription(.ai)
+        )
+        signedOut.setInterests("tide pools")
+        #expect(!signedOut.asksConfirmationToTurnOn)
+    }
+
+    // MARK: Item 5
+
+    /// A 401 whose token the Keychain will not delete: it counts as signed
+    /// out, so nothing more is sent by any trigger, even days later or after
+    /// the Keychain is read again. Once the Keychain reads empty (a sign-out
+    /// that worked), a new sign-in's token sends again.
+    @Test func a401WhoseTokenWillNotDeleteSendsNothingMore() async throws {
+        let tokens = UndeletableSessionStore(.sample)
+        let launch = try firstLaunch(tokens: tokens)
+        let (ai, _) = open(launch)
+        let ended = EndedCounter()
+        ai.sessionEnded = { ended.value += 1 }
+        stub.answer(.init(code: 401), discoverErrorJSON("unauthorized"))
+        await ai.searchNow()
+        #expect(stub.count == 1)
+        #expect(ended.value == 1)
+        #expect(tokens.deletes == 1)
+        #expect(try tokens.read() != nil)
+        #expect(ai.sessionStatus == .absent)
+        #expect(!ai.isActive)
+        #expect(!ai.canSearchNow)
+        for _ in 0..<3 {
+            ai.refreshSessionStatus()
+            clock.advance(86_400)
+            await trigger(ai, times: 3)
+            await ai.searchNow()
+        }
+        #expect(stub.count == 1)
+        #expect(ai.sessionStatus == .absent)
+
+        tokens.deleteFails = false
+        try tokens.delete()
+        ai.refreshSessionStatus()
+        #expect(!ai.sessionRefused)
+        try tokens.save(.sample)
+        ai.refreshSessionStatus()
+        #expect(ai.sessionStatus == .present)
+        stub.answer(.ok, discoverJSONThreeItems)
+        await ai.searchNow()
+        #expect(stub.count == 2)
+    }
+}
+
+/// Task 238: the session token's Keychain item, as Google's refresh token
+/// is: readable after the first unlock, this device only, never
+/// synchronised. The real Keychain, under a service of the tests' own.
+@Suite(.serialized) struct SessionTokenKeychainAttributeTests {
+    private let store = KeychainSessionTokenStore(service: "seasign.tests.session-token-attributes", account: "test")
+
+    @Test func theTokenIsAThisDeviceOnlyItemThatNeverSynchronises() throws {
+        defer { try? store.delete() }
+        try store.delete()
+        #expect(try store.storedAttributes() == nil)
+        try store.save(.sample)
+        let added = try #require(try store.storedAttributes())
+        #expect(added.accessible == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
+        #expect(!added.synchronizable)
+        // Replacing it (the update path) keeps both.
+        try store.save(try #require(SessionToken("test-session-not-real-2222")))
+        let replaced = try #require(try store.storedAttributes())
+        #expect(replaced.accessible == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String))
+        #expect(!replaced.synchronizable)
+    }
+}

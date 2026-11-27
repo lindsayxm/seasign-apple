@@ -109,6 +109,30 @@ struct KeychainSessionTokenStore: SessionTokenStore {
             throw KeychainFailure(status: status)
         }
     }
+
+    /// How the stored item is kept, for the tests (task 238): its
+    /// accessibility and whether it is synchronisable. Looked up with
+    /// synchronisable "any", so an item synchronised through iCloud would
+    /// be found and reported too; nil when nothing is stored.
+    func storedAttributes() throws -> (accessible: String?, synchronizable: Bool)? {
+        let request: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            kSecReturnAttributes as String: kCFBooleanTrue as Any,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainFailure(status: status) }
+        guard let items = result as? [[String: Any]], items.count == 1, let item = items.first else {
+            throw KeychainFailure(status: errSecDuplicateItem)
+        }
+        let synchronizable = (item[kSecAttrSynchronizable as String] as? NSNumber)?.boolValue ?? false
+        return (item[kSecAttrAccessible as String] as? String, synchronizable)
+    }
 }
 
 /// Adds `Authorization: Bearer <session token>` to the requests that need a

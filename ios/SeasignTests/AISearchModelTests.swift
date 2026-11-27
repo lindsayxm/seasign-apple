@@ -77,6 +77,8 @@ private final class AIClock: @unchecked Sendable {
                 if let writes { try writes.commit(context) } else { try context.save() }
             }
         )
+        // Today's scene is active, as in the app in the foreground.
+        ai.setAppActive(true)
         ai.setInterests(interests)
         if confirmed { ai.confirmSharing() }
         if !on { ai.setMode(.myList) }
@@ -137,6 +139,7 @@ private final class AIClock: @unchecked Sendable {
             api: stubbedDiscoverAPI(stub, session: first.session), context: context, sessionStore: first.session,
             feed: first.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
         )
+        again.setAppActive(true)
         #expect(again.mode == .aiSearch)
         #expect(again.confirmed)
         #expect(!again.needsConfirmation)
@@ -385,8 +388,11 @@ private final class AIClock: @unchecked Sendable {
         #expect(s.feed.showsAI)
     }
 
-    /// 503 (any of its codes) and 502 are "try later": never a lapse. AI
-    /// stays on, AI-found items stay, and the next automatic search goes.
+    /// 503 (any of its codes), 502, 500 and 400 are "try later": never a
+    /// lapse. AI stays on and AI-found items stay. Since task 238 the next
+    /// automatic search does not go at once: it waits after 500, 502 and
+    /// 503 (`AISearchWaitTests`), and after a 400 it waits for the
+    /// interests to change.
     @Test(arguments: [
         (HTTPResponse.Status(code: 503), "entitlement_unavailable", AISearchProblem.serviceUnavailable),
         (.init(code: 503), "auth_unavailable", .serviceUnavailable),
@@ -409,7 +415,13 @@ private final class AIClock: @unchecked Sendable {
         #expect(s.ai.sessionStatus == .present)
         #expect(s.ai.problem?.message.contains("subscription") == false)
         await s.ai.refreshIfDue()
-        #expect(stub.count == 3)
+        #expect(stub.count == 2)
+        if problem == .invalidRequest {
+            #expect(s.ai.invalidRequestHold)
+            #expect(s.ai.retryAt == nil)
+        } else {
+            #expect(s.ai.retryAt == clock.now.addingTimeInterval(15 * 60))
+        }
     }
 
     /// 504: the server counts a timed-out search as the day's, so automatic
@@ -429,7 +441,10 @@ private final class AIClock: @unchecked Sendable {
         await s.ai.searchNow()
         #expect(s.ai.problem == .unavailable)
         #expect(s.ai.isActive)
+        // Not the server's wait (it never answered), but the wait after a
+        // "try later" failure (task 238).
         #expect(s.ai.nextSearchAt == nil)
+        #expect(s.ai.retryAt == clock.now.addingTimeInterval(15 * 60))
     }
 
     // MARK: The session

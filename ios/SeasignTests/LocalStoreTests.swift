@@ -695,6 +695,65 @@ import Testing
         #expect(try context.fetch(FetchDescriptor<Settings>()).first?.aiSharingConfirmed == true)
     }
 
+    /// Task 238 added the optional `Settings.aiNextSearchAt`,
+    /// `aiServerRefusalRaw` and `aiInvalidRequestHold`. Stores written with
+    /// the schema just before them (`Settings` as it was after task 230, in
+    /// `Task230Schema`) open with nothing lost, and the three read as no
+    /// wait, no refusal and no hold.
+    @Test func storesFromBeforeTheKeptAIWaitsOpenAndKeepEverything() throws {
+        defer { cleanUp() }
+        do {
+            let user: [any PersistentModel.Type] = [
+                Task230Schema.Settings.self, ListItem.self, CalendarLink.self, Site.self, SavedItem.self, SearchCount.self,
+                GoogleAccount.self, GoogleCalendarChoice.self,
+            ]
+            let old = try ModelContainer(
+                for: Schema(user + SeasignSchema.cacheModels),
+                configurations: [
+                    ModelConfiguration("user", schema: Schema(user), url: files.user),
+                    ModelConfiguration("cache", schema: Schema(SeasignSchema.cacheModels), url: files.cache),
+                ]
+            )
+            let context = ModelContext(old)
+            context.insert(ListItem(kind: .get, title: "Oat milk", createdAt: instant("2026-11-15T12:00:00Z")))
+            let settings = Task230Schema.Settings(zip: "10001")
+            settings.aiModeRaw = "ai_search"
+            settings.aiInterestsText = "tide pools"
+            settings.aiLastProblemRaw = "subscription_required"
+            settings.hudLightness = 0.4
+            settings.aiSharingConfirmed = true
+            context.insert(settings)
+            try context.save()
+        }
+
+        do {
+            let opened = try LocalStore.open(files)
+            #expect(opened.cache == .kept)
+            let context = ModelContext(opened.container)
+            #expect(try titles(opened.container) == ["Oat milk"])
+            let settings = try #require(try context.fetch(FetchDescriptor<Settings>()).first)
+            #expect(settings.aiModeRaw == "ai_search")
+            #expect(settings.aiInterestsText == "tide pools")
+            #expect(settings.aiLastProblemRaw == "subscription_required")
+            #expect(settings.hudLightness == 0.4)
+            #expect(settings.aiSharingConfirmed == true)
+            #expect(settings.aiNextSearchAt == nil)
+            #expect(settings.aiServerRefusalRaw == nil)
+            #expect(settings.aiInvalidRequestHold == nil)
+            settings.aiNextSearchAt = instant("2026-11-16T00:00:00Z")
+            settings.aiServerRefusalRaw = "ai_plan_required"
+            settings.aiInvalidRequestHold = true
+            try context.save()
+        }
+
+        let again = try LocalStore.open(files)
+        let settings = try #require(try ModelContext(again.container).fetch(FetchDescriptor<Settings>()).first)
+        #expect(settings.aiNextSearchAt == instant("2026-11-16T00:00:00Z"))
+        #expect(settings.aiServerRefusalRaw == "ai_plan_required")
+        #expect(settings.aiInvalidRequestHold == true)
+        #expect(settings.aiSharingConfirmed == true)
+    }
+
     /// A saved article and its notes are the user's: they survive the loss
     /// of the cache, where its feed item was.
     @Test func savedItemsSurviveABrokenCache() throws {
@@ -1194,6 +1253,31 @@ enum Task229Schema {
         var voiceIdentifier: String?
         var hudHue: Double?
         var hudLightness: Double?
+
+        init(zip: String? = nil) {
+            self.zip = zip
+        }
+    }
+}
+
+/// `Settings` exactly as it was before task 238 added `aiNextSearchAt`,
+/// `aiServerRefusalRaw` and `aiInvalidRequestHold` (after task 230), for
+/// `storesFromBeforeTheKeptAIWaitsOpenAndKeepEverything`.
+enum Task230Schema {
+    @Model
+    final class Settings {
+        var zip: String?
+        var aiModeRaw: String?
+        var aiProviderRaw: String?
+        var aiInterestsText: String?
+        var aiDailyCap: Int?
+        var aiLastSentAt: Date?
+        var aiKeyRefused: Bool?
+        var aiLastProblemRaw: String?
+        var voiceIdentifier: String?
+        var hudHue: Double?
+        var hudLightness: Double?
+        var aiSharingConfirmed: Bool?
 
         init(zip: String? = nil) {
             self.zip = zip

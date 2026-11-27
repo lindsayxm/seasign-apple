@@ -254,12 +254,14 @@ import Testing
         interests: [String] = ["tide pools"],
         isSearching: Bool = false,
         refusedByServer: Bool = false,
+        heldAfterInvalidRequest: Bool = false,
         notBefore: Date? = nil
     ) -> SearchGate {
         SearchGate(
             subscription: aiTierAccess, session: .present, confirmed: true,
             mode: mode, interests: interests, isSearching: isSearching,
-            refusedByServer: refusedByServer, notBefore: notBefore
+            refusedByServer: refusedByServer, heldAfterInvalidRequest: heldAfterInvalidRequest,
+            notBefore: notBefore
         )
     }
 
@@ -294,6 +296,13 @@ import Testing
     @Test func aServerRefusalStopsAutomaticSearchesOnly() {
         #expect(gate(refusedByServer: true).decide(.automatic, now: now) == .refusedByServer)
         #expect(gate(refusedByServer: true).decide(.manual, now: now) == .send)
+    }
+
+    /// Task 238: after a 400, automatic searches wait for other interests;
+    /// Search now does not.
+    @Test func aHeldInvalidRequestStopsAutomaticSearchesOnly() {
+        #expect(gate(heldAfterInvalidRequest: true).decide(.automatic, now: now) == .heldAfterInvalidRequest)
+        #expect(gate(heldAfterInvalidRequest: true).decide(.manual, now: now) == .send)
     }
 
     @Test func oneSearchAtATime() {

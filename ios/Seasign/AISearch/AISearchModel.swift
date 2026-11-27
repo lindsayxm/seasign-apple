@@ -25,16 +25,32 @@ import SwiftData
 ///   given (`confirmSharing`). Declining stores nothing.
 /// - One search at a time: the check and `isSearching` change in the same
 ///   main-actor turn, so two refreshes that race send once.
-/// - Automatic searches (launch, return to the foreground) wait for
+/// - Automatic searches (launch, return to the foreground) run only while
+///   the scene is active (`setAppActive`, from Today; false until it says
+///   so, so a background launch for a push never searches), and wait for
 ///   `nextSearchAt`, an instant the server's answers give: the next UTC day
 ///   after a result (new or kept) or a timeout, or the `Retry-After` of a
-///   429. "Search now" does not wait: the server answers the kept result
-///   or the daily limit. Kept in memory only: after a relaunch one request
-///   finds the same answer again, at no cost.
-/// - 401: the session has ended; the token is deleted (signed out).
+///   429. No answer shortens it. It is kept in the store
+///   (`Settings.aiNextSearchAt`, task 238): every request costs the server
+///   a session read, the AI gate (which may ask Apple) and a database
+///   write, so a relaunch on the same UTC day sends nothing. "Search now"
+///   does not wait: the server answers the kept result or the daily limit.
+/// - "Try later" failures (500, 502, 503, no network or an unreadable
+///   answer) are never a lapse. Automatic searches then wait `retryWait`:
+///   15 minutes after the first failure in a row, doubling to at most 6
+///   hours, in memory only (`retryAt`), cleared by a success. After a 400
+///   no automatic search is sent until the parsed interests change or a
+///   search succeeds (`Settings.aiInvalidRequestHold`).
+/// - 401: the session has ended; the token is deleted (signed out). If the
+///   Keychain will not delete it, the token is treated as gone anyway
+///   (`sessionRefused`) until the Keychain reads empty, so nothing is sent
+///   on every trigger.
 ///   403: the server refused AI for this account; AI-found items are hidden
-///   and automatic searches stop until a search succeeds. 503 and 502 are
-///   "try later", never a lapse.
+///   and automatic searches stop. Kept in the store
+///   (`Settings.aiServerRefusalRaw`), so a relaunch does not show AI as on;
+///   cleared by a search that succeeds (Search now may always try) or by
+///   the subscription changing to Subscribed on the AI tier from an
+///   answered state that was not (a renewal or an upgrade).
 @MainActor
 @Observable
 final class AISearchModel {
@@ -62,11 +78,31 @@ final class AISearchModel {
     /// it can never send twice.
     private(set) var isCheckingSubscription = false
     private(set) var lastSearch: LastSearch?
-    /// When the next automatic search may be sent (in memory only).
+    /// When the next automatic search may be sent, from the server's
+    /// answers (kept in the store, `Settings.aiNextSearchAt`).
     private(set) var nextSearchAt: Date?
-    /// The server refused AI search for this account (403) since the last
-    /// success, in memory only. While set, AI is off on this phone.
+    /// After a "try later" failure, automatic searches wait until then
+    /// (memory only; `retryWait`).
+    private(set) var retryAt: Date?
+    /// "Try later" failures in a row since the last success (memory only).
+    @ObservationIgnored private(set) var failuresInARow = 0
+    /// The server refused AI search for this account (403) and nothing has
+    /// cleared it since (kept in the store). While set, AI is off on this
+    /// phone.
     private(set) var serverRefusal: AISearchProblem?
+    /// A 400 came back: no automatic search until the interests change or a
+    /// search succeeds (kept in the store).
+    private(set) var invalidRequestHold = false
+    /// The scene is active (Today says so). Automatic searches run only
+    /// then; false until told, so a background launch never searches.
+    @ObservationIgnored private(set) var isAppActive = false
+    /// The server answered 401 to the token the Keychain still holds (its
+    /// deletion failed): it counts as no session until the Keychain reads
+    /// empty. Memory only.
+    @ObservationIgnored private(set) var sessionRefused = false
+    /// The last subscription read that was an answer (not Unknown), to tell
+    /// a change to Subscribed on the AI tier from a first read that says so.
+    @ObservationIgnored private var lastAnswered: SubscriptionAccess?
 
     /// Called after a 401 has removed the session token (task 14: the
     /// account's `sessionDidEnd`).
@@ -113,6 +149,11 @@ final class AISearchModel {
         interestsText = settings.aiInterestsText ?? ""
         confirmed = settings.aiSharingConfirmed ?? false
         problem = settings.aiLastProblemRaw.flatMap(AISearchProblem.init(rawValue:))
+        nextSearchAt = Self.restoredWait(settings.aiNextSearchAt, now: now())
+        serverRefusal = settings.aiServerRefusalRaw
+            .flatMap(AISearchProblem.init(rawValue:))
+            .flatMap { $0.turnsAIOff ? $0 : nil }
+        invalidRequestHold = settings.aiInvalidRequestHold ?? false
         if mode == .aiSearch, interests.isEmpty {
             mode = .myList
             write { $0.aiModeRaw = AIMode.myList.rawValue }
@@ -121,10 +162,47 @@ final class AISearchModel {
         // The subscription never rewrites the choice; it only decides
         // whether the choice is in effect (`isActive`, `shownMode`). Each
         // read that lands updates what is shown.
-        subscription.whenJudged { [weak self] _ in
-            self?.updateVisibility()
+        subscription.whenJudged { [weak self] access in
+            self?.judged(access)
         }
         updateVisibility()
+    }
+
+    // MARK: Waits
+
+    /// A stored wait further ahead than this is not believed (the clock was
+    /// changed): the server's longest, a daily-limit `Retry-After`
+    /// (`ServerRateLimit.dailyDelay`), is at most 90,000 seconds.
+    static let longestStoredWait: TimeInterval = 90_000
+    static let firstRetryWait: TimeInterval = 15 * 60
+    static let longestRetryWait: TimeInterval = 6 * 60 * 60
+
+    /// The wait after `failures` "try later" failures in a row: 15 minutes,
+    /// then 30, 1 hour, 2, 4, and 6 hours from then on.
+    static func retryWait(afterFailures failures: Int) -> TimeInterval {
+        let doublings = min(max(failures, 1) - 1, 10)
+        return min(firstRetryWait * Double(1 << doublings), longestRetryWait)
+    }
+
+    /// The stored wait, when it is still ahead and believable.
+    static func restoredWait(_ stored: Date?, now: Date) -> Date? {
+        guard let stored, stored > now, stored.timeIntervalSince(now) <= longestStoredWait else { return nil }
+        return stored
+    }
+
+    /// The later of two instants (nil is none).
+    private static func later(_ a: Date?, _ b: Date?) -> Date? {
+        switch (a, b) {
+        case let (a?, b?): max(a, b)
+        case let (a?, nil): a
+        case let (nil, b): b
+        }
+    }
+
+    /// When automatic searches may go again: the server's wait or the wait
+    /// after a failure, whichever is later.
+    var automaticNotBefore: Date? {
+        Self.later(nextSearchAt, retryAt)
     }
 
     // MARK: Reading
@@ -158,6 +236,14 @@ final class AISearchModel {
     /// Turning AI search on now would first ask the one-time confirmation.
     var needsConfirmation: Bool {
         !confirmed
+    }
+
+    /// Moving the pill to Let AI Search shows the one-time confirmation:
+    /// only while it is not given and AI search could turn on straight
+    /// after (subscribed on the AI tier, signed in, an interest set). With
+    /// no interest the pill stays and its message asks for one.
+    var asksConfirmationToTurnOn: Bool {
+        needsConfirmation && precondition == .ready
     }
 
     /// Whether "Search now" can be tapped.
@@ -235,8 +321,14 @@ final class AISearchModel {
     /// Use My List and AI-found items are hidden.
     func setInterests(_ text: String) {
         guard text != interestsText else { return }
+        let before = interests
         interestsText = text
         write { $0.aiInterestsText = text }
+        // After a 400, automatic searches wait for other interests: the
+        // parsed list, so a space or a comma typed changes nothing.
+        if invalidRequestHold, interests != before {
+            setInvalidRequestHold(false)
+        }
         if mode == .aiSearch, interests.isEmpty {
             store(mode: .myList)
         }
@@ -254,21 +346,55 @@ final class AISearchModel {
     }
 
     private func readSession() {
-        let status: SessionStatus
+        var status: SessionStatus
         do {
             status = try sessionStore.read() == nil ? .absent : .present
         } catch {
             status = .unknown
         }
+        if status == .absent {
+            // The refused token is gone: a token stored from now on is a
+            // new sign-in's.
+            sessionRefused = false
+        } else if sessionRefused, status == .present {
+            // Still the token the server answered 401 to.
+            status = .absent
+        }
         if status != sessionStatus { sessionStatus = status }
+        updateVisibility()
+    }
+
+    // MARK: The subscription
+
+    /// After every subscription read that lands. A 403 refusal is cleared
+    /// when the subscription changes to Subscribed on the AI tier from an
+    /// answered state that was not (free, lapsed, the 2.99 tier): a renewal
+    /// or an upgrade is not locked out by an old refusal. A first read that
+    /// says Subscribed (after a relaunch, from Unknown) clears nothing: the
+    /// 403 came while the phone already said so.
+    private func judged(_ access: SubscriptionAccess) {
+        if access.state != .unknown {
+            if serverRefusal != nil, let previous = lastAnswered, !AIRule.mayRun(previous), AIRule.mayRun(access) {
+                setServerRefusal(nil)
+            }
+            lastAnswered = access
+        }
         updateVisibility()
     }
 
     // MARK: Searching
 
+    /// Today's scene phase (`TodayView`): automatic searches run only while
+    /// it is active.
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+    }
+
     /// Called with each feed refresh (launch, return to the foreground). Sends
-    /// a search only when `SearchGate` allows an automatic one.
+    /// a search only while the scene is active and `SearchGate` allows an
+    /// automatic one.
     func refreshIfDue() async {
+        guard isAppActive else { return }
         await run(.automatic)
     }
 
@@ -286,7 +412,8 @@ final class AISearchModel {
             interests: interests,
             isSearching: isSearching,
             refusedByServer: serverRefusal != nil,
-            notBefore: nextSearchAt
+            heldAfterInvalidRequest: invalidRequestHold,
+            notBefore: automaticNotBefore
         )
     }
 
@@ -309,6 +436,8 @@ final class AISearchModel {
         // The Keychain is asked now, so the gate sees what it says now: a
         // token removed (signed out) since launch sends nothing.
         readSession()
+        // The scene may have left the foreground during the read.
+        if trigger == .automatic, !isAppActive { return }
         guard AIRule.maySend(subscription: fresh, signedIn: sessionStatus == .present, confirmed: confirmed),
               gate(subscription: fresh).decide(trigger, now: current) == .send
         else { return }
@@ -321,9 +450,12 @@ final class AISearchModel {
             let answeredAt = now()
             lastSearch = LastSearch(at: answeredAt, found: answer.items.count, kept: answer.kept)
             // The day's search is used (or was already): nothing new until
-            // the next UTC day.
-            nextSearchAt = SearchDay.nextUTCDay(after: answeredAt)
-            serverRefusal = nil
+            // the next UTC day. Kept, so a relaunch today sends nothing.
+            extendWait(to: SearchDay.nextUTCDay(after: answeredAt))
+            retryAt = nil
+            failuresInARow = 0
+            setServerRefusal(nil)
+            setInvalidRequestHold(false)
             setProblem(nil)
             updateVisibility()
         } catch {
@@ -338,26 +470,57 @@ final class AISearchModel {
             // The token went between the check and the send: nothing was sent.
             readSession()
         case .sessionEnded:
-            // Treated as signed out: the token is no longer any good. The
-            // account (task 14) is told, so it shows signed out and stops
-            // this phone's push channels.
+            // Treated as signed out: the token is no longer any good. Marked
+            // first, so a Keychain that will not delete it still counts as
+            // signed out (`readSession` clears the mark once it reads empty).
+            // The account (task 14) is told, so it shows signed out and
+            // stops this phone's push channels.
+            sessionRefused = true
             try? sessionStore.delete()
             readSession()
             sessionEnded?()
         case .limitedByServer(let seconds), .dailyLimitReached(let seconds):
-            nextSearchAt = now().addingTimeInterval(TimeInterval(seconds))
+            extendWait(to: now().addingTimeInterval(TimeInterval(seconds)))
         case .timeout:
             // The server counts a timed-out search as the day's.
-            nextSearchAt = SearchDay.nextUTCDay(after: now())
-        default:
+            extendWait(to: SearchDay.nextUTCDay(after: now()))
+        case .invalidRequest:
+            // The same interests would be refused again.
+            setInvalidRequestHold(true)
+        case .providerError, .internalError, .serviceUnavailable, .unavailable:
+            // Try later: a wait that grows with each failure in a row.
+            failuresInARow += 1
+            retryAt = Self.later(retryAt, now().addingTimeInterval(Self.retryWait(afterFailures: failuresInARow)))
+        case .subscriptionRequired, .aiPlanRequired:
             break
         }
         let shown = AISearchProblem(failure)
         if let shown, shown.turnsAIOff {
-            serverRefusal = shown
+            setServerRefusal(shown)
         }
         if failure != .signedOut { setProblem(shown) }
         updateVisibility()
+    }
+
+    /// Moves the server's wait later, never earlier, and keeps it.
+    private func extendWait(to date: Date) {
+        let value = Self.later(nextSearchAt, date)
+        guard value != nextSearchAt else { return }
+        nextSearchAt = value
+        write { $0.aiNextSearchAt = value }
+    }
+
+    private func setServerRefusal(_ value: AISearchProblem?) {
+        guard value != serverRefusal else { return }
+        serverRefusal = value
+        write { $0.aiServerRefusalRaw = value?.rawValue }
+        updateVisibility()
+    }
+
+    private func setInvalidRequestHold(_ value: Bool) {
+        guard value != invalidRequestHold else { return }
+        invalidRequestHold = value
+        write { $0.aiInvalidRequestHold = value ? true : nil }
     }
 
     // MARK: Store
