@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-11-27T23:48:40Z
-updated: 2026-11-27T23:48:40Z
+updated: 2026-11-28T04:22:25Z
 ---
 
 ## Goal
@@ -28,3 +28,4 @@ Collects low findings left after reviews; none breaks the hard rule. (1) From ta
 ## Log
 
 - 2026-11-27T23:48:40Z [lead] created (backlog)
+- 2026-11-28T04:22:25Z [li] LEAD 2026-11-27, from the third review of task 237: in a note over its cap, deleting a joiner or a virama raises the character count and the edit is refused (SavedModel.fittedNotes); rare (undo, a keyboard deleting by scalar). Also: with no starter site left, the starter list lines are not re-keyed, so two phones can each hold an untouched starter line.
