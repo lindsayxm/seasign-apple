@@ -5,7 +5,7 @@ status: todo
 owner: 
 depends_on: [156]
 created: 2026-11-20T22:28:10Z
-updated: 2026-11-27T17:06:51Z
+updated: 2026-11-28T02:59:54Z
 ---
 
 ## Goal
@@ -43,3 +43,4 @@ Plan plans/2026-11-19-google-calendar-push.md, task D. Put the Worker on https:/
 - 2026-11-22T04:02:51Z [lead] Lead: user, 2026-11-21: 'we are not ready to deploy - i want to add more features first - please put the deploy tasks in to do for now'. Released to todo. The read-only pre-deploy findings and the follow-up notes above stand. The user has no Workers Paid plan; a Free-plan deploy was discussed (push routes fit; /v1/feed and large pasted calendars likely exceed 10 ms CPU; KV 1,000 writes a day) and not decided.
 - 2026-11-22T04:02:51Z [lead] status: in-progress → todo
 - 2026-11-27T17:06:51Z [lead] Lead, from task 226 item 11: after the deploy, measure CPU time per authenticated request on Workers (Better Auth session read plus the entitlement read) against the plan's limit; it cannot be measured locally.
+- 2026-11-28T02:59:54Z [li] LEAD 2026-11-27: do not restore the D1 database to an earlier point (Time Travel) while phones sync, until the sync epoch task from the task 237 review is done: a restore can make phones remove their newest rows.
