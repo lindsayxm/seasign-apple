@@ -191,6 +191,11 @@ final class SyncEngine {
     @ObservationIgnored private(set) var isFrozen = false
 
     @ObservationIgnored private var appActive = false
+    /// A wipe (`forget`) did not save (task 237 rework round 4): the store
+    /// may still hold another account's marks and deletions, and the owner
+    /// read through the context cannot be trusted. Until a wipe saves, no
+    /// cycle runs and no request leaves, and a sign-in always wipes again.
+    @ObservationIgnored private var wipeOwed = false
     /// Moves whenever what the engine knows stops being this session's (a
     /// wipe, a pause): an answer arriving after that changes nothing.
     @ObservationIgnored private var generation = 0
@@ -215,6 +220,11 @@ final class SyncEngine {
     @ObservationIgnored private var sentThisCycle = 0
     /// Requests sent by this engine, for tests.
     @ObservationIgnored private(set) var requestsSent = 0
+    #if DEBUG
+    /// For tests: this many of the next saves fail (and roll back) as a
+    /// store that cannot save would.
+    @ObservationIgnored var savesToFail = 0
+    #endif
 
     static let cursorKeyPrefix = "syncCursor."
     static let toldLimitKeyPrefix = "syncToldLimit."
@@ -307,7 +317,7 @@ final class SyncEngine {
     /// one otherwise. `full` false (a change made here): only the settings
     /// and collections with something to push are pushed and pulled.
     func kick(full: Bool = true) {
-        guard !isFrozen, permit == .allowed, appActive else { return }
+        guard !isFrozen, !wipeOwed, permit == .allowed, appActive else { return }
         if running != nil {
             again = true
             againFull = againFull || full
@@ -395,7 +405,14 @@ final class SyncEngine {
     /// - `.accountGone` (account deletion, Sign in with Apple revoked): all
     ///   of it is wiped, the owner too.
     /// Local rows always stay (the delete alert's promise).
-    func forget(_ change: SyncSessionChange) {
+    ///
+    /// Returns false when a wipe was needed and did not save (task 237
+    /// rework round 4): the caller must not keep a new session's token, and
+    /// the engine refuses every cycle until a later wipe saves (`wipeOwed`);
+    /// while one is owed, a sign-in wipes again even to the owner the
+    /// context shows (after a failed save it may show the new account).
+    @discardableResult
+    func forget(_ change: SyncSessionChange) -> Bool {
         generation += 1
         again = false
         againFull = false
@@ -408,15 +425,21 @@ final class SyncEngine {
         lastEnd = nil
         switch change {
         case .signedOut:
-            break
+            return true
         case .accountGone:
-            wipe(deletions: true, owner: nil)
+            return wipe(deletions: true, owner: nil)
         case .signedIn(let account):
             let owner = owners().first?.account
             let hadSession = defaults.bool(forKey: Self.hadSessionKey) || owner != nil
+            if !wipeOwed, let account, account == owner {
+                defaults.set(true, forKey: Self.hadSessionKey)
+                return true
+            }
+            // Marked only once the session can be kept: a first sign-in
+            // whose wipe did not save is still the first at the next try.
+            guard wipe(deletions: hadSession, owner: account) else { return false }
             defaults.set(true, forKey: Self.hadSessionKey)
-            if let account, account == owner { return }
-            wipe(deletions: hadSession, owner: account)
+            return true
         }
     }
 
@@ -424,7 +447,9 @@ final class SyncEngine {
     /// nil). The cursors and notes in the defaults go first: a stop before
     /// the store's save leaves the old owner's marks with no cursor (a full
     /// pull for that owner), never another account's cursor beside them.
-    private func wipe(deletions: Bool, owner account: String?) {
+    /// False when the store did not save: `wipeOwed` then stays set.
+    private func wipe(deletions: Bool, owner account: String?) -> Bool {
+        wipeOwed = true
         for table in SyncTable.allCases {
             defaults.removeObject(forKey: Self.cursorKeyPrefix + table.rawValue)
             defaults.removeObject(forKey: Self.toldLimitKeyPrefix + table.rawValue)
@@ -437,8 +462,10 @@ final class SyncEngine {
         }
         for owner in owners() { context.delete(owner) }
         if let account { context.insert(SyncOwner(account: account, since: now())) }
-        save()
+        guard save() else { return false }
+        wipeOwed = false
         if !heldTooLong.isEmpty { heldTooLong = [:] }
+        return true
     }
 
     private func owners() -> [SyncOwner] {
@@ -570,7 +597,7 @@ final class SyncEngine {
     /// cap does not cut (a full pull cut short starts again from "0", so a
     /// long one would never finish); `maxPagesPerPull` bounds it instead.
     private func request(_ gen: Int, continuing: Bool = false) async throws {
-        guard gen == generation, !Task.isCancelled else { throw Stop.superseded }
+        guard gen == generation, !wipeOwed, !Task.isCancelled else { throw Stop.superseded }
         guard continuing || sentThisCycle < Self.maxRequestsPerCycle else { throw Stop.cap }
         if sentThisCycle >= Self.unpacedRequests { await sleep(Self.pace) }
         while true {
@@ -580,7 +607,7 @@ final class SyncEngine {
             await sleep(Self.wait(60 - current.timeIntervalSince(oldest)))
             guard gen == generation, !Task.isCancelled else { throw Stop.superseded }
         }
-        guard gen == generation, !Task.isCancelled else { throw Stop.superseded }
+        guard gen == generation, !wipeOwed, !Task.isCancelled else { throw Stop.superseded }
         sentThisCycle += 1
         requestsSent += 1
         recentRequests.append(now())
@@ -880,13 +907,16 @@ final class SyncEngine {
         let localTime = local.liveTime(table, id: row.id)
         let mark = SyncLedger.mark(table.rawValue, row.id, in: context)
         let dirty = localTime != nil && mark?.serverUpdatedAt != localTime
-        // A saved article whose change here cannot be sent (held too long
-        // or invalid at its current time) keeps its own notes exactly as
-        // they are, whatever the server's copy says; its other fields
-        // follow the merge rule (task 237 rework round 3: taking each
-        // remote version in piled them up in the note).
-        let unsendable = (mark?.hold == .tooLong || mark?.hold == .invalid) && mark?.holdAt == localTime
-        let holdsOwnNotes = table == .savedItems && localTime != nil && dirty && unsendable
+        // A saved article that cannot be sent as it is now (its outgoing
+        // form too long or invalid) keeps its own notes exactly as they
+        // are, whatever the server's copy says, even where last-writer-wins
+        // would take the server's: that text never reached the server. Its
+        // other fields follow the merge rule (task 237 rework round 3:
+        // taking each remote version in piled them up in the note). Read
+        // from the row itself (round 4), never from the mark's hold, which
+        // a cycle broken before its push, or an edit made since, leaves
+        // out of date.
+        let holdsOwnNotes = table == .savedItems && localTime != nil && unsendable(table, row.id) != nil
         // One this phone never synced (a first upload) merges its notes
         // with the server's copy, never blanks them.
         let mergesNotes = table == .savedItems && localTime != nil && mark?.serverUpdatedAt == nil && !holdsOwnNotes
@@ -937,6 +967,7 @@ final class SyncEngine {
                 changed = local.mergeNotes(row.id, adding: theirs, at: nil)
             }
             marked().serverUpdatedAt = row.updatedAt
+            if holdsOwnNotes { holdAgain(table, row.id, marked()) }
             return changed
         }
         if local.matches(table, row) {
@@ -962,11 +993,30 @@ final class SyncEngine {
             let later = max(SyncTime.clamped(SyncTime.ms(now())), row.updatedAt + 1)
             if holdsOwnNotes {
                 local.setNotes(row.id, ownNotes, at: later)
+                // Held again at its new time, so a cycle that stops before
+                // its push still leaves it held and counted.
+                holdAgain(table, row.id, taken)
             } else {
                 local.mergeNotes(row.id, adding: ownNotes, at: later)
             }
         }
         return true
+    }
+
+    /// Why the row as it is now cannot be sent (`.tooLong`, `.invalid`), or
+    /// nil when it can.
+    private func unsendable(_ table: SyncTable, _ id: String) -> SyncHold? {
+        switch local.outgoing(table, id: id) {
+        case .row: nil
+        case .tooLong: .tooLong
+        case .invalid: .invalid
+        }
+    }
+
+    /// Holds a row at its current time when it still cannot be sent.
+    private func holdAgain(_ table: SyncTable, _ id: String, _ mark: SyncMark) {
+        guard let reason = unsendable(table, id), let time = local.liveTime(table, id: id) else { return }
+        hold(mark, reason, at: time)
     }
 
     /// After a full pull: synced rows the server no longer holds go, since
@@ -1113,12 +1163,22 @@ final class SyncEngine {
         limitNote = table
     }
 
-    private func save() {
-        guard context.hasChanges else { return }
+    /// Saves the context. False when the save failed and was rolled back.
+    @discardableResult
+    private func save() -> Bool {
+        guard context.hasChanges else { return true }
         do {
+            #if DEBUG
+            if savesToFail > 0 {
+                savesToFail -= 1
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            #endif
             try context.save()
+            return true
         } catch {
             context.rollback()
+            return false
         }
     }
 

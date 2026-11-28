@@ -205,7 +205,8 @@ final class SavedModel {
     /// full), and for anything else `previous` unchanged. So the result is
     /// always `typed` or holds all of `previous`. Compared by Unicode
     /// scalars, so a mark typed onto a letter never counts as replacing the
-    /// letter.
+    /// letter. Added text is trimmed only between its whole characters, and
+    /// only where nothing of it joins the old text's characters.
     nonisolated static func fittedNotes(_ typed: String, previous: String) -> String {
         func fits(_ text: String) -> Bool { text.utf16.count <= SyncCaps.savedNotes && text.count <= notesLimit }
         if fits(typed) { return typed }
@@ -221,14 +222,18 @@ final class SavedModel {
         // screen, an undo) would make everything between them look
         // replaced, so the note stays as it was.
         guard head + tail == old.count else { return previous }
-        let added = new[head..<(new.count - tail)]
-        func joined(_ count: Int) -> String {
-            var scalars = String.UnicodeScalarView()
-            scalars.append(contentsOf: old[..<head])
-            scalars.append(contentsOf: added.prefix(count))
-            scalars.append(contentsOf: old[(old.count - tail)...])
-            return String(scalars)
+        func text(_ scalars: some Sequence<Unicode.Scalar>) -> String {
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: scalars)
+            return String(view)
         }
+        let before = text(old[..<head])
+        let after = text(old[(old.count - tail)...])
+        // Cut only between whole characters of the added text (task 237
+        // rework round 4): half a flag, a dangling joiner or virama would
+        // join the old text after it.
+        let added = Array(text(new[head..<(new.count - tail)]))
+        func joined(_ count: Int) -> String { before + String(added.prefix(count)) + after }
         // The most of the added text that fits (more never fits better).
         var low = 0
         var high = added.count
@@ -236,7 +241,19 @@ final class SavedModel {
             let middle = (low + high + 1) / 2
             if fits(joined(middle)) { low = middle } else { high = middle - 1 }
         }
-        return joined(low)
+        // And whose characters are the old text's and the added ones'
+        // side by side, none joined across where they meet (a lone
+        // regional indicator would re-pair the old flags after it).
+        func characters(_ string: String) -> [[Unicode.Scalar]] { string.map { Array($0.unicodeScalars) } }
+        let beforeCharacters = characters(before)
+        let afterCharacters = characters(after)
+        let addedCharacters = added.map { Array($0.unicodeScalars) }
+        for count in stride(from: low, to: 0, by: -1) {
+            let result = joined(count)
+            let apart: [[Unicode.Scalar]] = beforeCharacters + addedCharacters[..<count] + afterCharacters
+            if characters(result) == apart { return result }
+        }
+        return previous
     }
 
     /// The line under the notes field, nil when there is room enough. It

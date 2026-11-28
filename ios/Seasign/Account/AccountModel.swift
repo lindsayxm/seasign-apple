@@ -119,7 +119,9 @@ final class AccountModel {
     /// the sign-in answer, before the token is kept: a different or unknown
     /// account wipes it), before anything else hears of it
     /// (`SyncEngine.forget`). Local data stays. Nothing to do with AI.
-    @ObservationIgnored var onSyncAccountChange: (@MainActor (SyncSessionChange) -> Void)?
+    /// Returns false when sync's wipe did not save (task 237 rework round
+    /// 4): a new session's token is then not kept.
+    @ObservationIgnored var onSyncAccountChange: (@MainActor (SyncSessionChange) -> Bool)?
     /// Sync (task 237): a link answered 200, so a 403 pause on sync may be
     /// over (`SyncEngine.subscriptionLinked`). Nothing to do with AI.
     @ObservationIgnored var onSubscriptionLinked: (@MainActor () -> Void)?
@@ -376,10 +378,11 @@ final class AccountModel {
             // Sync hears of the account before the token is kept (task 237
             // rework round 3): what it kept for another account is wiped
             // first, so no stop in between leaves this session beside it.
-            onSyncAccountChange?(.signedIn(account: account))
-            do {
-                try store.save(token)
-            } catch {
+            // A wipe that did not save (round 4) is a sign-in not saved:
+            // another account's marks and deletions may still be there.
+            let synced = onSyncAccountChange?(.signedIn(account: account)) ?? true
+            let kept = synced && (try? store.save(token)) != nil
+            guard kept else {
                 // Not kept, so not usable: the server's session is ended.
                 note = .notSaved
                 await auth.signOut(token)
@@ -564,7 +567,7 @@ final class AccountModel {
     /// `sync`: what sync is told. Sign-out and a 401 keep its state for this
     /// account (`.signedOut`); a revoke or a deletion wipes it (`.accountGone`).
     private func forgetAccount(_ sync: SyncSessionChange) {
-        onSyncAccountChange?(sync)
+        _ = onSyncAccountChange?(sync)
         appleUsers.delete()
         setLinkOwed(false)
         resetLinkWait()

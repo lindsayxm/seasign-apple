@@ -322,7 +322,7 @@ struct SeasignApp: App {
         sync.forgetIfSignedOut(account.sessionStatus)
         sync.onSessionEnded = { [weak account] in account?.sessionDidEnd() }
         sync.linkPending = { [weak account] in account?.isLinking ?? false }
-        account.onSyncAccountChange = { [weak sync] change in sync?.forget(change) }
+        account.onSyncAccountChange = { [weak sync] change in sync?.forget(change) ?? true }
         account.onSubscriptionLinked = { [weak sync] in sync?.subscriptionLinked() }
         let update: @MainActor (SubscriptionState) -> Void = { [weak account, weak sync] state in
             guard let account, let sync else { return }
