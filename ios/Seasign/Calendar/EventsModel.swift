@@ -293,18 +293,21 @@ final class EventsModel {
         await refresh()
     }
 
-    /// Sync changed the links in the store (task 237): read them again; a
-    /// link removed elsewhere leaves Today at once, a new one is read.
-    func linksChangedBySync() async {
-        guard !isFrozen else { return }
+    /// Sync changed the links in the store (task 237): read them again at
+    /// once (no removed row is held a moment longer); a link removed
+    /// elsewhere leaves Today at once. True when the set of links changed,
+    /// so the caller refreshes and a new one is read.
+    @discardableResult
+    func reloadLinksFromStore() -> Bool {
+        guard !isFrozen else { return false }
         let before = links.map(\.id)
         links = store.links()
         let after = links.map(\.id)
-        guard before != after else { return }
+        guard before != after else { return false }
         var next = links.isEmpty ? nil : snapshot
         for gone in Set(before).subtracting(after) { next = next?.removing(link: gone) }
         if next != snapshot { setSnapshot(next) }
-        await refresh()
+        return true
     }
 
     /// Removes a link and its events from Today at once, then refreshes.

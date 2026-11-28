@@ -51,11 +51,15 @@ struct SyncChanges: Equatable, Sendable {
 /// still being linked after a sign-in (the server would answer 403).
 ///
 /// ONE CYCLE. Settings: push what changed, pull all. Then each collection in
-/// turn: push what changed (at most `SeasignAPI` 100 rows and about 60 KB
-/// per push), then pull from the stored cursor to the end. So a quiet cycle
-/// is 5 requests. Requests are paced: after `unpacedRequests`, `pace`
-/// apart, and a cycle sends at most `maxRequestsPerCycle`. Far under the
-/// server's 120 a minute per address.
+/// turn: push what changed (at most 100 rows and about 60 KB per push), then
+/// pull from the stored cursor to the end. So a quiet cycle is 5 requests. A
+/// cycle started by a change made here covers only what has something to
+/// push (usually 2 requests: the push and the pull after it). Requests are
+/// paced: after `unpacedRequests` in a cycle, `pace` apart; a cycle sends at
+/// most `maxRequestsPerCycle`; and the engine never sends more than
+/// `maxRequestsPerMinute` (30) in any minute, waiting when it would. So two
+/// phones on one network stay at half the server's 120 a minute per
+/// address.
 ///
 /// FAILURES. 401: the session has ended (`onSessionEnded`, which goes to
 /// `AccountModel.sessionDidEnd`). 403: paused until a purchase is linked
@@ -63,7 +67,9 @@ struct SyncChanges: Equatable, Sendable {
 /// its wait. 503, 500, no answer: tried again after a wait doubling from
 /// `firstBackoff` to `longestBackoff`; a 503 on calendar links alone does not
 /// stop the other collections. 400 on a push: those rows are held (never
-/// resent unchanged); on a pull: that collection starts again from "0".
+/// resent unchanged; a refused push is split in halves until the one row
+/// the server refuses stands alone, so the others still go); on a pull: that
+/// collection starts again from "0".
 ///
 /// THE RULES the phone applies, mirroring the server's (`sync-store.ts`):
 /// - A row is "synced" once the server is known to hold it (`SyncMark`),
@@ -96,6 +102,10 @@ final class SyncEngine {
     static let unpacedRequests = 10
     static let pace: Duration = .seconds(2)
     static let maxRequestsPerCycle = 60
+    /// At most this many requests in any minute, across cycles: a quarter
+    /// of the server's 120 a minute per address, so two phones on one
+    /// network (and the app's other routes) stay far under it.
+    static let maxRequestsPerMinute = 30
     static let refusalWait: TimeInterval = 60 * 60
     static let firstBackoff: TimeInterval = 30
     static let longestBackoff: TimeInterval = 30 * 60
@@ -135,6 +145,11 @@ final class SyncEngine {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private(set) var running: Task<Void, Never>?
     @ObservationIgnored private var again = false
+    /// What the cycle asked for meanwhile covers: everything (true), or
+    /// only what changed here.
+    @ObservationIgnored private var againFull = false
+    /// When the requests of the last minute were sent.
+    @ObservationIgnored private var recentRequests: [Date] = []
     @ObservationIgnored private var followUp: Task<Void, Never>?
     @ObservationIgnored private var pushTimer: Task<Void, Never>?
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
@@ -152,6 +167,8 @@ final class SyncEngine {
 
     static let cursorKeyPrefix = "syncCursor."
     static let toldLimitKeyPrefix = "syncToldLimit."
+    /// A limit note not yet seen (kept across launches).
+    static let limitNoteKey = "syncLimitNote"
 
     init(
         context: ModelContext,
@@ -169,8 +186,9 @@ final class SyncEngine {
         self.now = now
         self.pushDelay = pushDelay
         self.sleep = sleep
+        limitNote = defaults.string(forKey: Self.limitNoteKey).flatMap(SyncTable.init(rawValue:))
         if observesSaves {
-            observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] _ in
+            observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: context, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.localChange() }
             }
         }
@@ -183,6 +201,8 @@ final class SyncEngine {
         guard value != permit else { return }
         permit = value
         if value == .allowed {
+            // A renewal the phone has seen itself ends a 403 pause too.
+            refusedUntil = nil
             kick()
         } else {
             generation += 1
@@ -202,7 +222,7 @@ final class SyncEngine {
         } else {
             pushTimer?.cancel()
             pushTimer = nil
-            if permit == .allowed, running == nil, hasLocalChanges() { kick() }
+            if permit == .allowed, running == nil, hasLocalChanges() { kick(full: false) }
             appActive = false
         }
     }
@@ -216,7 +236,7 @@ final class SyncEngine {
             await self?.sleep(delay)
             guard !Task.isCancelled, let self else { return }
             self.pushTimer = nil
-            if self.hasLocalChanges() { self.kick() }
+            if self.hasLocalChanges() { self.kick(full: false) }
         }
     }
 
@@ -228,11 +248,13 @@ final class SyncEngine {
     }
 
     /// Starts a cycle now if one may run; asks for one after the running
-    /// one otherwise.
-    func kick() {
+    /// one otherwise. `full` false (a change made here): only the settings
+    /// and collections with something to push are pushed and pulled.
+    func kick(full: Bool = true) {
         guard !isFrozen, permit == .allowed, appActive else { return }
         if running != nil {
             again = true
+            againFull = againFull || full
             return
         }
         let current = now()
@@ -240,30 +262,32 @@ final class SyncEngine {
         if let refusedUntil, current < refusedUntil { return }
         guard !linkPending() else { return }
         if let lastStart, current.timeIntervalSince(lastStart) < Self.minGap {
-            scheduleFollowUp(after: Self.minGap - current.timeIntervalSince(lastStart))
+            scheduleFollowUp(after: Self.minGap - current.timeIntervalSince(lastStart), full: full)
             return
         }
         lastStart = current
         isSyncing = true
         running = Task { [weak self] in
-            await self?.cycle()
+            await self?.cycle(full: full)
             guard let self else { return }
             self.running = nil
             self.isSyncing = false
             if self.again {
+                let wholeAgain = self.againFull
                 self.again = false
-                self.scheduleFollowUp(after: Self.minGap)
+                self.againFull = false
+                self.scheduleFollowUp(after: Self.minGap, full: wholeAgain)
             }
         }
     }
 
-    private func scheduleFollowUp(after seconds: TimeInterval) {
+    private func scheduleFollowUp(after seconds: TimeInterval, full: Bool = true) {
         followUp?.cancel()
         followUp = Task { [weak self] in
             await self?.sleep(.milliseconds(Int(max(seconds, 0) * 1000)))
             guard !Task.isCancelled, let self else { return }
             self.followUp = nil
-            self.kick()
+            self.kick(full: full)
         }
     }
 
@@ -295,6 +319,7 @@ final class SyncEngine {
     func forget() {
         generation += 1
         again = false
+        againFull = false
         running?.cancel()
         pushTimer?.cancel()
         followUp?.cancel()
@@ -304,6 +329,7 @@ final class SyncEngine {
             defaults.removeObject(forKey: Self.cursorKeyPrefix + table.rawValue)
             defaults.removeObject(forKey: Self.toldLimitKeyPrefix + table.rawValue)
         }
+        defaults.removeObject(forKey: Self.limitNoteKey)
         limitNote = nil
         retryAt = nil
         refusedUntil = nil
@@ -320,7 +346,10 @@ final class SyncEngine {
         if marks > 0 || cursors { forget() }
     }
 
+    /// The person saw the note: that collection's note is not shown again.
     func dismissLimitNote() {
+        if let limitNote { defaults.set(true, forKey: Self.toldLimitKeyPrefix + limitNote.rawValue) }
+        defaults.removeObject(forKey: Self.limitNoteKey)
         limitNote = nil
     }
 
@@ -328,19 +357,38 @@ final class SyncEngine {
 
     /// True when something synced changed here and is not held back.
     func hasLocalChanges() -> Bool {
+        let dirty = dirtyParts()
+        return dirty.settings || !dirty.tables.isEmpty
+    }
+
+    /// What has something to push: the settings, and which collections.
+    private func dirtyParts() -> (settings: Bool, tables: Set<SyncTable>) {
         let marks = marksByKey()
+        var settings = false
         for (key, setting) in local.settings() {
             let mark = marks[MarkKey(SyncMark.settingsTable, key.rawValue)]
-            if mark?.serverUpdatedAt != setting.updatedAt, mark?.holdAt != setting.updatedAt { return true }
+            if mark?.serverUpdatedAt != setting.updatedAt, mark?.holdAt != setting.updatedAt { settings = true }
         }
+        var tables = Set<SyncTable>()
         for table in SyncTable.allCases {
-            if (try? context.fetchCount(tombstoneDescriptor(table))) ?? 0 > 0 { return true }
+            if (try? context.fetchCount(tombstoneDescriptor(table))) ?? 0 > 0 {
+                tables.insert(table)
+                continue
+            }
             for (id, time) in local.liveTimes(table) {
                 let mark = marks[MarkKey(table.rawValue, id)]
-                if mark?.serverUpdatedAt != time, mark?.holdAt != time { return true }
+                if mark?.serverUpdatedAt != time, mark?.holdAt != time {
+                    tables.insert(table)
+                    break
+                }
             }
         }
-        return false
+        return (settings, tables)
+    }
+
+    /// The models re-read what a save just changed, before anything is awaited.
+    private func notify(_ changes: SyncChanges) {
+        if !changes.isEmpty { onApplied?(changes) }
     }
 
     // MARK: The cycle
@@ -351,17 +399,17 @@ final class SyncEngine {
         case cap
     }
 
-    private func cycle() async {
+    private func cycle(full: Bool) async {
         let gen = generation
         sentThisCycle = 0
-        var changes = SyncChanges()
         var stop: Stop?
         var calendarUnavailable = false
+        let dirty = full ? (settings: true, tables: Set(SyncTable.allCases)) : dirtyParts()
         do {
-            try await syncSettings(gen, &changes)
-            for table in SyncTable.cycleOrder {
+            if dirty.settings { try await syncSettings(gen) }
+            for table in SyncTable.cycleOrder where dirty.tables.contains(table) {
                 do {
-                    try await sync(table, gen, &changes)
+                    try await sync(table, gen)
                 } catch Stop.failed(.unavailable) where table == .calendarLinks {
                     // The calendar-link key may be missing on the server
                     // (503 sync_unavailable): the rest still syncs.
@@ -372,7 +420,6 @@ final class SyncEngine {
             stop = error
         } catch {}
         guard gen == generation else { return }
-        if !changes.isEmpty { onApplied?(changes) }
         let current = now()
         switch stop {
         case nil:
@@ -405,15 +452,23 @@ final class SyncEngine {
         retryAt = now().addingTimeInterval(wait)
     }
 
-    /// Before every request: the cap, the pace, and whether this cycle still
-    /// belongs to the current session.
+    /// Before every request: the cap, the pace, the budget of the last
+    /// minute, and whether this cycle still belongs to the current session.
     private func request(_ gen: Int) async throws {
         guard gen == generation, !Task.isCancelled else { throw Stop.superseded }
         guard sentThisCycle < Self.maxRequestsPerCycle else { throw Stop.cap }
         if sentThisCycle >= Self.unpacedRequests { await sleep(Self.pace) }
+        while true {
+            let current = now()
+            recentRequests.removeAll { current.timeIntervalSince($0) >= 60 }
+            guard recentRequests.count >= Self.maxRequestsPerMinute, let oldest = recentRequests.first else { break }
+            await sleep(.milliseconds(Int(max(60 - current.timeIntervalSince(oldest), 0.001) * 1000)))
+            guard gen == generation, !Task.isCancelled else { throw Stop.superseded }
+        }
         guard gen == generation, !Task.isCancelled else { throw Stop.superseded }
         sentThisCycle += 1
         requestsSent += 1
+        recentRequests.append(now())
     }
 
     private func checkGeneration(_ gen: Int) throws {
@@ -422,7 +477,7 @@ final class SyncEngine {
 
     // MARK: Settings
 
-    private func syncSettings(_ gen: Int, _ changes: inout SyncChanges) async throws {
+    private func syncSettings(_ gen: Int) async throws {
         let marks = marksByKey()
         let mine = local.settings()
         var outgoing: [SyncSettingKey: SyncSetting] = [:]
@@ -464,6 +519,7 @@ final class SyncEngine {
             return
         }
         let current = local.settings()
+        var zipChanged = false
         for (key, setting) in theirs {
             let mark = ensureMark(SyncMark.settingsTable, key.rawValue)
             let mine = current[key]?.updatedAt ?? SyncTime.starter
@@ -474,24 +530,25 @@ final class SyncEngine {
             }
             if current[key]?.value != setting.value || mine != setting.updatedAt {
                 guard local.take(key, setting) else { continue }
-                if key == .zip, current[key]?.value != setting.value { changes.zip = true }
+                if key == .zip, current[key]?.value != setting.value { zipChanged = true }
             }
             mark.serverUpdatedAt = setting.updatedAt
             clearHold(mark)
         }
         save()
+        if zipChanged { notify(SyncChanges(zip: true)) }
     }
 
     // MARK: Collections
 
-    private func sync(_ table: SyncTable, _ gen: Int, _ changes: inout SyncChanges) async throws {
+    private func sync(_ table: SyncTable, _ gen: Int) async throws {
         var stale = Set<String>()
         var roomMade = false
         try await push(table, gen, &stale, &roomMade)
 
         // A stale answer whose newer row the pull below does not bring is
         // settled by a full pull next time (`fullPullKey`).
-        let returned = try await pull(table, gen, &changes, &roomMade)
+        let returned = try await pull(table, gen, &roomMade)
         if !stale.subtracting(returned).isEmpty {
             defaults.set("0", forKey: Self.cursorKeyPrefix + table.rawValue)
         }
@@ -523,9 +580,14 @@ final class SyncEngine {
             }
             rows.append(SyncRow(id: tombstone.rowID, updatedAt: SyncTime.clamped(tombstone.deletedAt), deleted: true))
         }
+        // Text cleaned for the push is now what is stored: shown so at once.
+        let wroteBack = local.hasChangedRows(table)
         save()
+        if wroteBack { notify(SyncChanges(tables: [table])) }
 
-        for batch in Self.batches(rows) {
+        var queue = Self.batches(rows)
+        while !queue.isEmpty {
+            let batch = queue.removeFirst()
             try await request(gen)
             let answer = await transport.push(table, rows: batch)
             try checkGeneration(gen)
@@ -556,8 +618,14 @@ final class SyncEngine {
                         }
                     }
                 }
+            case .failure(.invalidRequest) where batch.count > 1:
+                // One row the server refuses spoils the whole push: halves
+                // are sent apart until it stands alone (about 2 log2(n)
+                // more requests), so the others still go.
+                let half = batch.count / 2
+                queue.insert(contentsOf: [Array(batch[..<half]), Array(batch[half...])], at: 0)
             case .failure(.invalidRequest):
-                // Never sent again unchanged: live rows are held, deletions dropped.
+                // Never sent again unchanged: a live row is held, a deletion dropped.
                 for row in batch {
                     if row.deleted {
                         for tombstone in SyncLedger.tombstones(table, row.id, in: context) { context.delete(tombstone) }
@@ -574,7 +642,7 @@ final class SyncEngine {
     }
 
     /// Pulls `table` from its cursor to the end. Returns the IDs returned.
-    private func pull(_ table: SyncTable, _ gen: Int, _ changes: inout SyncChanges, _ roomMade: inout Bool) async throws -> Set<String> {
+    private func pull(_ table: SyncTable, _ gen: Int, _ roomMade: inout Bool) async throws -> Set<String> {
         let key = Self.cursorKeyPrefix + table.rawValue
         var cursor = defaults.string(forKey: key) ?? "0"
         var full = cursor == "0"
@@ -609,11 +677,14 @@ final class SyncEngine {
                 defaults.set("0", forKey: key)
                 continue
             }
+            var changed = false
             for row in page.rows {
                 returned.insert(row.id)
-                if apply(table, row, &state, &roomMade) { changes.tables.insert(table) }
+                if apply(table, row, &state, &roomMade) { changed = true }
             }
             save()
+            // Before anything is awaited again: no model holds a removed row.
+            if changed { notify(SyncChanges(tables: [table])) }
             cursor = page.cursor
             // Mid-way through a full pull nothing is stored: cut short, it
             // starts again from "0", so the removal below is never skipped.
@@ -621,8 +692,9 @@ final class SyncEngine {
             if !page.more { break }
         }
         if full {
-            if dropUnreturned(table, returned) { changes.tables.insert(table) }
+            let dropped = dropUnreturned(table, returned)
             save()
+            if dropped { notify(SyncChanges(tables: [table])) }
             defaults.set(cursor, forKey: key)
         }
         return returned
@@ -795,10 +867,11 @@ final class SyncEngine {
         return FetchDescriptor<SyncTombstone>(predicate: #Predicate { $0.table == name })
     }
 
+    /// Shown until the person dismisses it (kept across launches), once per
+    /// collection.
     private func tellLimit(_ table: SyncTable) {
-        let key = Self.toldLimitKeyPrefix + table.rawValue
-        guard !defaults.bool(forKey: key) else { return }
-        defaults.set(true, forKey: key)
+        guard !defaults.bool(forKey: Self.toldLimitKeyPrefix + table.rawValue), limitNote == nil else { return }
+        defaults.set(table.rawValue, forKey: Self.limitNoteKey)
         limitNote = table
     }
 

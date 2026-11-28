@@ -35,12 +35,12 @@ final class SyncTestPhone {
     var sessionEnded = 0
     var applied: [SyncChanges] = []
 
-    init(server: SyncFakeServer, clock: SyncTestClock, seeded: Bool = true) throws {
+    init(server: SyncFakeServer, clock: SyncTestClock, seeded: Bool = true, observesSaves: Bool = false, defaults given: UserDefaults? = nil) throws {
         self.clock = clock
         container = try SeasignSchema.inMemoryContainer()
         context = container.mainContext
         if seeded { StarterContent.seed(context, now: clock.now) }
-        defaults = UserDefaults(suiteName: "sync-tests-\(UUID().uuidString)")!
+        defaults = given ?? UserDefaults(suiteName: "sync-tests-\(UUID().uuidString)")!
         session = InMemorySessionTokenStore(SessionToken(SyncFakeServer.token))
         let api = SeasignAPI(serverURL: URL(string: "https://sync.test")!, transport: server, keyNeedsHTTPS: true, session: session)
         engine = SyncEngine(
@@ -50,7 +50,7 @@ final class SyncTestPhone {
             now: { [clock] in clock.now },
             pushDelay: .milliseconds(10),
             sleep: { [clock] duration in clock.advance(duration) },
-            observesSaves: false
+            observesSaves: observesSaves
         )
         engine.onSessionEnded = { [weak self] in self?.sessionEnded += 1 }
         engine.onApplied = { [weak self] in self?.applied.append($0) }
@@ -527,6 +527,100 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
 
     // Failures
 
+    /// One row the server refuses for a reason the phone does not check:
+    /// the push is split until it stands alone; the others go.
+    @Test func aRefusedRowIsIsolatedAndTheOthersGo() async throws {
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let items = (0..<8).map { phone.addItem("Item \($0)") }
+        let bad = items[5]
+        server.refusedIDs = [SyncIDs.wire(bad.id)]
+        await phone.sync()
+        #expect(server.live(.listItems).count == 7)
+        #expect(phone.marks().first { $0.rowID == SyncIDs.wire(bad.id) }?.hold == .refused)
+        #expect(phone.marks().filter { $0.hold == .refused }.count == 1)
+        #expect(server.pushes(SyncFakeServer.path(.listItems)).count <= 1 + 2 * 3)
+    }
+
+    /// Never more than 30 requests in any minute, however much there is to send.
+    @Test func neverMoreThanThirtyRequestsAMinute() async throws {
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let times = TimesBox()
+        server.onRequest = { [clock] in times.add(clock.now) }
+        let notes = String(repeating: "\u{6f22}", count: 3900)
+        for i in 0..<80 {
+            let item = SavedItem(ReadingItem(link: "https://news.example.com/\(i)", title: "T", source: "S", published: clock.now, dateSource: .published, excerpt: nil, category: "C"), notes: notes, savedAt: clock.now)
+            phone.context.insert(item)
+        }
+        try phone.context.save()
+        await phone.sync()
+        #expect(server.live(.savedItems).count == 80)
+        let all = times.all
+        #expect(all.count > 30)
+        for start in all {
+            #expect(all.filter { $0 >= start && $0.timeIntervalSince(start) < 60 }.count <= SyncEngine.maxRequestsPerMinute)
+        }
+    }
+
+    /// A change made here pushes and pulls only what changed.
+    @Test func aChangeHereSendsOnlyItsCollection() async throws {
+        let phone = try SyncTestPhone(server: server, clock: clock)
+        await phone.sync()
+        server.clearRequests()
+        _ = phone.addItem("Oat milk", .get)
+        clock.advance(10)
+        phone.engine.kick(full: false)
+        await phone.engine.idle()
+        #expect(server.requests.map(\.path) == [SyncFakeServer.path(.listItems), SyncFakeServer.path(.listItems)])
+    }
+
+    /// The real save notification starts a push (the app's trigger).
+    @Test func aSaveStartsAPushOnItsOwn() async throws {
+        let phone = try SyncTestPhone(server: server, clock: clock, observesSaves: true)
+        await phone.sync()
+        server.clearRequests()
+        _ = phone.addItem("Saved, then pushed")
+        for _ in 0..<200 {
+            if !server.pushes(SyncFakeServer.path(.listItems)).isEmpty { break }
+            await Task.yield()
+            await phone.engine.idle()
+        }
+        #expect(server.live(.listItems).values.contains { $0.values["title"] as? String == "Saved, then pushed" })
+    }
+
+    /// The limit note stays until it is seen, across a relaunch.
+    @Test func theLimitNoteOutlivesARelaunchUntilSeen() async throws {
+        for i in 0..<SyncTable.sites.serverCap {
+            let url = "https://s\(i).example.com/"
+            server.write(.sites, ["id": SyncIDs.wire(SyncIDs.site(url: url)), "updatedAt": ms(clock.now), "url": url, "title": "S", "category": "C", "mode": "links", "feedUrl": NSNull(), "createdAt": ms(clock.now)])
+        }
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        #expect(FeedStore(context: phone.context).insert(Site(url: "https://mine.example.com/", title: "M", category: "C", mode: .links, feedUrl: nil, createdAt: clock.now)))
+        await phone.sync()
+        #expect(phone.engine.limitNote == .sites)
+        let relaunched = try SyncTestPhone(server: server, clock: clock, seeded: false, defaults: phone.defaults)
+        #expect(relaunched.engine.limitNote == .sites)
+        relaunched.engine.dismissLimitNote()
+        let again = try SyncTestPhone(server: server, clock: clock, seeded: false, defaults: phone.defaults)
+        #expect(again.engine.limitNote == nil)
+    }
+
+    /// A phone whose clock runs ahead of the server's: the server keeps its
+    /// own time, the phone takes it back, and the next cycle is quiet.
+    @Test func aPhoneAheadOfTheServerSettlesAndGoesQuiet() async throws {
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let item = phone.addItem("From the future")
+        item.updatedAt = SyncTime.date(server.now + 3_600_000)
+        try phone.context.save()
+        await phone.sync()
+        #expect(server.live(.listItems)[SyncIDs.wire(item.id)]?.updatedAt == server.now)
+        #expect(SyncTime.ms(item.updatedAt) == server.now)
+        #expect(!phone.engine.hasLocalChanges())
+        server.clearRequests()
+        clock.advance(120)
+        await phone.sync()
+        #expect(server.requests.allSatisfy { $0.method == .get })
+    }
+
     @Test func a400IsNeverResentUnchanged() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let item = phone.addItem("Refused")
@@ -565,6 +659,10 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         // The server kept the rows.
         #expect(server.live(.listItems).count == rowsBefore)
 
+        // The phone's own read going lapsed, then Subscribed, ends the pause too.
+        phone.engine.setPermit(.allowed)
+        #expect(phone.engine.refusedUntil == nil)
+        phone.engine.setPermit(.paused)
         // Renewal: the read lands Subscribed and the purchase is linked.
         server.entitled = true
         phone.engine.setPermit(.allowed)
@@ -753,6 +851,47 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(harness.account.note == .sessionEnded)
     }
 
+    /// Rows removed by a pull leave the models on screen before the engine
+    /// sends its next request (SwiftData traps on reading a deleted row).
+    @Test func noModelHoldsARemovedRowWhileTheCycleGoesOn() async throws {
+        let harness = AccountHarness(.ai, token: SessionToken("wiring-session-not-real-4444"))
+        let other = try SyncTestPhone(server: server, clock: clock)
+        let item = other.addItem("Doomed item")
+        #expect(FeedStore(context: other.context).insert(Site(url: "https://doomed.example.com/", title: "D", category: "C", mode: .links, feedUrl: nil, createdAt: clock.now)))
+        _ = EventsStore(context: other.context).insert(CalendarLink(name: "Doomed", url: "https://cal.example.com/d.ics", createdAt: clock.now))
+        await other.sync()
+
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let shown = models(phone.context)
+        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: shown)
+        await phone.sync()
+        #expect(shown.lists.items.contains { $0.id == item.id })
+        #expect(shown.feed.sites.count == 4)
+        #expect(shown.events.links.count == 1)
+
+        clock.advance(5)
+        other.lists.delete(item)
+        let site = try #require(other.sites().first { $0.url == "https://doomed.example.com/" })
+        #expect(FeedStore(context: other.context).delete(site))
+        let link = try #require(other.links().first)
+        #expect(EventsStore(context: other.context).delete(link))
+        await other.sync()
+
+        let held = HeldCheck()
+        server.onRequest = { @MainActor in
+            held.record(lists: shown.lists.items.contains { $0.isDeleted || $0.modelContext == nil },
+                        sites: shown.feed.sites.contains { $0.isDeleted || $0.modelContext == nil },
+                        links: shown.events.links.contains { $0.isDeleted || $0.modelContext == nil })
+        }
+        await phone.sync()
+        server.onRequest = nil
+        #expect(!held.sawDeleted)
+        #expect(held.checks > 0)
+        #expect(!shown.lists.items.contains { $0.id == item.id })
+        #expect(shown.feed.sites.count == 3)
+        #expect(shown.events.links.isEmpty)
+    }
+
     @Test func pulledRowsReachTheModelsOnScreen() async throws {
         let harness = AccountHarness(.ai, token: SessionToken("wiring-session-not-real-3333"))
         let phone = try SyncTestPhone(server: server, clock: clock)
@@ -772,5 +911,50 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         phone.engine.forgetIfSignedOut(.absent)
         #expect(phone.marks().isEmpty)
         #expect(phone.cursor(.sites) == nil)
+    }
+}
+
+final class TimesBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var times: [Date] = []
+    func add(_ date: Date) { lock.withLock { times.append(date) } }
+    var all: [Date] { lock.withLock { times } }
+}
+
+@MainActor
+final class HeldCheck {
+    private(set) var checks = 0
+    private(set) var sawDeleted = false
+    func record(lists: Bool, sites: Bool, links: Bool) {
+        checks += 1
+        if lists || sites || links { sawDeleted = true }
+    }
+}
+
+/// The two keys the server needs present even when null, as they leave the
+/// phone through the real URLSession (task 237): a links-mode site's
+/// `feedUrl` and a setting's `value`.
+@Suite(.serialized) struct SyncExplicitNullsOverURLSessionTests {
+    @Test func feedUrlAndValueGoAsNull() async throws {
+        let server = try await LocalHTTPServer(answering: .init(
+            status: 200, reason: "OK", headers: [("Content-Type", "application/json")],
+            body: Data(#"{"results":[]}"#.utf8)
+        ))
+        defer { server.stop() }
+        let api = SeasignAPI(serverURL: server.url, keyNeedsHTTPS: false, session: InMemorySessionTokenStore(SessionToken(SyncFakeServer.token)))
+        let url = "https://lakes.example.com/"
+        _ = await api.push(.sites, rows: [SyncRow(id: SyncIDs.wire(SyncIDs.site(url: url)), updatedAt: SyncTime.starter, fields: [
+            "url": .text(url), "title": .text("Lakes"), "category": .text("Sci"), "mode": .text("links"), "feedUrl": .null, "createdAt": .int(SyncTime.starter),
+        ])])
+        _ = await api.pushSettings([.hudHue: SyncSetting(value: .null, updatedAt: SyncTime.starter)])
+        let requests = server.requests
+        #expect(requests.count == 2)
+        let site = try #require(try JSONSerialization.jsonObject(with: requests[0].body) as? [String: Any])
+        let row = try #require((site["rows"] as? [[String: Any]])?.first)
+        #expect(row["feedUrl"] is NSNull)
+        #expect(requests[0].header("content-length") == String(requests[0].body.count))
+        let settings = try #require(try JSONSerialization.jsonObject(with: requests[1].body) as? [String: Any])
+        #expect((settings["hudHue"] as? [String: Any])?["value"] is NSNull)
+        #expect(requests[1].header("authorization") == "Bearer " + SyncFakeServer.token)
     }
 }

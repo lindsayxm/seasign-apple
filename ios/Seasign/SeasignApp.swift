@@ -327,12 +327,22 @@ struct SeasignApp: App {
             update(subscription.access.state)
         }
         update(subscription.access.state)
+        // Called right after each save that changed synced rows, before the
+        // engine awaits anything: the models drop removed rows in the same
+        // main-actor turn; only the network refreshes run later.
         sync.onApplied = { changes in
             if changes.tables.contains(.listItems) { models.lists.reloadFromStore() }
             if changes.tables.contains(.savedItems) { models.saved.reloadFromStore() }
-            if changes.tables.contains(.sites) { Task { await models.feed.sitesChangedBySync() } }
-            if changes.tables.contains(.calendarLinks) { Task { await models.events.linksChangedBySync() } }
-            if changes.zip { Task { await models.today.zipChangedBySync() } }
+            if changes.tables.contains(.sites) {
+                models.feed.reloadSitesFromStore()
+                Task { await models.feed.refresh() }
+            }
+            if changes.tables.contains(.calendarLinks), models.events.reloadLinksFromStore() {
+                Task { await models.events.refresh() }
+            }
+            if changes.zip, models.today.reloadZipFromStore() {
+                Task { await models.today.refresh() }
+            }
         }
     }
 

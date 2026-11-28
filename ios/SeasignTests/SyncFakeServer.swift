@@ -102,6 +102,21 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         lock.withLock { queued.append((path, status, retryAfter, skipping)) }
     }
 
+    /// A push holding any of these IDs is a 400 (a row the real server
+    /// would refuse for a reason the phone does not check).
+    var refusedIDs: Set<String> {
+        get { lock.withLock { refused } }
+        set { lock.withLock { refused = newValue } }
+    }
+    private var refused: Set<String> = []
+
+    /// Called as each request arrives, before it is answered (outside the lock).
+    var onRequest: (@Sendable () async -> Void)? {
+        get { lock.withLock { hook } }
+        set { lock.withLock { hook = newValue } }
+    }
+    private var hook: (@Sendable () async -> Void)?
+
     /// Another account: nothing stored.
     func wipeAccount() {
         lock.withLock {
@@ -195,6 +210,7 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
     func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
         var data = Data()
         if let body { data = try await Data(collecting: body, upTo: 1 << 22) }
+        if let hook = onRequest { await hook() }
         let full = request.path ?? ""
         let parts = full.split(separator: "?", maxSplits: 1).map(String.init)
         let path = parts.first ?? ""
@@ -251,7 +267,8 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
               (1...100).contains(list.count),
               list.count == (object["rows"] as? [Any])?.count,
               Set(list.compactMap { ($0["id"] as? String)?.lowercased() }).count == list.count,
-              list.allSatisfy({ valid($0, path: path) })
+              list.allSatisfy({ valid($0, path: path) }),
+              !list.contains(where: { refused.contains((($0["id"] as? String) ?? "").lowercased()) })
         else { return (400, error("invalid_request"), nil) }
         let outcomes = merge(path, list)
         let results = zip(list, outcomes).map { row, outcome in ["id": (row["id"] as! String).lowercased(), "outcome": outcome] }

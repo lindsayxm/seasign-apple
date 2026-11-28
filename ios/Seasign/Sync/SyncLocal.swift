@@ -207,6 +207,18 @@ struct SyncLocal {
         }
     }
 
+    /// True when rows of `table` have unsaved changes (text cleaned for a push).
+    func hasChangedRows(_ table: SyncTable) -> Bool {
+        context.changedModelsArray.contains { model in
+            switch table {
+            case .calendarLinks: model is CalendarLink
+            case .sites: model is Site
+            case .savedItems: model is SavedItem
+            case .listItems: model is ListItem
+            }
+        }
+    }
+
     // MARK: Settings
 
     /// Each synced setting as this phone holds it, with the time of its
