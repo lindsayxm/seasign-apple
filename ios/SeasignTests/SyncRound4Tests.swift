@@ -120,7 +120,8 @@ private let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}"
         let store = try readOnly(files)
         let b = try SyncTestPhone(server: serverB, clock: clock, seeded: false, defaults: defaults, store: store)
         for _ in 0..<2 {
-            b.engine.forget(.signedIn(account: "user-b"))
+            #expect(!b.engine.forget(.signedIn(account: "user-b")))
+            #expect(!b.context.hasChanges, "the failed wipe left changes pending")
             await b.sync()
             #expect(serverB.requests.isEmpty, "\(serverB.requests.count) requests sent to B after a wipe that did not save")
         }
@@ -188,6 +189,14 @@ private let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}"
         #expect(harness.account.note == .notSaved)
         await phone.sync()
         #expect(server.requests.isEmpty, "\(server.requests.count) requests sent after a wipe that did not save")
+        // Nothing of the failed wipe is left pending: an ordinary save
+        // after it never stores owner B beside A's deletions (a relaunch
+        // would then continue them under B).
+        #expect(!phone.context.hasChanges)
+        _ = phone.addItem("After the failed wipe")
+        let fresh = ModelContext(phone.container)
+        #expect(try fresh.fetch(FetchDescriptor<SyncOwner>()).map(\.account) == ["user-a"])
+        #expect(try fresh.fetchCount(FetchDescriptor<SyncTombstone>()) == 2)
 
         await harness.account.signIn()
         #expect(harness.memory.stored != nil)
