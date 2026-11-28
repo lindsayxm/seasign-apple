@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-11-27T19:42:18Z
-updated: 2026-11-27T19:42:18Z
+updated: 2026-11-28T01:22:57Z
 ---
 
 ## Goal
@@ -29,3 +29,4 @@ From task 225's review (passed; all low). (1) morning-refresh.ts 141-142 and 233
 ## Log
 
 - 2026-11-27T19:42:18Z [lead] created (backlog)
+- 2026-11-28T01:22:57Z [lead] Lead, from task 237's review: the sync hidden-character rule (api/src/routes/sync.ts) refuses LRM, RLM and ALM (U+200E, U+200F, U+061C), which legitimate mixed Hebrew/Arabic text uses; allow them in text fields (not URLs), in step with the phone's SyncText copy. Also: the same calendar link pasted on two phones becomes two rows and its events show twice; consider a stable ID for calendar links (a keyed hash of the link, never the link itself).
