@@ -580,7 +580,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         }
     }
 
-    /// A change made here pushes and pulls only what changed.
+    /// A change made here pushes and pulls only what changed (round 3: the
+    /// push the server applied is followed by one more pull).
     @Test func aChangeHereSendsOnlyItsCollection() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock)
         await phone.sync()
@@ -589,7 +590,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         clock.advance(10)
         phone.engine.kick(full: false)
         await phone.engine.idle()
-        #expect(server.requests.map(\.path) == [SyncFakeServer.path(.listItems), SyncFakeServer.path(.listItems)])
+        #expect(server.requests.map(\.path) == Array(repeating: SyncFakeServer.path(.listItems), count: 3))
+        #expect(server.requests.map(\.method) == [.get, .post, .get])
     }
 
     /// The real save notification starts a push (the app's trigger).
@@ -850,16 +852,17 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         _ = await harness.subscription.refresh()
         #expect(phone.engine.permit == .allowed)
 
-        // Sync's marks exist; signing out wipes them, keeps the rows, pauses
-        // sync, and Google push's own hook still hears of it.
+        // Sync's marks exist; signing out keeps them for this account (round
+        // 3) and the rows, pauses sync, and Google push's own hook still
+        // hears of it.
         await phone.sync()
         #expect(!phone.marks().isEmpty)
         let rows = phone.items().count
         await harness.account.signOut()
         #expect(googleSaw.contains(.absent))
         #expect(phone.engine.permit == .paused)
-        #expect(phone.marks().isEmpty)
-        #expect(phone.cursor(.listItems) == nil)
+        #expect(!phone.marks().isEmpty)
+        #expect(phone.cursor(.listItems) != nil)
         #expect(phone.items().count == rows)
     }
 

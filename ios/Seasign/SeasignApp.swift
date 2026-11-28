@@ -308,10 +308,12 @@ struct SeasignApp: App {
     /// Subscribed (either tier) and signed in, paused while free, lapsed or
     /// signed out, held otherwise (`SyncPermit.from`). The account's own
     /// `onSessionStatusChange` (Google push's, task 238) is kept and called
-    /// first. A session that ends or starts wipes what sync knew about the
-    /// server; a 401 on a sync request ends the session through the account;
-    /// pending deletions go when a session ends (and at a sign-in after an
-    /// earlier session: `SyncEngine.forget`);
+    /// first. What sync knew about the server, pending deletions included,
+    /// is kept for the account at a sign-out or a 401 and continued at a
+    /// sign-in to that same account; a sign-in to another (or an unknown)
+    /// account, a revoke or an account deletion wipes it
+    /// (`SyncEngine.forget`); a 401 on a sync request ends the session
+    /// through the account;
     /// a link answered 200 ends a 403 pause; nothing starts while a link is
     /// under way. Nothing here touches AI search. The engine sends nothing
     /// until Today's active scene says the app is in the foreground.

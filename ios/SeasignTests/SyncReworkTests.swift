@@ -649,7 +649,9 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         await phone.sync()
         server.onRequest = nil
         #expect(!phone.listTitles().contains("From the account"))
-        #expect(phone.marks().isEmpty)
+        // Round 3: sign-out keeps the marks made before it (the settings'
+        // here); the answer that came after it added none.
+        #expect(!phone.marks().contains { $0.table == SyncTable.listItems.rawValue })
         #expect(phone.cursor(.listItems) == nil)
     }
 

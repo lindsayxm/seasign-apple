@@ -6,9 +6,12 @@ import SwiftData
 /// `SyncTable` raw value, or `SyncMark.settingsTable` for a setting, whose
 /// `rowID` is the setting's key.
 ///
-/// Wiped (every row deleted) whenever a session ends or a new one starts,
-/// so a later sign-in, maybe to another account, uploads everything again
-/// and a full pull can never drop a row because of an old account's marks.
+/// Kept at sign-out and at a 401 for the account in `SyncOwner`, so a
+/// sign-in to that same account continues with them; wiped (every row
+/// deleted) at a sign-in to another account or to one not known, at an
+/// account deletion and at a Sign in with Apple revoke, so that sign-in
+/// uploads everything again and a full pull can never drop a row because
+/// of another account's marks (task 237 rework round 3).
 @Model
 final class SyncMark {
     var table: String
@@ -56,9 +59,12 @@ enum SyncHold: String, Sendable {
 }
 
 /// A row deleted on this phone whose deletion the server has not taken yet
-/// (task 237). User store. Deleted once a push of it is answered; dropped,
-/// unsent, when a session ends (task 237 rework: a deletion made here never
-/// reaches the next account) and at a sign-in after an earlier session.
+/// (task 237). User store. Deleted once a push of it is answered. Kept, like
+/// the marks, for the account in `SyncOwner` across a sign-out or a 401, so
+/// a deletion made while signed out reaches that account at its next
+/// sign-in; dropped, unsent, at a sign-in to another (or an unknown)
+/// account after an earlier session, at an account deletion and at a
+/// revoke, so a deletion made here never reaches another account.
 @Model
 final class SyncTombstone {
     /// A `SyncTable` raw value.
@@ -76,6 +82,24 @@ final class SyncTombstone {
         self.table = table
         self.rowID = rowID
         self.deletedAt = deletedAt
+    }
+}
+
+/// The account the sync state in this store (the marks, the pending
+/// deletions, and the cursors kept beside them) belongs to: its user ID as
+/// the server's sign-in answer gave it (task 237 rework round 3). At most
+/// one row; none when that is not known (no sign-in yet, a session from
+/// before this was kept, an answer that named no user), and then the next
+/// sign-in wipes the state as for another account. User store, saved in
+/// the same save as the wipe it goes with.
+@Model
+final class SyncOwner {
+    var account: String
+    var since: Date
+
+    init(account: String, since: Date) {
+        self.account = account
+        self.since = since
     }
 }
 

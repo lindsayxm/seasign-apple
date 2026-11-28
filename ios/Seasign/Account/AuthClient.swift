@@ -80,7 +80,7 @@ struct AuthClient: Sendable {
         switch response.status.code {
         case 200:
             guard let value = response.headerFields[Self.tokenHeader], let token = SessionToken(value) else { return .noAnswer }
-            return .signedIn(token, account: nil)
+            return .signedIn(token, account: await Self.userID(responseBody))
         case 401:
             return await Self.errorCode(responseBody) == "token_used" ? .tokenUsed : .rejected
         case 429:
@@ -108,6 +108,18 @@ struct AuthClient: Sendable {
         } catch {
             return false
         }
+    }
+
+    /// The account's user ID in a sign-in's 200 (`user.id`, Better Auth's
+    /// body, passed on by the API unchanged), or nil. Only that field is
+    /// read; the body's own `token` is never used or kept.
+    private static func userID(_ body: HTTPBody?) async -> String? {
+        guard let body, let data = try? await Data(collecting: body, upTo: 64 * 1024),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let user = object["user"] as? [String: Any],
+              let id = user["id"] as? String, !id.isEmpty, id.count <= 256
+        else { return nil }
+        return id
     }
 
     /// The `error` field of a small JSON error body, or nil.

@@ -152,11 +152,13 @@ enum SeasignSchema {
     /// the followed sites, the saved articles with their notes, the day's AI
     /// search count, the Google connection state with the chosen Google
     /// calendars (deleted only when the user disconnects Google), sync's
-    /// bookkeeping (task 237: marks and pending deletions) and the done marks
+    /// bookkeeping (task 237: marks, pending deletions and the account they
+    /// belong to) and the done marks
     /// of one-time launch migrations. Never deleted by the app otherwise.
     static let userModels: [any PersistentModel.Type] = [
         Settings.self, ListItem.self, CalendarLink.self, Site.self, SavedItem.self, SearchCount.self,
         GoogleAccount.self, GoogleCalendarChoice.self, SyncMark.self, SyncTombstone.self, StoreMigration.self,
+        SyncOwner.self,
     ]
     /// Copies of what the API returned. Safe to throw away.
     static let cacheModels: [any PersistentModel.Type] = [

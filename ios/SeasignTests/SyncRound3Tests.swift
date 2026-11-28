@@ -493,6 +493,47 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
         #expect(phone.cursor(.listItems) == nil)
     }
 
+    /// The store as 6972fbb left it (every model of today but `SyncOwner`),
+    /// on real files: it opens with `SyncOwner` added, every row kept and no
+    /// owner, so the first sign-in after the update wipes as for an unknown
+    /// account, and the owner it names is saved and read back.
+    @Test func aStoreFromBeforeOwnersOpensAndItsFirstSignInWipes() async throws {
+        let files = try TemporaryStore()
+        defer { files.remove() }
+        let itemID = UUID()
+        do {
+            let user = SeasignSchema.userModels.filter { ObjectIdentifier($0) != ObjectIdentifier(SyncOwner.self) }
+            #expect(user.count == SeasignSchema.userModels.count - 1)
+            let old = try ModelContainer(
+                for: Schema(user + SeasignSchema.cacheModels),
+                configurations: [
+                    ModelConfiguration("user", schema: Schema(user), url: files.files.user),
+                    ModelConfiguration("cache", schema: Schema(SeasignSchema.cacheModels), url: files.files.cache),
+                ]
+            )
+            let context = ModelContext(old)
+            context.insert(ListItem(id: itemID, kind: .todo, title: "Before owners", createdAt: clock.now))
+            let mark = SyncMark(table: SyncTable.listItems.rawValue, rowID: SyncIDs.wire(itemID))
+            mark.serverUpdatedAt = ms(clock.now)
+            context.insert(mark)
+            context.insert(SyncTombstone(table: SyncTable.sites.rawValue, rowID: SyncIDs.wire(UUID()), deletedAt: ms(clock.now)))
+            context.insert(StoreMigration(name: SyncRekey.onceName, doneAt: clock.now))
+            try context.save()
+        }
+        let opened = try StarterContent.open(files.files, now: clock.now)
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false, store: opened.container)
+        #expect(phone.items().contains { $0.id == itemID })
+        #expect(phone.marks().count == 1)
+        #expect(phone.tombstones().count == 1)
+        #expect(try phone.context.fetchCount(FetchDescriptor<SyncOwner>()) == 0)
+        phone.engine.forgetIfSignedOut(.present)
+        phone.engine.forget(.signedIn(account: "user-a"))
+        #expect(phone.marks().isEmpty)
+        #expect(phone.tombstones().isEmpty)
+        let reopened = try StarterContent.open(files.files, now: clock.now)
+        #expect(try ModelContext(reopened.container).fetch(FetchDescriptor<SyncOwner>()).map(\.account) == ["user-a"])
+    }
+
     /// The sign-in answer names the account (`user.id` in the body).
     @Test func theSignInAnswerNamesTheAccount() async throws {
         let stub = AccountStub()

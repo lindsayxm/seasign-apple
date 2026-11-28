@@ -221,8 +221,8 @@ final class SyncEngine {
     /// A limit note not yet seen (kept across launches).
     static let limitNoteKey = "syncLimitNote"
     /// True once this phone has had a session (a sign-in, or a session
-    /// found at launch): pending deletions are then dropped at the next
-    /// sign-in too (`forget`).
+    /// found at launch): pending deletions are then dropped at a sign-in to
+    /// an account other than the owner (`forget`).
     static let hadSessionKey = "syncHadSession"
 
     init(
@@ -373,53 +373,85 @@ final class SyncEngine {
 
     // MARK: Session
 
-    /// Forgets everything this phone knew about the server: the cursors,
-    /// every row's "synced" mark and hold, and the limit notes; local rows
-    /// stay (the delete alert's promise). Called when a session ends
-    /// (sign-out, a 401, Sign in with Apple revoked, account deletion) and
-    /// when a new one starts, so a later sign-in uploads everything again
-    /// and a full pull can never remove a row on another account's marks.
+    /// A session ended or started (`AccountModel.onSyncAccountChange`).
+    /// Whatever it is, nothing of the running cycle lands after it.
     ///
-    /// Pending deletions (task 237 rework): dropped, unsent, when a session
-    /// ends, and at a sign-in when this phone has had a session before
-    /// (`hadSessionKey`), so a deletion made here, signed in or out, never
-    /// deletes the next account's rows. At the first sign-in ever they are
-    /// kept: a starter the person removed before ever signing in stays
-    /// removed in their account.
-    func forget(_ given: SyncSessionChange) {
-        enum Old { case started, ended }
-        let change: Old = if case .signedIn = given { .started } else { .ended }
+    /// What this phone knows about the server (the cursors, every row's
+    /// "synced" mark and hold, the pending deletions, the limit notes)
+    /// belongs to one account, the `SyncOwner` (task 237 rework round 3):
+    /// - `.signedOut` (sign-out, a 401): all of it is KEPT, and so are the
+    ///   deletions made while signed out, so a sign-in to the same account
+    ///   continues where it stopped (those deletions reach the server; notes
+    ///   are not merged again as if never synced).
+    /// - `.signedIn(account:)` to the owner: continues with all of it.
+    /// - `.signedIn` to another account, or one the answer did not name, or
+    ///   with no owner known: all of it is wiped, as for a new account (a
+    ///   sign-in uploads everything again, and a full pull can never remove
+    ///   a row on another account's marks), and the new account becomes the
+    ///   owner. Pending deletions go too when this phone has had a session
+    ///   before (`hadSessionKey`), so a deletion made here never deletes
+    ///   another account's rows; at the first sign-in ever they are kept (a
+    ///   starter removed before ever signing in stays removed).
+    /// - `.accountGone` (account deletion, Sign in with Apple revoked): all
+    ///   of it is wiped, the owner too.
+    /// Local rows always stay (the delete alert's promise).
+    func forget(_ change: SyncSessionChange) {
         generation += 1
         again = false
         againFull = false
         running?.cancel()
         pushTimer?.cancel()
         followUp?.cancel()
-        for mark in (try? context.fetch(FetchDescriptor<SyncMark>())) ?? [] { context.delete(mark) }
-        if change == .ended || defaults.bool(forKey: Self.hadSessionKey) {
-            for tombstone in (try? context.fetch(FetchDescriptor<SyncTombstone>())) ?? [] { context.delete(tombstone) }
+        retryAt = nil
+        refusedUntil = nil
+        failures = 0
+        lastEnd = nil
+        switch change {
+        case .signedOut:
+            break
+        case .accountGone:
+            wipe(deletions: true, owner: nil)
+        case .signedIn(let account):
+            let owner = owners().first?.account
+            let hadSession = defaults.bool(forKey: Self.hadSessionKey) || owner != nil
+            defaults.set(true, forKey: Self.hadSessionKey)
+            if let account, account == owner { return }
+            wipe(deletions: hadSession, owner: account)
         }
-        defaults.set(true, forKey: Self.hadSessionKey)
-        save()
+    }
+
+    /// Wipes what is known about the server and names the new owner (none:
+    /// nil). The cursors and notes in the defaults go first: a stop before
+    /// the store's save leaves the old owner's marks with no cursor (a full
+    /// pull for that owner), never another account's cursor beside them.
+    private func wipe(deletions: Bool, owner account: String?) {
         for table in SyncTable.allCases {
             defaults.removeObject(forKey: Self.cursorKeyPrefix + table.rawValue)
             defaults.removeObject(forKey: Self.toldLimitKeyPrefix + table.rawValue)
         }
         defaults.removeObject(forKey: Self.limitNoteKey)
         limitNote = nil
+        for mark in (try? context.fetch(FetchDescriptor<SyncMark>())) ?? [] { context.delete(mark) }
+        if deletions {
+            for tombstone in (try? context.fetch(FetchDescriptor<SyncTombstone>())) ?? [] { context.delete(tombstone) }
+        }
+        for owner in owners() { context.delete(owner) }
+        if let account { context.insert(SyncOwner(account: account, since: now())) }
+        save()
         if !heldTooLong.isEmpty { heldTooLong = [:] }
-        retryAt = nil
-        refusedUntil = nil
-        failures = 0
-        lastEnd = nil
     }
 
-    /// At launch: with no session (and marks left by a session whose end
-    /// was not seen through), nothing known about the server is kept, as
-    /// after a sign-out. With one, this phone has had a session.
+    private func owners() -> [SyncOwner] {
+        (try? context.fetch(FetchDescriptor<SyncOwner>())) ?? []
+    }
+
+    /// At launch. With a session, this phone has had one. With none: what
+    /// is kept for an owner stays (a sign-out); marks or cursors with no
+    /// owner (a session from before owners were kept, or one whose end was
+    /// not seen through) are wiped, pending deletions included.
     func forgetIfSignedOut(_ session: SessionStatus) {
         if session == .present { defaults.set(true, forKey: Self.hadSessionKey) }
-        guard session == .absent else { return }
+        guard session == .absent, owners().isEmpty else { return }
         let marks = (try? context.fetchCount(FetchDescriptor<SyncMark>())) ?? 0
         let cursors = SyncTable.allCases.contains { defaults.string(forKey: Self.cursorKeyPrefix + $0.rawValue) != nil }
         if marks > 0 || cursors { forget(.accountGone) }

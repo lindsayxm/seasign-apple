@@ -112,10 +112,12 @@ final class AccountModel {
     /// nothing on: the hard rule's four checks and the server still decide
     /// every search.
     @ObservationIgnored var onAIRefusalMayBeStale: (@MainActor () -> Void)?
-    /// Sync (task 237): called when a session ends (sign-out, a 401, Sign
-    /// in with Apple revoked, account deletion: `.ended`) and when a new one
-    /// starts (`.started`), before anything else hears of it, so sync
-    /// forgets its cursors, marks and pending deletions
+    /// Sync (task 237): called when a session ends (sign-out or a 401:
+    /// `.signedOut`, sync keeps its state for this account; Sign in with
+    /// Apple revoked or account deletion: `.accountGone`, sync wipes it) and
+    /// when a new one starts (`.signedIn` with the account's user ID from
+    /// the sign-in answer, before the token is kept: a different or unknown
+    /// account wipes it), before anything else hears of it
     /// (`SyncEngine.forget`). Local data stays. Nothing to do with AI.
     @ObservationIgnored var onSyncAccountChange: (@MainActor (SyncSessionChange) -> Void)?
     /// Sync (task 237): a link answered 200, so a 403 pause on sync may be
@@ -371,6 +373,10 @@ final class AccountModel {
         }
         switch answer {
         case .signedIn(let token, let account):
+            // Sync hears of the account before the token is kept (task 237
+            // rework round 3): what it kept for another account is wiped
+            // first, so no stop in between leaves this session beside it.
+            onSyncAccountChange?(.signedIn(account: account))
             do {
                 try store.save(token)
             } catch {
@@ -383,8 +389,6 @@ final class AccountModel {
             appleUsers.save(credential.userID)
             showsSetup = false
             setLinkOwed(true)
-            // A new session: sync starts from nothing (task 237).
-            onSyncAccountChange?(.signedIn(account: account))
             sessionChanged()
             // A new session: a 403 remembered from before it may be stale.
             onAIRefusalMayBeStale?()
@@ -515,7 +519,7 @@ final class AccountModel {
         guard await apple.credentialState(userID: userID) == .revoked, readSession() == .present else { return }
         let token = store.current()
         try? store.delete()
-        forgetAccount()
+        forgetAccount(.accountGone)
         note = nil
         sessionChanged()
         stopPush()
@@ -539,7 +543,7 @@ final class AccountModel {
             readSession()
             return
         }
-        forgetAccount()
+        forgetAccount(.signedOut)
         sessionChanged()
         stopPush()
         if let token { await auth.signOut(token) }
@@ -551,14 +555,16 @@ final class AccountModel {
     func sessionDidEnd() {
         guard !isFrozen else { return }
         try? store.delete()
-        forgetAccount()
+        forgetAccount(.signedOut)
         note = .sessionEnded
         sessionChanged()
         stopPush()
     }
 
-    private func forgetAccount() {
-        onSyncAccountChange?(.signedOut)
+    /// `sync`: what sync is told. Sign-out and a 401 keep its state for this
+    /// account (`.signedOut`); a revoke or a deletion wipes it (`.accountGone`).
+    private func forgetAccount(_ sync: SyncSessionChange) {
+        onSyncAccountChange?(sync)
         appleUsers.delete()
         setLinkOwed(false)
         resetLinkWait()
@@ -653,7 +659,7 @@ final class AccountModel {
 
     private func finishDeletion(_ result: DeletionResult, deviceSent: Bool) {
         try? store.delete()
-        forgetAccount()
+        forgetAccount(.accountGone)
         deletion = result
         note = nil
         showsSetup = false
