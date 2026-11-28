@@ -159,6 +159,16 @@ struct SyncLocal {
         return true
     }
 
+    /// Puts `notes` back as the saved article's notes, its time becoming
+    /// `at` (ms) so they are pushed (or held again). True when they changed.
+    @discardableResult
+    func setNotes(_ id: String, _ notes: String, at ms: Int) -> Bool {
+        guard let row = UUID(uuidString: id).flatMap(saved), row.notes != notes else { return false }
+        row.notes = notes
+        row.updatedAt = SyncTime.date(ms)
+        return true
+    }
+
     /// Takes a live row from the server: updates the local row with that ID,
     /// or adds it. A text field whose incoming value is the cleaned copy of
     /// this phone's keeps this phone's text as typed (`typed`). Returns false, changing nothing, when the row is not one

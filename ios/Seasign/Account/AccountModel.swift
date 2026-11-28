@@ -370,7 +370,7 @@ final class AccountModel {
             answer = await auth.signIn(identityToken: identityToken, nonce: nonce.raw)
         }
         switch answer {
-        case .signedIn(let token):
+        case .signedIn(let token, let account):
             do {
                 try store.save(token)
             } catch {
@@ -384,7 +384,7 @@ final class AccountModel {
             showsSetup = false
             setLinkOwed(true)
             // A new session: sync starts from nothing (task 237).
-            onSyncAccountChange?(.started)
+            onSyncAccountChange?(.signedIn(account: account))
             sessionChanged()
             // A new session: a 403 remembered from before it may be stale.
             onAIRefusalMayBeStale?()
@@ -558,7 +558,7 @@ final class AccountModel {
     }
 
     private func forgetAccount() {
-        onSyncAccountChange?(.ended)
+        onSyncAccountChange?(.signedOut)
         appleUsers.delete()
         setLinkOwed(false)
         resetLinkWait()

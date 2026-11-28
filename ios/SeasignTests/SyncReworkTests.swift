@@ -274,7 +274,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
 
     /// A synced article whose note here became too long to sync (it never
     /// reached the server) is changed later on another phone: this phone
-    /// takes that change but keeps its own note text too, still held.
+    /// keeps its own note exactly as it is (round 3, ruling B: the other
+    /// side's note is not taken in), still held and counted.
     @Test func aHeldLongNoteIsNotLostToALaterChangeElsewhere() async throws {
         let link = "https://news.example.com/held-then-changed"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
@@ -290,9 +291,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         clock.advance(60)
         server.write(.savedItems, savedRow(link, notes: "Theirs", at: ms(clock.now)))
         await phone.sync()
-        let notes = phone.savedItems().first?.notes ?? ""
-        #expect(notes.contains(long))
-        #expect(notes.contains("Theirs"))
+        #expect(phone.savedItems().first?.notes == long)
+        #expect(phone.engine.heldTooLong[.savedItems] == 1)
     }
 
     /// The notes editor fits the server's cap from now on: at most 2000
@@ -366,13 +366,16 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         server.wipeAccount()
         await phone.sync()
         #expect(phone.items().count == 6)
-        // The ruling's other side, made visible: a collection of 3 or fewer
-        // synced rows (the three starter sites, the one article) is removed
-        // as before, since 3 or fewer is under the guard.
-        #expect(phone.sites().isEmpty)
-        #expect(phone.savedItems().isEmpty)
+        // Round 3 (ruling F): a full pull that returned nothing removes
+        // nothing, also from a collection of 3 or fewer synced rows (the
+        // three starter sites, the one article), which the size guard alone
+        // left to be removed.
+        #expect(phone.sites().count == 3)
+        #expect(phone.savedItems().count == 1)
         await phone.sync()
         #expect(server.live(.listItems).count == 6)
+        #expect(server.live(.sites).count == 3)
+        #expect(server.live(.savedItems).count == 1)
     }
 
     /// The guard's two thresholds: more than 3 rows AND more than 20
@@ -640,7 +643,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         let once = HookOnce()
         server.onRequest = { @MainActor method, path in
             guard method == .get, path == SyncFakeServer.path(.listItems), once.first() else { return }
-            phone.engine.forget(.ended)
+            phone.engine.forget(.signedOut)
             phone.engine.setPermit(.paused)
         }
         await phone.sync()
@@ -758,7 +761,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     @Test func thePre237MigrationRunsItsOneTimePartsOnce() throws {
         let files = try TemporaryStore()
         defer { files.remove() }
-        try files.writePre237(zip: "10001", hue: 200, starter: true)
+        try files.writePre237(zip: "10001", hue: 200, starter: .seeded)
         let now = Date(timeIntervalSince1970: 1_795_100_000)
         let opened = try StarterContent.open(files.files, now: now)
         let context = ModelContext(opened.container)
@@ -796,6 +799,19 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     }
 }
 
+/// The starter content in a store written before task 237.
+enum Pre237Starters: Equatable {
+    /// None.
+    case none
+    /// The three sites and two list items as seeded, untouched.
+    case seeded
+    /// As seeded, but the starter "Go outside" deleted and a line of that
+    /// title typed by the person later.
+    case goOutsideTypedLater
+
+    static let seedTime = Date(timeIntervalSince1970: 1_790_000_000.25)
+}
+
 /// Two store files in a temporary folder, removed by `remove()`.
 struct TemporaryStore {
     let directory: URL
@@ -813,7 +829,7 @@ struct TemporaryStore {
 
     /// A store as the build before task 237 wrote it.
     @MainActor
-    func writePre237(zip: String?, hue: Double?, starter: Bool = false) throws {
+    func writePre237(zip: String?, hue: Double?, starter: Pre237Starters = .none) throws {
         let user: [any PersistentModel.Type] = [
             Task236Schema.Settings.self, ListItem.self, Task236Schema.CalendarLink.self, Task236Schema.Site.self,
             SavedItem.self, SearchCount.self, GoogleAccount.self, GoogleCalendarChoice.self,
@@ -829,8 +845,26 @@ struct TemporaryStore {
         let settings = Task236Schema.Settings(zip: zip)
         settings.hudHue = hue
         context.insert(settings)
-        if starter {
-            context.insert(ListItem(id: UUID(), kind: .todo, title: "Go outside", createdAt: Date(timeIntervalSince1970: 1_795_000_000)))
+        // As the seed before task 237 wrote them: the sites at the seed time,
+        // +1 ms, +2 ms, then the list items at +3 ms, +4 ms, random IDs.
+        var stamp = Pre237Starters.seedTime
+        func next() -> Date {
+            defer { stamp = stamp.addingTimeInterval(0.001) }
+            return stamp
+        }
+        if starter != .none {
+            for site in StarterContent.sites {
+                context.insert(Task236Schema.Site(id: UUID(), url: site.url, title: site.title, category: site.category, modeRaw: "feed", feedUrl: site.feedUrl, createdAt: next()))
+            }
+            for item in StarterContent.listItems {
+                let created = next()
+                if starter == .goOutsideTypedLater, item.id == SyncIDs.goOutside { continue }
+                context.insert(ListItem(id: UUID(), kind: item.kind, title: item.title, createdAt: created))
+            }
+        }
+        if starter == .goOutsideTypedLater {
+            // The person deleted the starter and typed the line a day later.
+            context.insert(ListItem(id: UUID(), kind: .todo, title: "Go outside", createdAt: Pre237Starters.seedTime.addingTimeInterval(86_400)))
         }
         try context.save()
     }

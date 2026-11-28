@@ -28,8 +28,11 @@ import SwiftData
 /// is the done mark, saved in the same save as what it covers):
 /// - A starter list item from task 218, which got a random ID, gets the fixed
 ///   starter ID when it is plainly the untouched starter: same list, same
-///   title, not done, never changed (`updatedAt` equal to `createdAt`), no
-///   row has the fixed ID yet, and no deletion of the starter is waiting
+///   title, not done, never changed (`updatedAt` equal to `createdAt`),
+///   created at the very millisecond the seed put it (told by a starter
+///   site still in the store, `pre237SeedTimes`; round 3: a line the person
+///   typed later with that title is theirs), no row has the fixed ID yet,
+///   and no deletion of the starter is waiting
 ///   (a store the first version of task 237 already ran on, where the
 ///   person deleted the starter and typed the line again). Its time becomes
 ///   `SyncTime.starter`. Done every launch before the rework, it took a line
@@ -141,10 +144,14 @@ enum SyncRekey {
             let pendingStarterDeletions = Set(
                 ((try? context.fetch(FetchDescriptor<SyncTombstone>())) ?? []).filter { $0.table == SyncTable.listItems.rawValue }.map(\.rowID)
             )
-            for starter in StarterContent.listItems
+            let seedTimes = pre237SeedTimes(sites)
+            for (index, starter) in StarterContent.listItems.enumerated()
             where !lists.contains(where: { $0.id == starter.id }) && !pendingStarterDeletions.contains(SyncIDs.wire(starter.id)) {
-                if let row = lists.first(where: {
-                    $0.kindRaw == starter.kind.rawValue && $0.title == starter.title && !$0.isDone && $0.updatedAt == $0.createdAt
+                // Where the seed before task 237 put this starter.
+                let offset = 0.001 * Double(StarterContent.sites.count + index)
+                if let row = lists.first(where: { row in
+                    row.kindRaw == starter.kind.rawValue && row.title == starter.title && !row.isDone && row.updatedAt == row.createdAt
+                        && seedTimes.contains { abs(row.createdAt.timeIntervalSince($0.addingTimeInterval(offset))) < 0.0005 }
                 }) {
                     row.id = starter.id
                     row.updatedAt = StarterContent.untouched
@@ -162,6 +169,17 @@ enum SyncRekey {
         if userChanged { _ = save(context) }
     }
 
+    /// When the seed before task 237 may have run, told by each starter site
+    /// still in the store: that seed stamped the three sites at its time,
+    /// +1 ms and +2 ms, then the two list items at +3 ms and +4 ms. Empty
+    /// when no starter site is left: the time cannot be told, and nothing
+    /// is re-keyed.
+    private static func pre237SeedTimes(_ sites: [Site]) -> [Date] {
+        StarterContent.sites.enumerated().flatMap { index, starter in
+            sites.filter { $0.url == starter.url }.map { $0.createdAt.addingTimeInterval(-0.001 * Double(index)) }
+        }
+    }
+
     /// The done mark of the one-time parts (`StoreMigration.name`).
     static let onceName = "sync-237-once"
 
@@ -173,11 +191,18 @@ enum SyncRekey {
         if settings.hudLightnessChangedAt == nil, settings.hudLightness != nil { settings.hudLightnessChangedAt = now }
     }
 
-    /// The notes kept when two saved rows become one.
+    /// The notes kept when two saved rows become one: `other` added after
+    /// a blank line, unless one text already holds the other (task 237
+    /// rework round 3), compared without the characters the server's rule
+    /// strips (its copy of a note lacks them): `kept` when it holds `other`,
+    /// `other` when it holds `kept`.
     static func mergedNotes(kept: String, other: String) -> String {
-        let extra = other.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !extra.isEmpty, !kept.contains(other), !kept.contains(extra) else { return kept }
-        if kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return other }
+        let theirs = SyncText.clean(other).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !theirs.isEmpty else { return kept }
+        let mine = SyncText.clean(kept).trimmingCharacters(in: .whitespacesAndNewlines)
+        if mine.isEmpty { return other }
+        if mine.contains(theirs) { return kept }
+        if theirs.contains(mine) { return other }
         return kept + "\n\n" + other
     }
 

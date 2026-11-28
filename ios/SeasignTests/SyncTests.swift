@@ -454,8 +454,10 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         let phone = try SyncTestPhone(server: server, clock: clock)
         let item = phone.addItem("Mine")
         await phone.sync()
-        // Signed out: marks and cursors go, the rows stay.
-        phone.engine.forget()
+        // Signed out, then a sign-in to an account not known to be the
+        // same one: marks and cursors go, the rows stay.
+        phone.engine.forget(.signedOut)
+        phone.engine.forget(.signedIn(account: nil))
         #expect(phone.marks().isEmpty)
         #expect(phone.cursor(.listItems) == nil)
         #expect(phone.items().contains { $0.id == item.id })
@@ -777,7 +779,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         phone.engine.setAppActive(true)
         phone.engine.kick()
         // Signed out before the cycle's answers arrive.
-        phone.engine.forget()
+        phone.engine.forget(.signedOut)
         phone.engine.setPermit(.paused)
         await phone.engine.idle()
         #expect(!phone.listTitles().contains("From the account"))

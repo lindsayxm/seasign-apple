@@ -35,8 +35,9 @@ struct AuthClient: Sendable {
 
     /// How a sign-in ended.
     enum SignInAnswer: Equatable, Sendable {
-        /// 200 with a usable `set-auth-token`.
-        case signedIn(SessionToken)
+        /// 200 with a usable `set-auth-token`, and the account's user ID
+        /// from the body (`user.id`), nil when the body names none.
+        case signedIn(SessionToken, account: String?)
         /// 401 `token_used`: this identity token has signed in once already.
         /// Never sent again; ask Apple for a new one.
         case tokenUsed
@@ -79,7 +80,7 @@ struct AuthClient: Sendable {
         switch response.status.code {
         case 200:
             guard let value = response.headerFields[Self.tokenHeader], let token = SessionToken(value) else { return .noAnswer }
-            return .signedIn(token)
+            return .signedIn(token, account: nil)
         case 401:
             return await Self.errorCode(responseBody) == "token_used" ? .tokenUsed : .rejected
         case 429:

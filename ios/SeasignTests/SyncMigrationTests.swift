@@ -46,8 +46,9 @@ import Testing
         context.insert(Task236Schema.Site(id: oldStarterID, url: starterURL, title: "Hacker News", category: "Tech", modeRaw: "feed", feedUrl: "https://news.ycombinator.com/rss", createdAt: created))
         context.insert(Task236Schema.Site(id: oldLakesID, url: lakesURL, title: "Lakes", category: "Sci", modeRaw: "links", feedUrl: nil, createdAt: created.addingTimeInterval(60)))
         context.insert(Task236Schema.CalendarLink(id: UUID(), name: "Family", url: "webcal://cal.example.com/f", createdAt: created))
-        // Starter list item with a random ID, untouched; and the person's own.
-        context.insert(ListItem(id: UUID(), kind: .todo, title: "Go outside", createdAt: created))
+        // Starter list item with a random ID, untouched, where the seed put
+        // it (3 ms after the first starter site); and the person's own.
+        context.insert(ListItem(id: UUID(), kind: .todo, title: "Go outside", createdAt: created.addingTimeInterval(0.003)))
         context.insert(ListItem(id: UUID(), kind: .get, title: "Oat milk", createdAt: created))
         // Saved: one article, and one link saved twice (never expected).
         let one = SavedItem(id: UUID(), ReadingItem(link: "https://news.example.com/one", title: "One", source: "S", published: created, dateSource: .published, excerpt: nil, category: "Sci"), savedAt: created)

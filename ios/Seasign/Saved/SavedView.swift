@@ -158,7 +158,7 @@ struct SavedView: View {
     private func notesField(_ entry: SavedEntry) -> some View {
         let id = entry.id
         let text = model.notes(for: id)
-        let left = SavedModel.notesLimit - text.count
+        let counter = SavedModel.notesCounter(text)
         return VStack(alignment: .leading, spacing: 6) {
             Text(caps: "Notes")
                 .hudText(.label)
@@ -174,11 +174,8 @@ struct SavedView: View {
             .focused($editing, equals: id)
             .frame(minHeight: 44, alignment: .topLeading)
             .accessibilityLabel("Notes for " + entry.item.title)
-            if left <= 200 {
-                HUDNote(
-                    text: left == 0 ? "Notes are full (\(SavedModel.notesLimit) characters)" : "\(left) characters left",
-                    warning: left == 0
-                )
+            if let counter {
+                HUDNote(text: counter.text, warning: counter.warning)
             }
         }
     }

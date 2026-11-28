@@ -97,9 +97,10 @@ final class AccountStub: ClientTransport, CustomReflectable, @unchecked Sendable
 
     // Canned answers
     static let bearer = "fake-bearer-from-header.signature0000"
-    static func signedIn(_ bearer: String = AccountStub.bearer) -> Answer {
+    static func signedIn(_ bearer: String = AccountStub.bearer, user: String? = "u1") -> Answer {
         // The body's token differs from the header's: only the header counts.
-        Answer(status: 200, json: #"{"token":"body-token-not-the-bearer","user":{"id":"u1"}}"#, headers: ["set-auth-token": bearer])
+        let account = user.map { #","user":{"id":"\#($0)","email":"someone@example.test"}"# } ?? ""
+        return Answer(status: 200, json: #"{"token":"body-token-not-the-bearer"\#(account)}"#, headers: ["set-auth-token": bearer])
     }
     static func error(_ status: Int, _ code: String) -> Answer {
         Answer(status: status, json: #"{"error":"\#(code)","message":"Fixed text"}"#, headers: status == 429 ? ["Retry-After": "60"] : [:])

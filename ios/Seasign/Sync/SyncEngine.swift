@@ -26,9 +26,14 @@ enum SyncPermit: Equatable, Sendable {
 
 /// A session starting (a sign-in) or ending (sign-out, a 401, Sign in with
 /// Apple revoked, account deletion).
-enum SyncSessionChange: Sendable {
-    case started
-    case ended
+enum SyncSessionChange: Equatable, Sendable {
+    /// A sign-in to the account with this user ID, as the server's sign-in
+    /// answer gave it (nil when the answer named none).
+    case signedIn(account: String?)
+    /// Sign-out, or a 401 (the session expired).
+    case signedOut
+    /// Sign in with Apple revoked, or the account deleted.
+    case accountGone
 }
 
 /// What a sync cycle changed in the store, for the models that keep rows in
@@ -59,9 +64,11 @@ struct SyncChanges: Equatable, Sendable {
 ///
 /// ONE CYCLE. Settings: push what changed, pull all. Then each collection in
 /// turn: pull from the stored cursor to the end, then push what changed (at
-/// most 100 rows and about 60 KB per push). So a quiet cycle is 5 requests.
-/// A cycle started by a change made here covers only what has something to
-/// push (usually 2 requests: the pull and the push). Requests are paced:
+/// most 100 rows and about 60 KB per push), then, when the server applied
+/// any of it, pull once more, so the stored cursor passes this phone's own
+/// pushes (a server restore in between is then seen as a reset). So a quiet
+/// cycle is 5 requests. A cycle started by a change made here covers only
+/// what has something to push (usually 3 requests: pull, push, pull). Requests are paced:
 /// after `unpacedRequests` in a cycle, `pace` apart; a cycle sends at most
 /// `maxRequestsPerCycle`, except the further pages of a pull under way,
 /// which `maxPagesPerPull` bounds; and the engine never sends more than
@@ -100,18 +107,20 @@ struct SyncChanges: Equatable, Sendable {
 ///   server's live row is kept and pushed. A row that already holds what
 ///   the server holds (the echo of this phone's push) keeps its text; only
 ///   its time follows the server's.
-/// - A saved article whose notes never reached the server (never synced,
-///   or its change here held as too long or invalid) keeps them when it
-///   meets the server's copy: the other side's notes are added after a
-///   blank line (`SyncRekey.mergedNotes`), whichever copy wins.
+/// - A saved article this phone never synced keeps its notes when it meets
+///   the server's copy: the other side's notes are added after a blank line
+///   unless one text already holds the other (`SyncRekey.mergedNotes`),
+///   whichever copy wins. One whose change here is held (too long or
+///   invalid) keeps its own notes exactly as they are and takes the
+///   server's other fields, so remote versions never pile up in it.
 /// - After every pull that ran unbroken from cursor "0" to the end (a first
 ///   pull, one after the server's reset, or one asked for after a stale
 ///   answer), a synced row the pull did not return is removed, since the
 ///   server dropped its deletion; a dirty or limit-held one is kept and
 ///   uploaded again instead. Rows never synced are uploaded, never removed.
 ///   More than 3 rows AND more than 20 percent of the collection's synced
-///   rows are never removed this way: they are uploaded again (a restored
-///   server). The cursor is stored only once such a pull has finished, so a
+///   rows, or any when the pull returned no rows at all, are never removed
+///   this way: they are uploaded again (a restored server). The cursor is stored only once such a pull has finished, so a
 ///   pull cut short starts again from "0".
 /// - The person's text is never altered on the phone. The pushed copy is
 ///   cleaned by the server's hidden-character rule; a row whose cleaned text
@@ -377,7 +386,9 @@ final class SyncEngine {
     /// deletes the next account's rows. At the first sign-in ever they are
     /// kept: a starter the person removed before ever signing in stays
     /// removed in their account.
-    func forget(_ change: SyncSessionChange = .ended) {
+    func forget(_ given: SyncSessionChange) {
+        enum Old { case started, ended }
+        let change: Old = if case .signedIn = given { .started } else { .ended }
         generation += 1
         again = false
         againFull = false
@@ -411,7 +422,7 @@ final class SyncEngine {
         guard session == .absent else { return }
         let marks = (try? context.fetchCount(FetchDescriptor<SyncMark>())) ?? 0
         let cursors = SyncTable.allCases.contains { defaults.string(forKey: Self.cursorKeyPrefix + $0.rawValue) != nil }
-        if marks > 0 || cursors { forget(.ended) }
+        if marks > 0 || cursors { forget(.accountGone) }
     }
 
     /// The person saw the note: that collection's note is not shown again.
@@ -622,14 +633,22 @@ final class SyncEngine {
     /// a push arrives with the next cycle's pull.
     private func sync(_ table: SyncTable, _ gen: Int) async throws {
         var roomMade = false
-        let returned = try await pull(table, gen, &roomMade)
+        var returned = try await pull(table, gen, &roomMade)
         if roomMade {
             // A deletion made room on the server: rows it had none for go now.
             releaseLimitHolds(table)
             roomMade = false
         }
         var stale = Set<String>()
-        try await push(table, gen, &stale, &roomMade)
+        var applied = false
+        try await push(table, gen, &stale, &roomMade, &applied)
+        if applied {
+            // Once more (task 237 rework round 3): the cursor passes this
+            // phone's own pushes, so a restore that lands before the next
+            // cycle lowers the server below it and is answered as a reset;
+            // left behind them, the rows were never uploaded again.
+            returned.formUnion(try await pull(table, gen, &roomMade))
+        }
         // A stale answer whose newer row the pull did not bring is settled
         // by a full pull next time.
         if !stale.subtracting(returned).isEmpty {
@@ -643,7 +662,7 @@ final class SyncEngine {
         save()
     }
 
-    private func push(_ table: SyncTable, _ gen: Int, _ stale: inout Set<String>, _ roomMade: inout Bool) async throws {
+    private func push(_ table: SyncTable, _ gen: Int, _ stale: inout Set<String>, _ roomMade: inout Bool, _ applied: inout Bool) async throws {
         let marks = Dictionary(marks(table).map { ($0.rowID, $0) }, uniquingKeysWith: { first, _ in first })
         let times = local.liveTimes(table)
         var rows: [SyncRow] = []
@@ -684,6 +703,7 @@ final class SyncEngine {
             case .success(let outcomes):
                 for row in batch {
                     guard let outcome = outcomes[row.id] else { continue }
+                    if outcome == .applied { applied = true }
                     if row.deleted {
                         // A deletion made again meanwhile (later) stays for next time.
                         for tombstone in SyncLedger.tombstones(table, row.id, in: context) where SyncTime.clamped(tombstone.deletedAt) <= row.updatedAt {
@@ -828,12 +848,16 @@ final class SyncEngine {
         let localTime = local.liveTime(table, id: row.id)
         let mark = SyncLedger.mark(table.rawValue, row.id, in: context)
         let dirty = localTime != nil && mark?.serverUpdatedAt != localTime
-        // A saved article whose notes never reached the server keeps them
-        // when it meets the server's copy: one this phone never synced (a
-        // first upload), or one whose change here cannot be sent (held too
-        // long or invalid at its current time).
+        // A saved article whose change here cannot be sent (held too long
+        // or invalid at its current time) keeps its own notes exactly as
+        // they are, whatever the server's copy says; its other fields
+        // follow the merge rule (task 237 rework round 3: taking each
+        // remote version in piled them up in the note).
         let unsendable = (mark?.hold == .tooLong || mark?.hold == .invalid) && mark?.holdAt == localTime
-        let keepsOwnNotes = table == .savedItems && localTime != nil && (mark?.serverUpdatedAt == nil || (dirty && unsendable))
+        let holdsOwnNotes = table == .savedItems && localTime != nil && dirty && unsendable
+        // One this phone never synced (a first upload) merges its notes
+        // with the server's copy, never blanks them.
+        let mergesNotes = table == .savedItems && localTime != nil && mark?.serverUpdatedAt == nil && !holdsOwnNotes
         let tombstones = SyncLedger.tombstones(table, row.id, in: context)
         func marked() -> SyncMark {
             if let mark { return mark }
@@ -877,7 +901,7 @@ final class SyncEngine {
             // phone never synced keeps the server's notes too (a first
             // upload must not overwrite another phone's).
             var changed = false
-            if keepsOwnNotes, let theirs = row.fields["notes"]?.text {
+            if mergesNotes, let theirs = row.fields["notes"]?.text {
                 changed = local.mergeNotes(row.id, adding: theirs, at: nil)
             }
             marked().serverUpdatedAt = row.updatedAt
@@ -893,16 +917,22 @@ final class SyncEngine {
             clearHold(taken)
             return false
         }
-        // The server's row replaces this one. A saved article whose notes
-        // never reached the server keeps them, added after the server's,
-        // and goes back up with them (or stays held if still too long).
-        let ownNotes = keepsOwnNotes ? local.savedNotes(row.id) : nil
+        // The server's row replaces this one. A saved article never synced
+        // keeps its notes, added after the server's; a held one keeps its
+        // own notes as they are. Either goes back up at a later time (or is
+        // held again while still too long, and stays counted).
+        let ownNotes = mergesNotes || holdsOwnNotes ? local.savedNotes(row.id) : nil
         guard local.take(table, row) else { return false }
         let taken = marked()
         taken.serverUpdatedAt = row.updatedAt
         clearHold(taken)
         if let ownNotes {
-            local.mergeNotes(row.id, adding: ownNotes, at: max(SyncTime.clamped(SyncTime.ms(now())), row.updatedAt + 1))
+            let later = max(SyncTime.clamped(SyncTime.ms(now())), row.updatedAt + 1)
+            if holdsOwnNotes {
+                local.setNotes(row.id, ownNotes, at: later)
+            } else {
+                local.mergeNotes(row.id, adding: ownNotes, at: later)
+            }
         }
         return true
     }
@@ -913,7 +943,11 @@ final class SyncEngine {
     /// than `removalGuardRows` rows AND more than `removalGuardShare` of the
     /// collection's synced rows removes nothing: that looks like a server
     /// that lost data (a restore), not deletions; those rows are uploaded
-    /// again (the lead's ruling, task 237 rework).
+    /// again (the lead's ruling, task 237 rework). Nor does a pull that
+    /// returned no rows at all (round 3: a restore to an empty server,
+    /// whatever the collection's size). A restore to an earlier point that
+    /// lacks only a few rows is not told apart from dropped deletions: a
+    /// known limit, until the server says why it reset.
     private func dropUnreturned(_ table: SyncTable, _ returned: Set<String>) -> Bool {
         let times = local.liveTimes(table)
         var synced = 0
@@ -934,7 +968,8 @@ final class SyncEngine {
                 doomed.append(mark)
             }
         }
-        if doomed.count > Self.removalGuardRows, Double(doomed.count) > Self.removalGuardShare * Double(synced) {
+        let nothingReturned = returned.isEmpty
+        if nothingReturned || (doomed.count > Self.removalGuardRows && Double(doomed.count) > Self.removalGuardShare * Double(synced)) {
             for mark in doomed { mark.serverUpdatedAt = nil }
             return false
         }

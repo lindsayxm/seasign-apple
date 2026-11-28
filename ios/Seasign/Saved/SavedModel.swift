@@ -172,17 +172,21 @@ final class SavedModel {
 
     // MARK: Notes
 
-    /// Takes what is typed in an article's notes: at most `notesLimit`
-    /// characters and at most the server's cap in UTF-16 units
-    /// (`SyncCaps.savedNotes`, task 237 rework: sync never cuts notes, so
-    /// the editor keeps new ones within what syncs), kept as typed (spaces
-    /// and line breaks included), written a moment after typing stops.
-    /// Returns the text as kept, which is what the field should show.
+    /// Takes what is typed in an article's notes, kept as typed (spaces and
+    /// line breaks included), written a moment after typing stops. Returns
+    /// the text as kept, which is what the field should show.
+    ///
+    /// Notes hold at most `notesLimit` characters and at most the server's
+    /// cap in UTF-16 units (`SyncCaps.savedNotes`): sync never cuts notes,
+    /// so the editor keeps new text within what syncs (`fittedNotes`). It
+    /// never shortens text the person did not delete (task 237 rework
+    /// round 3): a note already longer (typed under an older editor, or
+    /// made long by a merge) keeps its tail while it is edited; deleting is
+    /// always taken, typing is refused until it fits.
     @discardableResult
     func editNotes(_ text: String, for id: UUID) -> String {
-        let characters = text.count > Self.notesLimit ? String(text.prefix(Self.notesLimit)) : text
-        let kept = SyncText.clip(characters, maxUnits: SyncCaps.savedNotes)
-        guard entries.contains(where: { $0.id == id }) else { return kept }
+        guard entries.contains(where: { $0.id == id }) else { return Self.fittedNotes(text, previous: "") }
+        let kept = Self.fittedNotes(text, previous: notes(for: id))
         drafts[id] = kept
         pendingWrites[id]?.cancel()
         let delay = noteDelay
@@ -192,6 +196,52 @@ final class SavedModel {
             self?.flushNotes(for: id)
         }
         return kept
+    }
+
+    /// What the editor keeps of `typed`, the field's new text, when it
+    /// showed `previous`: `typed` itself when it fits both caps or grows
+    /// neither measure; otherwise `previous` with what the person removed
+    /// taken out and only as much of what they added as fits (none, when
+    /// the note is already full). Compared by Unicode scalars, so a mark
+    /// typed onto a letter never counts as replacing the letter.
+    nonisolated static func fittedNotes(_ typed: String, previous: String) -> String {
+        func fits(_ text: String) -> Bool { text.utf16.count <= SyncCaps.savedNotes && text.count <= notesLimit }
+        if fits(typed) { return typed }
+        if typed.count <= previous.count, typed.utf16.count <= previous.utf16.count { return typed }
+        let old = Array(previous.unicodeScalars)
+        let new = Array(typed.unicodeScalars)
+        var head = 0
+        while head < old.count, head < new.count, old[head] == new[head] { head += 1 }
+        var tail = 0
+        while tail < old.count - head, tail < new.count - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        let added = new[head..<(new.count - tail)]
+        func joined(_ count: Int) -> String {
+            var scalars = String.UnicodeScalarView()
+            scalars.append(contentsOf: old[..<head])
+            scalars.append(contentsOf: added.prefix(count))
+            scalars.append(contentsOf: old[(old.count - tail)...])
+            return String(scalars)
+        }
+        // The most of the added text that fits (more never fits better).
+        var low = 0
+        var high = added.count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fits(joined(middle)) { low = middle } else { high = middle - 1 }
+        }
+        return joined(low)
+    }
+
+    /// The line under the notes field, nil when there is room enough. It
+    /// counts by whichever cap binds (characters, or UTF-16 units for text
+    /// such as conjuncts and emoji) and never shows a negative number.
+    nonisolated static func notesCounter(_ text: String) -> (text: String, warning: Bool)? {
+        let characters = notesLimit - text.count
+        let units = SyncCaps.savedNotes - text.utf16.count
+        let left = max(0, min(characters, units))
+        guard left <= 200 else { return nil }
+        if left > 0 { return (left == 1 ? "1 character left" : "\(left) characters left", false) }
+        return (characters <= units ? "Notes are full (\(notesLimit) characters)" : "Notes are full", true)
     }
 
     /// Writes every draft now. Returns true when nothing is left unwritten.
