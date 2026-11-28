@@ -69,8 +69,12 @@ final class FeedModel {
     /// never been read. The API caches each site for 30 minutes.
     nonisolated static let refreshInterval: TimeInterval = 15 * 60
 
-    /// The followed sites, oldest first.
+    /// The followed sites in use, oldest first: at most `maxSites`.
     private(set) var sites: [Site] = []
+    /// Every followed site, oldest first, for Settings (task 237 rework):
+    /// sync can leave more than `maxSites` (this phone's own beside an
+    /// account's fifty); those past the first are not read for Today.
+    private(set) var allSites: [Site] = []
     /// Every cached item, AI-found ones included, newest first.
     private(set) var allEntries: [FeedEntry] = []
     /// Whether AI-found items are shown. `AISearchModel` sets it: true only
@@ -107,7 +111,7 @@ final class FeedModel {
         self.api = api
         self.store = FeedStore(context: context)
         self.now = now
-        sites = store.sites()
+        loadSites()
         let followed = Set(sites.map(\.id))
         store.prune(now: now(), keepingSites: followed)
         allEntries = store.items()
@@ -118,13 +122,23 @@ final class FeedModel {
         }
     }
 
+    /// Under a site Settings lists past the first `maxSites` (task 237
+    /// rework; wording for the user's approval).
+    nonisolated static let notInUseNote = "Not in use: Today reads the first 50 sites. Remove a site to use this one."
+
+    /// False for a site past the first `maxSites`: listed in Settings so it
+    /// can be removed, not read for Today.
+    func isInUse(_ site: Site) -> Bool {
+        sites.contains { $0.id == site.id }
+    }
+
     var canAddSite: Bool {
-        sites.count < Self.maxSites
+        allSites.count < Self.maxSites
     }
 
     /// The categories in use, for reuse when adding a site.
     var categories: [String] {
-        CategoryName.distinct(sites.map(\.category))
+        CategoryName.distinct(allSites.map(\.category))
     }
 
     /// How the last read of `site` went; nil if it has not been read yet.
@@ -220,7 +234,7 @@ final class FeedModel {
             createdAt: now()
         )
         guard store.insert(site) else { throw AddProblem.notSaved }
-        sites = store.sites()
+        loadSites()
         // The new site's items, without asking for every other site again.
         await fetch([site], isFullRefresh: false)
     }
@@ -231,7 +245,7 @@ final class FeedModel {
     /// new sites' headlines are read.
     func reloadSitesFromStore() {
         guard !isFrozen else { return }
-        sites = store.sites()
+        loadSites()
         let followed = Set(sites.map(\.id))
         store.prune(now: now(), keepingSites: followed)
         setState(sites.isEmpty ? nil : state.keeping(sites: followed))
@@ -241,7 +255,7 @@ final class FeedModel {
     /// Stops following a site; its items leave Today and the cache at once.
     func remove(_ site: Site) {
         guard store.delete(site) else { return }
-        sites = store.sites()
+        loadSites()
         let followed = Set(sites.map(\.id))
         store.prune(now: now(), keepingSites: followed)
         setState(sites.isEmpty ? nil : state.keeping(sites: followed))
@@ -380,12 +394,17 @@ final class FeedModel {
     }
 
     private func checkRoom(url: String, feedUrl: String?) throws {
-        guard sites.count < Self.maxSites else { throw AddProblem.limitReached }
-        let taken = sites.contains { site in
+        guard allSites.count < Self.maxSites else { throw AddProblem.limitReached }
+        let taken = allSites.contains { site in
             site.url.caseInsensitiveCompare(url) == .orderedSame
                 || (feedUrl != nil && site.feedUrl?.caseInsensitiveCompare(feedUrl ?? "") == .orderedSame)
         }
         guard !taken else { throw AddProblem.alreadyFollowed }
+    }
+
+    private func loadSites() {
+        allSites = store.allSites()
+        sites = Array(allSites.prefix(Self.maxSites))
     }
 
     private func reloadEntries() {
@@ -421,6 +440,15 @@ extension FeedModel {
             mode: .links, feedUrl: nil, createdAt: now.addingTimeInterval(2)
         )
         for site in [science, lakes, wire] { context.insert(site) }
+        // `-debugSyncOverflow YES`: 50 more, so three are not in use.
+        if UserDefaults.standard.bool(forKey: "debugSyncOverflow") {
+            for index in 0..<50 {
+                context.insert(Site(
+                    url: "https://more\(index).example.com/", title: "Example Site \(index + 4)", category: "More",
+                    mode: .links, feedUrl: nil, createdAt: now.addingTimeInterval(Double(10 + index))
+                ))
+            }
+        }
 
         let titles = PlaceholderHeadlines.all
         let excerpts: [String?] = [

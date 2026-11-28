@@ -62,8 +62,12 @@ final class EventsModel {
     /// the API's calendar limit of 20 a minute per network.
     static let refreshInterval: TimeInterval = 5 * 60
 
-    /// The user's links, oldest first.
+    /// The user's links in use, oldest first: at most `maxLinks`.
     private(set) var links: [CalendarLink] = []
+    /// Every link, oldest first, for Settings (task 237 rework): sync can
+    /// leave more than `maxLinks` (this phone's own beside an account's
+    /// ten); those past the first are not read for Today.
+    private(set) var allLinks: [CalendarLink] = []
     /// The latest events, from the cache or the network.
     private(set) var snapshot: EventsSnapshot?
     /// The API's rate limit asked to wait until then: refreshes are not
@@ -125,7 +129,7 @@ final class EventsModel {
         self.store = EventsStore(context: context)
         self.timeZone = timeZone
         self.now = now
-        links = store.links()
+        loadLinks()
         if links.isEmpty {
             // Events without a link to belong to are never shown or kept.
             if store.cachedEvents() != nil { store.cache(nil) }
@@ -134,8 +138,18 @@ final class EventsModel {
         }
     }
 
+    /// Under a calendar Settings lists past the first `maxLinks` (task 237
+    /// rework; wording for the user's approval).
+    nonisolated static let notInUseNote = "Not in use: Today shows the first 10 calendars. Remove a calendar to use this one."
+
+    /// False for a link past the first `maxLinks`: listed in Settings so it
+    /// can be removed, not read for Today.
+    func isInUse(_ link: CalendarLink) -> Bool {
+        links.contains { $0.id == link.id }
+    }
+
     var canAddLink: Bool {
-        links.count < Self.maxLinks
+        allLinks.count < Self.maxLinks
     }
 
     /// Whether this is the DEBUG sample (`-debugEvents YES`), whose links
@@ -276,7 +290,7 @@ final class EventsModel {
 
         let added = CalendarLink(name: name, url: url, createdAt: now())
         guard store.insert(added) else { throw AddProblem.notSaved }
-        links = store.links()
+        loadLinks()
 
         // Show the new calendar's events without asking a second time.
         let fresh = EventsSnapshot.make(from: answer, links: [added.id], timezone: zone, previous: nil, now: now())
@@ -301,7 +315,7 @@ final class EventsModel {
     func reloadLinksFromStore() -> Bool {
         guard !isFrozen else { return false }
         let before = links.map(\.id)
-        links = store.links()
+        loadLinks()
         let after = links.map(\.id)
         guard before != after else { return false }
         var next = links.isEmpty ? nil : snapshot
@@ -314,7 +328,7 @@ final class EventsModel {
     func remove(_ link: CalendarLink) async {
         let id = link.id
         guard store.delete(link) else { return }
-        links = store.links()
+        loadLinks()
         setSnapshot(links.isEmpty ? nil : snapshot?.removing(link: id))
         await refresh()
     }
@@ -343,8 +357,13 @@ final class EventsModel {
     }
 
     private func checkRoom(for url: String) throws {
-        guard links.count < Self.maxLinks else { throw AddProblem.limitReached }
-        guard !links.contains(where: { $0.url == url }) else { throw AddProblem.alreadyAdded }
+        guard allLinks.count < Self.maxLinks else { throw AddProblem.limitReached }
+        guard !allLinks.contains(where: { $0.url == url }) else { throw AddProblem.alreadyAdded }
+    }
+
+    private func loadLinks() {
+        allLinks = store.allLinks()
+        links = Array(allLinks.prefix(Self.maxLinks))
     }
 
     private func setSnapshot(_ value: EventsSnapshot?) {
@@ -394,6 +413,12 @@ extension EventsModel {
         let work = CalendarLink(name: "Work", url: "webcal://cal.example.org/sample/work", createdAt: now.addingTimeInterval(1))
         context.insert(family)
         context.insert(work)
+        // `-debugSyncOverflow YES`: 10 more, so two are not in use.
+        if UserDefaults.standard.bool(forKey: "debugSyncOverflow") {
+            for index in 0..<10 {
+                context.insert(CalendarLink(name: "Club \(index + 1)", url: "https://calendar.example.com/sample/club\(index).ics", createdAt: now.addingTimeInterval(Double(10 + index))))
+            }
+        }
         try context.save()
 
         let model = EventsModel(context: context, timeZone: { timeZone }, now: { now })

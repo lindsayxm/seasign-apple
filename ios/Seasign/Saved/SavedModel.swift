@@ -173,12 +173,15 @@ final class SavedModel {
     // MARK: Notes
 
     /// Takes what is typed in an article's notes: at most `notesLimit`
-    /// characters, kept as typed (spaces and line breaks included), written a
-    /// moment after typing stops. Returns the text as kept, which is what the
-    /// field should show.
+    /// characters and at most the server's cap in UTF-16 units
+    /// (`SyncCaps.savedNotes`, task 237 rework: sync never cuts notes, so
+    /// the editor keeps new ones within what syncs), kept as typed (spaces
+    /// and line breaks included), written a moment after typing stops.
+    /// Returns the text as kept, which is what the field should show.
     @discardableResult
     func editNotes(_ text: String, for id: UUID) -> String {
-        let kept = text.count > Self.notesLimit ? String(text.prefix(Self.notesLimit)) : text
+        let characters = text.count > Self.notesLimit ? String(text.prefix(Self.notesLimit)) : text
+        let kept = SyncText.clip(characters, maxUnits: SyncCaps.savedNotes)
         guard entries.contains(where: { $0.id == id }) else { return kept }
         drafts[id] = kept
         pendingWrites[id]?.cancel()

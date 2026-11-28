@@ -49,11 +49,16 @@ enum SyncHold: String, Sendable {
     case invalid
     /// The server holds a change as new or newer (`stale`); the pull brings it.
     case stale
+    /// Some of its text, cleaned, is longer than the server takes (task 237
+    /// rework): never cut on the phone, held until the person shortens it,
+    /// and counted in the note Settings shows (`SyncEngine.heldTooLong`).
+    case tooLong
 }
 
 /// A row deleted on this phone whose deletion the server has not taken yet
-/// (task 237). User store. Kept across sign-out (it is the person's own
-/// change); deleted once a push of it is answered.
+/// (task 237). User store. Deleted once a push of it is answered; dropped,
+/// unsent, when a session ends (task 237 rework: a deletion made here never
+/// reaches the next account) and at a sign-in after an earlier session.
 @Model
 final class SyncTombstone {
     /// A `SyncTable` raw value.
@@ -62,6 +67,10 @@ final class SyncTombstone {
     var rowID: String
     /// When it was deleted, Unix ms.
     var deletedAt: Int
+    /// True when the server refused the push that carried this deletion
+    /// alone (400): never sent again, but kept, so a pull never brings the
+    /// row back (task 237 rework). Nil: not refused.
+    var refused: Bool?
 
     init(table: String, rowID: String, deletedAt: Int) {
         self.table = table
@@ -80,14 +89,16 @@ enum SyncLedger {
     static func tombstoneLimit(_ table: SyncTable) -> Int { table.serverCap }
 
     /// Notes that `id` in `table` was deleted at `date`, when another phone
-    /// or the server may hold it: a row the server was known to hold, or one
-    /// whose ID any phone makes the same (a site, a saved article, a starter
-    /// list item). A row with a random ID that never reached the server
+    /// or the server may hold it: a row sync has a mark for (the engine
+    /// saves one before a row's first push is sent, so a row deleted while
+    /// that push is out, or after a push whose answer was lost, is covered),
+    /// or one whose ID any phone makes the same (a site, a saved article, a
+    /// starter list item). A row with a random ID that sync never touched
     /// needs no tombstone: nothing else can hold it.
     static func recordDeletion(_ table: SyncTable, id: UUID, at date: Date, in context: ModelContext) {
         let rowID = SyncIDs.wire(id)
         let mark = self.mark(table.rawValue, rowID, in: context)
-        let mayExistElsewhere = mark?.serverUpdatedAt != nil || sharedID(table, id)
+        let mayExistElsewhere = mark != nil || sharedID(table, id)
         if let mark { context.delete(mark) }
         guard mayExistElsewhere else { return }
         for old in tombstones(table, rowID, in: context) { context.delete(old) }

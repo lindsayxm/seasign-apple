@@ -38,7 +38,9 @@ struct CalendarSettingsSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HUDSectionHeader(title: "Other calendars")
 
-            ForEach(model.links, id: \.id) { link in
+            // Every stored link, so each can be removed; those past the
+            // first 10 say they are not in use (task 237 rework).
+            ForEach(model.allLinks, id: \.id) { link in
                 row(link)
             }
 
@@ -100,7 +102,9 @@ struct CalendarSettingsSection: View {
                 .accessibilityLabel("Remove \(link.name)")
                 .settingsAction(.removeCalendarLink)
             }
-            if let message = status?.message {
+            if !model.isInUse(link) {
+                HUDNote(text: EventsModel.notInUseNote, warning: true)
+            } else if let message = status?.message {
                 // A calendar that could not be read stands out; a partly
                 // read one is only noted.
                 HUDNote(text: message, warning: status?.problem != nil)

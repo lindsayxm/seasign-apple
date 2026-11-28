@@ -113,10 +113,11 @@ final class AccountModel {
     /// every search.
     @ObservationIgnored var onAIRefusalMayBeStale: (@MainActor () -> Void)?
     /// Sync (task 237): called when a session ends (sign-out, a 401, Sign
-    /// in with Apple revoked, account deletion) and when a new one starts,
-    /// before anything else hears of it, so sync forgets its cursors and
-    /// marks (`SyncEngine.forget`). Local data stays. Nothing to do with AI.
-    @ObservationIgnored var onSyncAccountChange: (@MainActor () -> Void)?
+    /// in with Apple revoked, account deletion: `.ended`) and when a new one
+    /// starts (`.started`), before anything else hears of it, so sync
+    /// forgets its cursors, marks and pending deletions
+    /// (`SyncEngine.forget`). Local data stays. Nothing to do with AI.
+    @ObservationIgnored var onSyncAccountChange: (@MainActor (SyncSessionChange) -> Void)?
     /// Sync (task 237): a link answered 200, so a 403 pause on sync may be
     /// over (`SyncEngine.subscriptionLinked`). Nothing to do with AI.
     @ObservationIgnored var onSubscriptionLinked: (@MainActor () -> Void)?
@@ -383,7 +384,7 @@ final class AccountModel {
             showsSetup = false
             setLinkOwed(true)
             // A new session: sync starts from nothing (task 237).
-            onSyncAccountChange?()
+            onSyncAccountChange?(.started)
             sessionChanged()
             // A new session: a 403 remembered from before it may be stale.
             onAIRefusalMayBeStale?()
@@ -557,7 +558,7 @@ final class AccountModel {
     }
 
     private func forgetAccount() {
-        onSyncAccountChange?()
+        onSyncAccountChange?(.ended)
         appleUsers.delete()
         setLinkOwed(false)
         resetLinkWait()

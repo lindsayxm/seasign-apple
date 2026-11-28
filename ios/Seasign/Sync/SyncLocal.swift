@@ -1,6 +1,15 @@
 import Foundation
 import SwiftData
 
+/// How a row would be pushed (`SyncLocal.outgoing`).
+enum SyncOutgoing: Equatable {
+    case row(SyncRow)
+    /// It cannot be sent as it is.
+    case invalid
+    /// Some text is longer than the server takes, once cleaned.
+    case tooLong
+}
+
 /// The phone's side of sync (task 237): this store's rows as `SyncRow`s and
 /// back. Reads and writes the given context; never saves (the engine saves
 /// after each step), never logs.
@@ -28,87 +37,126 @@ struct SyncLocal {
         return out
     }
 
-    /// The row as it is pushed, or nil when it cannot be sent as it is (an
+    /// The live row's own time (ms), or nil when there is no such row now.
+    func liveTime(_ table: SyncTable, id: String) -> Int? {
+        guard let uuid = UUID(uuidString: id) else { return nil }
+        switch table {
+        case .calendarLinks: return link(uuid).map { time($0.updatedAt ?? $0.createdAt) }
+        case .sites: return site(uuid).map { time($0.updatedAt ?? $0.createdAt) }
+        case .savedItems: return saved(uuid).map { time($0.updatedAt) }
+        case .listItems: return item(uuid).map { time($0.updatedAt) }
+        }
+    }
+
+    /// The copy of the row that is pushed. The stored row is never changed
+    /// here: the person's text stays exactly as typed (task 237 rework).
+    /// Each text field travels cleaned by the server's hidden-character rule
+    /// (`SyncText.clean`); a field that is still longer than the server's
+    /// cap once cleaned makes the row `.tooLong` (held, never cut); an
     /// address the server would refuse, a site or saved article whose ID is
-    /// not its address's, a title or name that is empty once cleaned). Text
-    /// is cleaned and clipped to the server's caps first; where that changes
-    /// what is stored, the stored row takes the cleaned text too, so both
-    /// sides hold the same (its time is left as it was).
-    func outgoing(_ table: SyncTable, id: String) -> SyncRow? {
+    /// not its address's, or a list title or calendar name that is empty
+    /// once cleaned makes it `.invalid`.
+    func outgoing(_ table: SyncTable, id: String) -> SyncOutgoing {
+        guard let uuid = UUID(uuidString: id) else { return .invalid }
+        var invalid = false
+        var tooLong = false
+        func text(_ value: String, _ cap: Int, min: Int = 0) -> String {
+            let cleaned = SyncText.clean(value)
+            if !SyncText.isClean(cleaned) || cleaned.utf16.count < min { invalid = true }
+            if cleaned.utf16.count > cap { tooLong = true }
+            return cleaned
+        }
+        func result(_ row: SyncRow) -> SyncOutgoing {
+            invalid ? .invalid : tooLong ? .tooLong : .row(row)
+        }
         switch table {
         case .calendarLinks:
-            guard let uuid = UUID(uuidString: id), let row = link(uuid),
-                  SyncAddress.isCalendarAddress(row.url),
-                  let name = SyncText.prepare(row.name, maxUnits: SyncCaps.calendarName, minUnits: 1)
-            else { return nil }
-            if name != row.name { row.name = name }
-            return SyncRow(id: id, updatedAt: time(row.updatedAt ?? row.createdAt), fields: [
-                "name": .text(name),
+            guard let row = link(uuid), SyncAddress.isCalendarAddress(row.url) else { return .invalid }
+            return result(SyncRow(id: id, updatedAt: time(row.updatedAt ?? row.createdAt), fields: [
+                "name": .text(text(row.name, SyncCaps.calendarName, min: 1)),
                 "url": .text(row.url),
                 "createdAt": .int(time(row.createdAt)),
-            ])
+            ]))
         case .sites:
-            guard let uuid = UUID(uuidString: id), let row = site(uuid),
-                  row.id == SyncIDs.site(url: row.url),
-                  SyncAddress.isWebAddress(row.url),
-                  row.feedUrl.map(SyncAddress.isWebAddress) ?? true,
-                  let title = SyncText.prepare(row.title, maxUnits: SyncCaps.siteTitle),
-                  let category = SyncText.prepare(row.category, maxUnits: SyncCaps.siteCategory)
-            else { return nil }
-            if title != row.title { row.title = title }
-            if category != row.category { row.category = category }
-            return SyncRow(id: id, updatedAt: time(row.updatedAt ?? row.createdAt), fields: [
+            guard let row = site(uuid), row.id == SyncIDs.site(url: row.url), SyncAddress.isWebAddress(row.url),
+                  row.feedUrl.map(SyncAddress.isWebAddress) ?? true
+            else { return .invalid }
+            return result(SyncRow(id: id, updatedAt: time(row.updatedAt ?? row.createdAt), fields: [
                 "url": .text(row.url),
-                "title": .text(title),
-                "category": .text(category),
+                "title": .text(text(row.title, SyncCaps.siteTitle)),
+                "category": .text(text(row.category, SyncCaps.siteCategory)),
                 "mode": .text(row.mode.rawValue),
                 "feedUrl": row.feedUrl.map(SyncValue.text) ?? .null,
                 "createdAt": .int(time(row.createdAt)),
-            ])
+            ]))
         case .savedItems:
-            guard let uuid = UUID(uuidString: id), let row = saved(uuid),
-                  row.id == SyncIDs.saved(link: row.link),
-                  SyncAddress.isWebAddress(row.link),
-                  let title = SyncText.prepare(row.title, maxUnits: SyncCaps.savedTitle),
-                  let source = SyncText.prepare(row.source, maxUnits: SyncCaps.savedSource),
-                  let category = SyncText.prepare(row.category, maxUnits: SyncCaps.savedCategory),
-                  let notes = SyncText.prepare(row.notes, maxUnits: SyncCaps.savedNotes)
-            else { return nil }
-            let excerpt = row.excerpt.flatMap { SyncText.prepare($0, maxUnits: SyncCaps.savedExcerpt) }
+            guard let row = saved(uuid), row.id == SyncIDs.saved(link: row.link), SyncAddress.isWebAddress(row.link) else { return .invalid }
             let isAI = row.originRaw == FeedOrigin.ai.rawValue
-            let interest = isAI ? row.interest.flatMap { SyncText.prepare($0, maxUnits: SyncCaps.savedInterest) } : nil
-            if title != row.title { row.title = title }
-            if source != row.source { row.source = source }
-            if category != row.category { row.category = category }
-            if notes != row.notes { row.notes = notes }
-            if excerpt != row.excerpt { row.excerpt = excerpt }
-            if isAI, interest != row.interest { row.interest = interest }
             let dateSource = FeedDateSource(rawValue: row.dateSourceRaw) ?? .published
-            return SyncRow(id: id, updatedAt: time(row.updatedAt), fields: [
+            let interest: SyncValue = isAI ? row.interest.map { .text(text($0, SyncCaps.savedInterest)) } ?? .null : .null
+            return result(SyncRow(id: id, updatedAt: time(row.updatedAt), fields: [
                 "link": .text(row.link),
-                "title": .text(title),
-                "source": .text(source),
+                "title": .text(text(row.title, SyncCaps.savedTitle)),
+                "source": .text(text(row.source, SyncCaps.savedSource)),
                 "published": .int(min(max(SyncTime.ms(row.published), 0), SyncTime.latest)),
                 "dateSource": .text(dateSource.rawValue),
-                "excerpt": excerpt.map(SyncValue.text) ?? .null,
-                "category": .text(category),
-                "notes": .text(notes),
+                "excerpt": row.excerpt.map { .text(text($0, SyncCaps.savedExcerpt)) } ?? .null,
+                "category": .text(text(row.category, SyncCaps.savedCategory)),
+                "notes": .text(text(row.notes, SyncCaps.savedNotes)),
                 "savedAt": .int(time(row.savedAt)),
                 "origin": .text(isAI ? FeedOrigin.ai.rawValue : FeedOrigin.site.rawValue),
-                "interest": interest.map(SyncValue.text) ?? .null,
-            ])
+                "interest": interest,
+            ]))
         case .listItems:
-            guard let uuid = UUID(uuidString: id), let row = item(uuid),
-                  let title = SyncText.prepare(row.title, maxUnits: SyncCaps.listTitle, minUnits: 1)
-            else { return nil }
-            if title != row.title { row.title = title }
-            return SyncRow(id: id, updatedAt: time(row.updatedAt), fields: [
+            guard let row = item(uuid) else { return .invalid }
+            return result(SyncRow(id: id, updatedAt: time(row.updatedAt), fields: [
                 "kind": .text(row.kind.rawValue),
-                "title": .text(title),
+                "title": .text(text(row.title, SyncCaps.listTitle, min: 1)),
                 "isDone": .bool(row.isDone),
                 "createdAt": .int(time(row.createdAt)),
-            ])
+            ]))
         }
+    }
+
+    /// True when the row as this phone would push it now holds what `row`
+    /// (from the server) holds: the echo of this phone's own push (whose
+    /// text went cleaned), or the same row from another phone. Times aside.
+    func matches(_ table: SyncTable, _ row: SyncRow) -> Bool {
+        guard case .row(let mine) = outgoing(table, id: row.id) else { return false }
+        return mine.fields == row.fields
+    }
+
+    /// Sets the live row's own time to the server's (ms), changing nothing
+    /// else: an echo whose time the server held back to its clock.
+    func setTime(_ table: SyncTable, id: String, _ ms: Int) {
+        guard let uuid = UUID(uuidString: id) else { return }
+        let date = SyncTime.date(ms)
+        switch table {
+        case .calendarLinks: if let row = link(uuid), row.updatedAt != date { row.updatedAt = date }
+        case .sites: if let row = site(uuid), row.updatedAt != date { row.updatedAt = date }
+        case .savedItems: if let row = saved(uuid), row.updatedAt != date { row.updatedAt = date }
+        case .listItems: if let row = item(uuid), row.updatedAt != date { row.updatedAt = date }
+        }
+    }
+
+    /// A saved article's notes as stored, or nil when there is no such row.
+    func savedNotes(_ id: String) -> String? {
+        UUID(uuidString: id).flatMap(saved)?.notes
+    }
+
+    /// Adds `other` to the saved article's notes the way the launch
+    /// migration merges two rows (`SyncRekey.mergedNotes`: after a blank
+    /// line, unless already there). When that changes them and `at` is
+    /// given, the row's time becomes `at` (ms), so the merged notes are
+    /// pushed. True when the notes changed.
+    @discardableResult
+    func mergeNotes(_ id: String, adding other: String, at ms: Int?) -> Bool {
+        guard let row = UUID(uuidString: id).flatMap(saved) else { return false }
+        let merged = SyncRekey.mergedNotes(kept: row.notes, other: other)
+        guard merged != row.notes else { return false }
+        row.notes = merged
+        if let ms { row.updatedAt = SyncTime.date(ms) }
+        return true
     }
 
     /// Takes a live row from the server: updates the local row with that ID,
@@ -204,18 +252,6 @@ struct SyncLocal {
         case .sites: if let row = site(uuid) { context.delete(row) }
         case .savedItems: if let row = saved(uuid) { context.delete(row) }
         case .listItems: if let row = item(uuid) { context.delete(row) }
-        }
-    }
-
-    /// True when rows of `table` have unsaved changes (text cleaned for a push).
-    func hasChangedRows(_ table: SyncTable) -> Bool {
-        context.changedModelsArray.contains { model in
-            switch table {
-            case .calendarLinks: model is CalendarLink
-            case .sites: model is Site
-            case .savedItems: model is SavedItem
-            case .listItems: model is ListItem
-            }
         }
     }
 

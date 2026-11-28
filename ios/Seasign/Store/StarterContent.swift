@@ -71,14 +71,15 @@ enum StarterContent {
     /// Opens the stores (`LocalStore.open`) and, only when the user store was
     /// created by this open, writes the starter content into it. The app's
     /// one way of opening its stores.
-    /// Then, on every launch, sync's re-keying (`SyncRekey`, task 237), before
-    /// any model reads the store.
+    /// Then, on every launch, sync's launch migration (`SyncRekey`, task 237;
+    /// its one-time parts run once per store), before any model reads the
+    /// store.
     static func open(_ files: LocalStore.Files = .standard, now: Date = Date()) throws(LocalStore.UserStoreUnreadable) -> LocalStore.Opened {
         let opened = try LocalStore.open(files)
         if opened.userStoreIsNew {
             seed(ModelContext(opened.container), now: now)
         }
-        SyncRekey.run(ModelContext(opened.container))
+        SyncRekey.run(ModelContext(opened.container), now: now)
         return opened
     }
 

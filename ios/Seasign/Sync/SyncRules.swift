@@ -151,7 +151,9 @@ enum SyncText {
     }
 
     /// The longest start of `text` of at most `maxUnits` UTF-16 units that
-    /// ends on a character boundary (never half an emoji or cluster).
+    /// ends on a character boundary (never half an emoji or cluster). Used
+    /// only where the person types (the notes editor's limit); sync never
+    /// cuts stored text.
     static func clip(_ text: String, maxUnits: Int) -> String {
         guard text.utf16.count > maxUnits else { return text }
         var units = 0
@@ -163,18 +165,6 @@ enum SyncText {
             end = text.index(after: end)
         }
         return String(text[..<end])
-    }
-
-    /// Text ready to push: cleaned, clipped to `maxUnits`, cleaned again,
-    /// and checked by the rule. Nil when it cannot be made to pass (never
-    /// expected), or when it comes out shorter than `minUnits`.
-    static func prepare(_ text: String, maxUnits: Int, minUnits: Int = 0) -> String? {
-        var value = clean(clip(clean(text), maxUnits: maxUnits))
-        if !isClean(value) {
-            value = clean(String(String.UnicodeScalarView(value.unicodeScalars.filter { !joiners.contains($0.value) })))
-        }
-        guard isClean(value), value.utf16.count <= maxUnits, value.utf16.count >= minUnits else { return nil }
-        return value
     }
 
     /// The indices of the scalars the rule refuses.

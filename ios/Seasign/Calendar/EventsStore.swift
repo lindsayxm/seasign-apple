@@ -7,17 +7,21 @@ import SwiftData
 struct EventsStore {
     let context: ModelContext
 
-    /// The links in the order they were added, at most `EventsModel.maxLinks`
-    /// (the most `POST /v1/calendar/events` takes). Sync can leave more in
-    /// the store (task 237: this phone's own links the account had no room
-    /// for, beside the account's ten); the rest stay stored, unshown and
-    /// unsent, until one of the first is removed.
-    func links() -> [CalendarLink] {
+    /// Every link in the order they were added. Settings lists them all, so
+    /// each can be removed (task 237 rework): sync can leave more than
+    /// `EventsModel.maxLinks` in the store (this phone's own links beside an
+    /// account's ten).
+    func allLinks() -> [CalendarLink] {
         let all = (try? context.fetch(FetchDescriptor<CalendarLink>())) ?? []
-        let sorted = all.sorted {
+        return all.sorted {
             ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
         }
-        return Array(sorted.prefix(EventsModel.maxLinks))
+    }
+
+    /// The links in use: the first `EventsModel.maxLinks` of `allLinks()`
+    /// (the most `POST /v1/calendar/events` takes). Today reads only these.
+    func links() -> [CalendarLink] {
+        Array(allLinks().prefix(EventsModel.maxLinks))
     }
 
     /// Saves a new link. Returns false, with nothing stored, if it could not be written.

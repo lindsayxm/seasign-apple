@@ -9,17 +9,21 @@ struct FeedStore {
 
     // MARK: Sites
 
-    /// The sites in the order they were added, at most `FeedModel.maxSites`
-    /// (the most `POST /v1/feed` takes). Sync can leave more in the store
-    /// (task 237: this phone's own sites the account had no room for, beside
-    /// the account's fifty); the rest stay stored, unshown and unread, until
-    /// one of the first is removed.
-    func sites() -> [Site] {
+    /// Every followed site in the order they were added. Settings lists them
+    /// all, so each can be removed (task 237 rework): sync can leave more
+    /// than `FeedModel.maxSites` in the store (this phone's own sites beside
+    /// an account's fifty).
+    func allSites() -> [Site] {
         let all = (try? context.fetch(FetchDescriptor<Site>())) ?? []
-        let sorted = all.sorted {
+        return all.sorted {
             ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
         }
-        return Array(sorted.prefix(FeedModel.maxSites))
+    }
+
+    /// The sites in use: the first `FeedModel.maxSites` of `allSites()` (the
+    /// most `POST /v1/feed` takes). Today reads only these.
+    func sites() -> [Site] {
+        Array(allSites().prefix(FeedModel.maxSites))
     }
 
     /// Saves a new site. Returns false, with nothing stored, if it could not

@@ -91,6 +91,11 @@ struct AccountSubscriptionRows: View {
                     }
                     .buttonStyle(.hudLink)
                 }
+                if let sync {
+                    ForEach(SyncTable.cycleOrder.filter { sync.heldTooLong[$0] != nil }, id: \.self) { table in
+                        HUDNote(text: SyncWords.tooLong(table, sync.heldTooLong[table] ?? 0), warning: true)
+                    }
+                }
                 if let note = account.note {
                     HUDNote(text: note.text, warning: true)
                     if note.offersLinkAgain {

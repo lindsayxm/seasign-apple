@@ -192,7 +192,11 @@ struct SeasignApp: App {
             // account sample it is frozen and sends nothing.
             // `-debugSyncLimit <collection>` (`calendarLinks`, `sites`,
             // `savedItems`, `listItems`, with an account sample) shows that
-            // collection's limit note in Settings.
+            // collection's limit note in Settings; `-debugSyncTooLong
+            // <collection>` that collection's too-long note (two rows).
+            // `-debugSyncOverflow YES` (with `-debugFeed` / `-debugEvents`)
+            // adds sample sites past 50 and links past 10, so Settings shows
+            // which are not in use.
             let account: AccountModel
             let sync: SyncEngine
             if let named = defaults.string(forKey: "debugAccount") {
@@ -205,7 +209,8 @@ struct SeasignApp: App {
                 )
                 sync = SyncEngine.frozen(
                     context: container.mainContext,
-                    limitNote: defaults.string(forKey: "debugSyncLimit").flatMap(SyncTable.init(rawValue:))
+                    limitNote: defaults.string(forKey: "debugSyncLimit").flatMap(SyncTable.init(rawValue:)),
+                    heldTooLong: defaults.string(forKey: "debugSyncTooLong").flatMap(SyncTable.init(rawValue:))
                 )
             } else {
                 account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
@@ -305,6 +310,8 @@ struct SeasignApp: App {
     /// `onSessionStatusChange` (Google push's, task 238) is kept and called
     /// first. A session that ends or starts wipes what sync knew about the
     /// server; a 401 on a sync request ends the session through the account;
+    /// pending deletions go when a session ends (and at a sign-in after an
+    /// earlier session: `SyncEngine.forget`);
     /// a link answered 200 ends a 403 pause; nothing starts while a link is
     /// under way. Nothing here touches AI search. The engine sends nothing
     /// until Today's active scene says the app is in the foreground.
@@ -313,7 +320,7 @@ struct SeasignApp: App {
         sync.forgetIfSignedOut(account.sessionStatus)
         sync.onSessionEnded = { [weak account] in account?.sessionDidEnd() }
         sync.linkPending = { [weak account] in account?.isLinking ?? false }
-        account.onSyncAccountChange = { [weak sync] in sync?.forget() }
+        account.onSyncAccountChange = { [weak sync] change in sync?.forget(change) }
         account.onSubscriptionLinked = { [weak sync] in sync?.subscriptionLinked() }
         let update: @MainActor (SubscriptionState) -> Void = { [weak account, weak sync] state in
             guard let account, let sync else { return }

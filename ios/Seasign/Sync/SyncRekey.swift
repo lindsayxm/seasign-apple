@@ -5,6 +5,8 @@ import SwiftData
 /// Runs on every launch (`StarterContent.open`), before any model reads the
 /// store; on a store already in line it changes nothing.
 ///
+/// EVERY LAUNCH (idempotent: an ID derived from an address is the same
+/// every time):
 /// - Every site gets the UUIDv5 of its page address as its ID, and every
 ///   saved article the UUIDv5 of its link (`SyncIDs`). What points at a
 ///   site's ID moves with it: each cached feed item's `siteID` and the
@@ -21,22 +23,35 @@ import SwiftData
 /// - A site or calendar link with no `updatedAt` (stores from before task
 ///   237) gets one: a starter site exactly as seeded is untouched
 ///   (`SyncTime.starter`), anything else its `createdAt`.
+///
+/// ONCE PER STORE (task 237 rework; a `StoreMigration` row named `onceName`
+/// is the done mark, saved in the same save as what it covers):
 /// - A starter list item from task 218, which got a random ID, gets the fixed
 ///   starter ID when it is plainly the untouched starter: same list, same
-///   title, not done, never changed (`updatedAt` equal to `createdAt`), and
-///   no row has the fixed ID yet. Its time becomes `SyncTime.starter`.
+///   title, not done, never changed (`updatedAt` equal to `createdAt`), no
+///   row has the fixed ID yet, and no deletion of the starter is waiting
+///   (a store the first version of task 237 already ran on, where the
+///   person deleted the starter and typed the line again). Its time becomes
+///   `SyncTime.starter`. Done every launch before the rework, it took a line
+///   the person typed after deleting the starter for the starter, and the
+///   server's deletion of the starter then deleted it.
+/// - A synced setting (zip, HUD hue, HUD lightness) with no change time
+///   whose value differs from a fresh install's (zip `SkyStore.defaultZip`,
+///   no colour) is stamped with `now`, so a choice made before sync beats a
+///   fresh phone's defaults, which carry `SyncTime.starter`. A default value
+///   keeps the starter time.
 ///
 /// Safe to stop at any point and to run again. The two stores are separate
 /// SQLite files and one save is not atomic across them, so the cache rows
-/// are moved and saved first, then the user rows: a stop between the two
-/// leaves cached items pointing at the new site IDs, and the next run maps
-/// the old IDs again to the same new ones (an ID derived from its address
-/// is the same every time). A save that fails is rolled back and tried
-/// again at the next launch; cached feed items that end up pointing at no
-/// site are only a cache, pruned and fetched again.
+/// are moved and saved first, then the user rows (with the one-time parts
+/// and their done mark): a stop between the two leaves cached items
+/// pointing at the new site IDs, and the next run maps the old IDs again to
+/// the same new ones and does the one-time parts then. A save that fails is
+/// rolled back and tried again at the next launch; cached feed items that
+/// end up pointing at no site are only a cache, pruned and fetched again.
 @MainActor
 enum SyncRekey {
-    static func run(_ context: ModelContext) {
+    static func run(_ context: ModelContext, now: Date = Date()) {
         let sites = (try? context.fetch(FetchDescriptor<Site>())) ?? []
         let saved = (try? context.fetch(FetchDescriptor<SavedItem>())) ?? []
         let lists = (try? context.fetch(FetchDescriptor<ListItem>())) ?? []
@@ -119,17 +134,43 @@ enum SyncRekey {
             userChanged = true
         }
 
-        for starter in StarterContent.listItems where !lists.contains(where: { $0.id == starter.id }) {
-            if let row = lists.first(where: {
-                $0.kindRaw == starter.kind.rawValue && $0.title == starter.title && !$0.isDone && $0.updatedAt == $0.createdAt
-            }) {
-                row.id = starter.id
-                row.updatedAt = StarterContent.untouched
-                userChanged = true
+        // 3. Once per store, saved with its done mark.
+        let name = onceName
+        let done = ((try? context.fetchCount(FetchDescriptor<StoreMigration>(predicate: #Predicate { $0.name == name }))) ?? 0) > 0
+        if !done {
+            let pendingStarterDeletions = Set(
+                ((try? context.fetch(FetchDescriptor<SyncTombstone>())) ?? []).filter { $0.table == SyncTable.listItems.rawValue }.map(\.rowID)
+            )
+            for starter in StarterContent.listItems
+            where !lists.contains(where: { $0.id == starter.id }) && !pendingStarterDeletions.contains(SyncIDs.wire(starter.id)) {
+                if let row = lists.first(where: {
+                    $0.kindRaw == starter.kind.rawValue && $0.title == starter.title && !$0.isDone && $0.updatedAt == $0.createdAt
+                }) {
+                    row.id = starter.id
+                    row.updatedAt = StarterContent.untouched
+                }
             }
+            // No settings row yet (a new store): nothing was chosen; the one
+            // the app makes on first read carries the defaults.
+            if let settings = (try? context.fetch(FetchDescriptor<Settings>()))?.first {
+                stampChosenSettings(settings, now: now)
+            }
+            context.insert(StoreMigration(name: onceName, doneAt: now))
+            userChanged = true
         }
 
         if userChanged { _ = save(context) }
+    }
+
+    /// The done mark of the one-time parts (`StoreMigration.name`).
+    static let onceName = "sync-237-once"
+
+    /// A setting chosen before sync (no change time, not a fresh install's
+    /// value) takes `now` as its change time.
+    static func stampChosenSettings(_ settings: Settings, now: Date) {
+        if settings.zipChangedAt == nil, settings.zip != SkyStore.defaultZip { settings.zipChangedAt = now }
+        if settings.hudHueChangedAt == nil, settings.hudHue != nil { settings.hudHueChangedAt = now }
+        if settings.hudLightnessChangedAt == nil, settings.hudLightness != nil { settings.hudLightnessChangedAt = now }
     }
 
     /// The notes kept when two saved rows become one.

@@ -32,7 +32,9 @@ struct SitesSettingsSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HUDSectionHeader(title: "Sea signs")
 
-            ForEach(model.sites, id: \.id) { site in
+            // Every stored site, so each can be removed; those past the
+            // first 50 say they are not in use (task 237 rework).
+            ForEach(model.allSites, id: \.id) { site in
                 row(site)
             }
 
@@ -58,7 +60,7 @@ struct SitesSettingsSection: View {
             Button(role: .destructive) {
                 let id = removal.id
                 Task {
-                    if let site = model.sites.first(where: { $0.id == id }) {
+                    if let site = model.allSites.first(where: { $0.id == id }) {
                         model.remove(site)
                     }
                 }
@@ -97,7 +99,11 @@ struct SitesSettingsSection: View {
                 .accessibilityLabel("Remove " + site.title)
                 .settingsAction(.removeSite)
             }
-            HUDNote(text: line.text, warning: line.isProblem)
+            if model.isInUse(site) {
+                HUDNote(text: line.text, warning: line.isProblem)
+            } else {
+                HUDNote(text: FeedModel.notInUseNote, warning: true)
+            }
             HUDRule()
         }
     }

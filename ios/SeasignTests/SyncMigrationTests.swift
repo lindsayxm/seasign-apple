@@ -101,7 +101,9 @@ import Testing
         #expect(link.updatedAt == link.createdAt)
         let settings = try #require(try context.fetch(FetchDescriptor<Settings>()).first)
         #expect(settings.zip == "10001")
-        #expect(settings.zipChangedAt == nil)
+        // Chosen before sync: stamped once, at the migration (task 237 rework).
+        #expect(settings.zipChangedAt != nil)
+        #expect(try context.fetchCount(FetchDescriptor<StoreMigration>()) == 1)
         #expect(try context.fetch(FetchDescriptor<SyncMark>()).isEmpty)
         #expect(try context.fetch(FetchDescriptor<SyncTombstone>()).isEmpty)
     }

@@ -72,9 +72,11 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
     /// The server's clock (Unix ms).
     var now: Int {
         get { lock.withLock { clock } }
-        set { lock.withLock { clock = newValue } }
+        set { lock.withLock { fixedClock = newValue } }
     }
-    private var clock = 1_795_900_000_000
+    private var fixedClock = 1_795_900_000_000
+    /// Under the lock.
+    private var clock: Int { source?() ?? fixedClock }
     /// False: every request is 403 `subscription_required`.
     var entitled: Bool {
         get { lock.withLock { isEntitled } }
@@ -110,12 +112,45 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
     }
     private var refused: Set<String> = []
 
-    /// Called as each request arrives, before it is answered (outside the lock).
-    var onRequest: (@Sendable () async -> Void)? {
+    /// Called as each request arrives (its method and path, no query),
+    /// before it is answered and outside the lock: a test edits or deletes
+    /// rows on the phone here to act DURING a push or a pull.
+    var onRequest: (@Sendable (HTTPRequest.Method, String) async -> Void)? {
         get { lock.withLock { hook } }
         set { lock.withLock { hook = newValue } }
     }
-    private var hook: (@Sendable () async -> Void)?
+    private var hook: (@Sendable (HTTPRequest.Method, String) async -> Void)?
+
+    /// When set, the server's clock is read from here (Unix ms) instead of
+    /// `now`: a test ties it to the phones' clock to make the server's clamp
+    /// (`min(updatedAt, now)`) real.
+    var clockSource: (@Sendable () -> Int)? {
+        get { lock.withLock { source } }
+        set { lock.withLock { source = newValue } }
+    }
+    private var source: (@Sendable () -> Int)?
+
+    /// The next push to `path` is stored but answered with no answer at
+    /// all (the answer lost on the way back).
+    func loseAnswerNext(path: String) {
+        lock.withLock { losing.insert(path) }
+    }
+    private var losing: Set<String> = []
+
+    /// When set, a pull page holds at most this many rows, whatever the
+    /// phone asks for.
+    var pageRows: Int? {
+        get { lock.withLock { pageCap } }
+        set { lock.withLock { pageCap = newValue } }
+    }
+    private var pageCap: Int?
+
+    /// True: every page says `more: true`, whatever is left (a broken server).
+    var alwaysMore: Bool {
+        get { lock.withLock { endless } }
+        set { lock.withLock { endless = newValue } }
+    }
+    private var endless = false
 
     /// Another account: nothing stored.
     func wipeAccount() {
@@ -210,10 +245,10 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
     func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
         var data = Data()
         if let body { data = try await Data(collecting: body, upTo: 1 << 22) }
-        if let hook = onRequest { await hook() }
         let full = request.path ?? ""
         let parts = full.split(separator: "?", maxSplits: 1).map(String.init)
         let path = parts.first ?? ""
+        if let hook = onRequest { await hook(request.method, path) }
         let query = parts.count > 1 ? parts[1] : ""
         let answer: (Int, Any, Int?) = lock.withLock {
             recorded.append(Recorded(method: request.method, path: path, query: query, body: data))
@@ -254,7 +289,9 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         guard Self.specs[path] != nil else { return (404, error("invalid_request"), nil) }
         if path == "/v1/sync/calendar-links", noKey { return (503, error("sync_unavailable"), nil) }
         if request.method == .get { return pull(path, query: query) }
-        return push(path, body: body)
+        let answer = push(path, body: body)
+        if losing.remove(path) != nil { return (-1, [:], nil) }
+        return answer
     }
 
     // MARK: Push
@@ -401,8 +438,9 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
               let cursorRevision = Int(match.1)
         else { return (400, error("invalid_request"), nil) }
         let cursorFloor = match.2.flatMap { Int($0) } ?? 0
-        let limit = Int(params["limit"] ?? "100") ?? 100
-        guard (1...200).contains(limit) else { return (400, error("invalid_request"), nil) }
+        let asked = Int(params["limit"] ?? "100") ?? 100
+        guard (1...200).contains(asked) else { return (400, error("invalid_request"), nil) }
+        let limit = min(asked, pageCap ?? asked)
         let floor = floors[path] ?? 0
         if cursorRevision > revision || (cursorRevision != 0 && cursorRevision < floor && cursorFloor != floor) {
             return (200, ["rows": [], "cursor": "0", "more": false, "reset": true], nil)
@@ -425,7 +463,7 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             lastRevision = row.revision
         }
         let cursor = lastRevision == 0 && floor == 0 ? "0" : "\(lastRevision).\(floor)"
-        return (200, ["rows": out, "cursor": cursor, "more": cut || page.count == limit, "reset": false], nil)
+        return (200, ["rows": out, "cursor": cursor, "more": endless || cut || page.count == limit, "reset": false], nil)
     }
 
     // MARK: Settings

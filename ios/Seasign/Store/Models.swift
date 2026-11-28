@@ -77,6 +77,23 @@ final class Settings {
     }
 }
 
+/// A one-time launch migration that has run on this store (task 237
+/// rework): one row per migration, by `name`, never deleted, so its
+/// one-time parts never run twice. User store, saved in the same save as
+/// what the migration changed.
+@Model
+final class StoreMigration {
+    /// Which migration (`SyncRekey.onceName`).
+    var name: String
+    /// When it ran.
+    var doneAt: Date
+
+    init(name: String, doneAt: Date) {
+        self.name = name
+        self.doneAt = doneAt
+    }
+}
+
 /// No longer used (task 230: the server counts the one search a day; task
 /// 238 keeps the server's wait in `Settings.aiNextSearchAt` instead). Was
 /// how many AI searches the phone sent on one local calendar day. Kept in the
@@ -134,12 +151,12 @@ enum SeasignSchema {
     /// What the user entered: settings, the Do/Get lists, the calendar links,
     /// the followed sites, the saved articles with their notes, the day's AI
     /// search count, the Google connection state with the chosen Google
-    /// calendars (deleted only when the user disconnects Google), and sync's
-    /// bookkeeping (task 237: marks and pending deletions). Never deleted by
-    /// the app otherwise.
+    /// calendars (deleted only when the user disconnects Google), sync's
+    /// bookkeeping (task 237: marks and pending deletions) and the done marks
+    /// of one-time launch migrations. Never deleted by the app otherwise.
     static let userModels: [any PersistentModel.Type] = [
         Settings.self, ListItem.self, CalendarLink.self, Site.self, SavedItem.self, SearchCount.self,
-        GoogleAccount.self, GoogleCalendarChoice.self, SyncMark.self, SyncTombstone.self,
+        GoogleAccount.self, GoogleCalendarChoice.self, SyncMark.self, SyncTombstone.self, StoreMigration.self,
     ]
     /// Copies of what the API returned. Safe to throw away.
     static let cacheModels: [any PersistentModel.Type] = [

@@ -32,15 +32,18 @@ final class SyncTestPhone {
     let defaults: UserDefaults
     let clock: SyncTestClock
     let session: InMemorySessionTokenStore
+    let sleeps = SleepLog()
     var sessionEnded = 0
     var applied: [SyncChanges] = []
 
-    init(server: SyncFakeServer, clock: SyncTestClock, seeded: Bool = true, observesSaves: Bool = false, defaults given: UserDefaults? = nil) throws {
+    init(server: SyncFakeServer, clock: SyncTestClock, seeded: Bool = true, observesSaves: Bool = false, defaults given: UserDefaults? = nil, store: ModelContainer? = nil) throws {
         self.clock = clock
-        container = try SeasignSchema.inMemoryContainer()
+        container = try store ?? SeasignSchema.inMemoryContainer()
         context = container.mainContext
         if seeded { StarterContent.seed(context, now: clock.now) }
-        defaults = given ?? UserDefaults(suiteName: "sync-tests-\(UUID().uuidString)")!
+        // In memory only: a suite per phone left hundreds of files in the
+        // simulators' containers.
+        defaults = given ?? MemoryDefaults()
         session = InMemorySessionTokenStore(SessionToken(SyncFakeServer.token))
         let api = SeasignAPI(serverURL: URL(string: "https://sync.test")!, transport: server, keyNeedsHTTPS: true, session: session)
         engine = SyncEngine(
@@ -49,7 +52,15 @@ final class SyncTestPhone {
             defaults: defaults,
             now: { [clock] in clock.now },
             pushDelay: .milliseconds(10),
-            sleep: { [clock] duration in clock.advance(duration) },
+            sleep: { [clock, sleeps] duration in
+                // A zero sleep moves no clock: counted, and after many in a
+                // row the clock is moved so a spinning engine ends the test.
+                if duration <= .zero {
+                    if sleeps.zero() > 50 { clock.advance(1) }
+                } else {
+                    clock.advance(duration)
+                }
+            },
             observesSaves: observesSaves
         )
         engine.onSessionEnded = { [weak self] in self?.sessionEnded += 1 }
@@ -158,9 +169,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(clipped.utf16.count <= 1000)
         #expect(clipped.count == 1000 / 8)
         #expect(SyncText.isClean(clipped))
-        #expect(SyncText.prepare("  ", maxUnits: 10, minUnits: 1) == "  ")
-        #expect(SyncText.prepare("\u{200b}", maxUnits: 10, minUnits: 1) == nil)
-        #expect(SyncText.prepare(String(repeating: "é", count: 3000), maxUnits: 1000)?.utf16.count == 1000)
+        #expect(SyncText.clip(String(repeating: "é", count: 3000), maxUnits: 1000).utf16.count == 1000)
+        #expect(SyncText.clean("\u{200b}").isEmpty)
     }
 
     @Test func addressesPassOnlyAsTheServerTakesThem() {
@@ -493,23 +503,30 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
 
     // Text before it is pushed
 
-    @Test func textIsCleanedAndClippedBeforeItIsPushedAndKeptThatWayHere() async throws {
+    /// Task 237 rework: the pushed copy is cleaned; the phone keeps the text
+    /// as typed; text over a cap is held, never cut (more in
+    /// `SyncReworkTests`).
+    @Test func textIsCleanedInThePushedCopyAndNeverCutHere() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let long = String(repeating: "\u{1F30A}", count: 700) // 1400 UTF-16 units
-        let item = phone.addItem("Go\u{200b} outside \u{202e}now")
+        let typed = "Go\u{200b} outside \u{202e}now"
+        let item = phone.addItem(typed)
         let item2 = phone.addItem(long)
         phone.saved.save(article("https://news.example.com/notes"))
         let saved = try #require(phone.savedItems().first)
-        saved.notes = String(repeating: "\u{1F469}\u{200d}\u{1F467}", count: 1000) // 5000 units
+        let notes = String(repeating: "\u{1F469}\u{200d}\u{1F467}", count: 1000) // 5000 units
+        saved.notes = notes
         try phone.context.save()
 
         await phone.sync()
         #expect(server.pushes(SyncFakeServer.path(.listItems)).count == 1)
-        #expect(item.title == "Go outside now")
-        #expect(item2.title.utf16.count <= SyncCaps.listTitle)
-        #expect(saved.notes.utf16.count <= SyncCaps.savedNotes)
+        #expect(item.title == typed)
+        #expect(item2.title == long)
+        #expect(saved.notes == notes)
         #expect(server.live(.listItems)[SyncIDs.wire(item.id)]?.values["title"] as? String == "Go outside now")
-        #expect(server.live(.savedItems).count == 1)
+        #expect(server.live(.listItems)[SyncIDs.wire(item2.id)] == nil)
+        #expect(server.live(.savedItems).isEmpty)
+        #expect(phone.engine.heldTooLong == [.listItems: 1, .savedItems: 1])
         #expect(!phone.engine.hasLocalChanges())
     }
 
@@ -545,7 +562,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     @Test func neverMoreThanThirtyRequestsAMinute() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let times = TimesBox()
-        server.onRequest = { [clock] in times.add(clock.now) }
+        server.onRequest = { [clock] _, _ in times.add(clock.now) }
         let notes = String(repeating: "\u{6f22}", count: 3900)
         for i in 0..<80 {
             let item = SavedItem(ReadingItem(link: "https://news.example.com/\(i)", title: "T", source: "S", published: clock.now, dateSource: .published, excerpt: nil, category: "C"), notes: notes, savedAt: clock.now)
@@ -613,8 +630,11 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         try phone.context.save()
         await phone.sync()
         #expect(server.live(.listItems)[SyncIDs.wire(item.id)]?.updatedAt == server.now)
-        #expect(SyncTime.ms(item.updatedAt) == server.now)
         #expect(!phone.engine.hasLocalChanges())
+        // The echo comes with the next cycle's pull (collections pull first):
+        // the phone takes the server's time and goes quiet.
+        await phone.sync()
+        #expect(SyncTime.ms(item.updatedAt) == server.now)
         server.clearRequests()
         clock.advance(120)
         await phone.sync()
@@ -624,7 +644,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     @Test func a400IsNeverResentUnchanged() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let item = phone.addItem("Refused")
-        server.failNext(400, path: SyncFakeServer.path(.listItems))
+        // The push, after the pull that comes first.
+        server.failNext(400, path: SyncFakeServer.path(.listItems), skipping: 1)
         await phone.sync()
         #expect(phone.marks().first { $0.rowID == SyncIDs.wire(item.id) }?.hold == .refused)
         clock.advance(3600)
@@ -878,7 +899,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         await other.sync()
 
         let held = HeldCheck()
-        server.onRequest = { @MainActor in
+        server.onRequest = { @MainActor _, _ in
             held.record(lists: shown.lists.items.contains { $0.isDeleted || $0.modelContext == nil },
                         sites: shown.feed.sites.contains { $0.isDeleted || $0.modelContext == nil },
                         links: shown.events.links.contains { $0.isDeleted || $0.modelContext == nil })
@@ -911,6 +932,40 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         phone.engine.forgetIfSignedOut(.absent)
         #expect(phone.marks().isEmpty)
         #expect(phone.cursor(.sites) == nil)
+    }
+}
+
+/// `UserDefaults` held in memory: every read and write the sync engine and
+/// these tests use is answered here, so nothing reaches a preferences file.
+final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    init() {
+        // Never written: every method used is overridden below.
+        super.init(suiteName: "sync-tests-memory")!
+    }
+
+    override func object(forKey defaultName: String) -> Any? { lock.withLock { values[defaultName] } }
+    override func string(forKey defaultName: String) -> String? { object(forKey: defaultName) as? String }
+    override func bool(forKey defaultName: String) -> Bool { (object(forKey: defaultName) as? Bool) ?? false }
+    override func integer(forKey defaultName: String) -> Int { (object(forKey: defaultName) as? Int) ?? 0 }
+    override func set(_ value: Any?, forKey defaultName: String) { lock.withLock { values[defaultName] = value } }
+    override func set(_ value: Bool, forKey defaultName: String) { set(value as Any?, forKey: defaultName) }
+    override func set(_ value: Int, forKey defaultName: String) { set(value as Any?, forKey: defaultName) }
+    override func removeObject(forKey defaultName: String) { lock.withLock { values[defaultName] = nil } }
+}
+
+/// The zero-length sleeps an engine asked for.
+final class SleepLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var zeroCount = 0
+    var zeros: Int { lock.withLock { zeroCount } }
+    func zero() -> Int {
+        lock.withLock {
+            zeroCount += 1
+            return zeroCount
+        }
     }
 }
 
