@@ -200,10 +200,12 @@ final class SavedModel {
 
     /// What the editor keeps of `typed`, the field's new text, when it
     /// showed `previous`: `typed` itself when it fits both caps or grows
-    /// neither measure; otherwise `previous` with what the person removed
-    /// taken out and only as much of what they added as fits (none, when
-    /// the note is already full). Compared by Unicode scalars, so a mark
-    /// typed onto a letter never counts as replacing the letter.
+    /// neither measure; otherwise, for text added in one place, `previous`
+    /// with only as much of it as fits (none, when the note is already
+    /// full), and for anything else `previous` unchanged. So the result is
+    /// always `typed` or holds all of `previous`. Compared by Unicode
+    /// scalars, so a mark typed onto a letter never counts as replacing the
+    /// letter.
     nonisolated static func fittedNotes(_ typed: String, previous: String) -> String {
         func fits(_ text: String) -> Bool { text.utf16.count <= SyncCaps.savedNotes && text.count <= notesLimit }
         if fits(typed) { return typed }
@@ -214,6 +216,11 @@ final class SavedModel {
         while head < old.count, head < new.count, old[head] == new[head] { head += 1 }
         var tail = 0
         while tail < old.count - head, tail < new.count - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        // Only a pure insertion is trimmed. Text that grew and also differs
+        // elsewhere (two changes at once: a refused character still on
+        // screen, an undo) would make everything between them look
+        // replaced, so the note stays as it was.
+        guard head + tail == old.count else { return previous }
         let added = new[head..<(new.count - tail)]
         func joined(_ count: Int) -> String {
             var scalars = String.UnicodeScalarView()

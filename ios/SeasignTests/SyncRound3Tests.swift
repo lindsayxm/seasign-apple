@@ -104,6 +104,24 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
         #expect(model.editNotes(paste + old, for: row.id) == String(repeating: "p", count: 10) + old)
     }
 
+    /// A field whose text grew in two places at once (a refused character
+    /// still on screen, an undo): nothing between the two is taken as
+    /// replaced; the note comes back whole.
+    @Test func growthInTwoPlacesNeverCutsWhatLiesBetween() throws {
+        let merged = String(repeating: "a", count: 1500) + "\n\n" + String(repeating: "b", count: 1500)
+        var twice = Array(merged)
+        twice.insert("y", at: 2900)
+        twice.insert("x", at: 100)
+        #expect(SavedModel.fittedNotes(String(twice), previous: merged) == merged)
+        let full = String(repeating: "o", count: 1000) + String(repeating: "p", count: 1000)
+        var both = Array(full)
+        both.insert("y", at: 1900)
+        both.insert("x", at: 100)
+        #expect(SavedModel.fittedNotes(String(both), previous: full) == full)
+        // A pure insertion still takes what fits.
+        #expect(SavedModel.fittedNotes("xy" + String(repeating: "o", count: 1999), previous: String(repeating: "o", count: 1999)).count == 2000)
+    }
+
     /// The counter counts by whichever cap binds and never goes below zero.
     @Test func theCounterCountsByTheCapThatBindsAndIsNeverNegative() {
         #expect(SavedModel.notesCounter("short") == nil)
