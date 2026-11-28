@@ -1,11 +1,11 @@
 ---
 id: 239
 title: iOS accounts: follow-ups from the task 14 review
-status: review
+status: done
 owner: implementer-2
 depends_on: []
 created: 2026-11-27T21:51:08Z
-updated: 2026-11-28T00:19:41Z
+updated: 2026-11-28T00:54:55Z
 ---
 
 ## Goal
@@ -14,7 +14,7 @@ From task 14's review (passed). (1) AccountModel.swift 407-422 and SeasignAPI.de
 
 ## Acceptance criteria
 
-- [ ] Tests for items 1 to 7, each failing without its fix
+- [x] Tests for items 1 to 7, each failing without its fix
 - [x] xcodebuild test passes on iPhone 17 / iOS 27.2 and iPhone 16 / iOS 18.3.1
 
 ## Relevant files
@@ -42,3 +42,6 @@ From task 14's review (passed). (1) AccountModel.swift 407-422 and SeasignAPI.de
 - 2026-11-28T00:00:36Z [lead] Lead after the review (changes needed: one test; the code held). Rework, applied by the implementer of task 237 who is working in ios/, committed as [#239]: (1) revokedSendsNoSearch (AccountFollowUpTests.swift:201) does not pin the order: FakeAppleSignIn.credentialState never suspends, so starting the search and link BEFORE awaiting checkAppleSignIn() in ForegroundSteps.run still passes every test. Make the fake's credentialState suspend (hold it until the test releases it) so that reorder fails the test. (2) 'No answer' on delete covers a request that never left the phone. Read as 'not checked' (like auth_unavailable, so a later 401 is an ended session, not a deletion) the transport errors that prove nothing reached the server: URLError notConnectedToInternet, cannotFindHost, dnsLookupFailed, cannotConnectToHost, dataNotAllowed, internationalRoamingOff, secureConnectionFailed and the server-certificate codes, read through (error as? ClientError)?.underlyingError as? URLError; timedOut and networkConnectionLost stay 'unconfirmed'. Tests for both groups. (3) Cap the owed link's stored wait as the AI search wait is capped (believed only if in the future and at most the longest backoff ahead), so a clock moved back does not delay the retry for long. Left as is: a link started by a subscription read may show its note in Settings without a tap.
 - 2026-11-28T00:19:41Z [implementer-2] Rework applied by implementer-2 (task 237), change 370179b: (1) FakeAppleSignIn.credentialState can be held (holdsStateChecks / releaseStateChecks); revokedSendsNoSearch holds Apple's answer, waits, and expects no discover before and after release. Checked: with ForegroundSteps.run reordered to start the search and the link before awaiting checkAppleSignIn, the test FAILS (discover.count == 0 failed twice); with the real order it passes. (2) SeasignAPI.deleteAccount reads URLError notConnectedToInternet, cannotFindHost, dnsLookupFailed, cannotConnectToHost, dataNotAllowed, internationalRoamingOff, secureConnectionFailed and the four serverCertificate* codes (SeasignAPI.neverSentCodes, through ClientError.underlyingError) as .notChecked; timedOut and networkConnectionLost stay .noAnswer (unconfirmed). Tests: neverSentThenA401IsAnEndedSession (11 codes), neverSentTwiceSaysTryLater, mayHaveArrivedThenA401IsDeleted (timedOut, networkConnectionLost). (3) AccountModel.linkRetryAt believes a stored date only if in the future and at most longestLinkWait (6 h) ahead; test aStoredWaitTooFarAheadIsNotBelieved. Full suites (working tree = 237's 67c29c9 plus these): iPhone 17 / iOS 27.2 'Test run with 1224 tests in 133 suites passed after 121.767 seconds', ** TEST SUCCEEDED **; iPhone 16 / iOS 18.3.1 'Test run with 1224 tests in 133 suites passed after 106.529 seconds', ** TEST SUCCEEDED **; no ✘ Test.
 - 2026-11-28T00:19:41Z [implementer-2] status: in-progress → review
+- 2026-11-28T00:54:21Z [implementer-2] criterion 1 met: Tests for items 1 to 7, each failing without its fix
+- 2026-11-28T00:54:26Z [implementer-2] re-review (reviewer, rework 370179b, at HEAD 886a241): PASS. Full suites run myself in a git-archive copy: iPhone 17/iOS 27.2 'Test run with 1232 tests in 134 suites passed after 108.421 seconds', TEST SUCCEEDED; iPhone 16/iOS 18.3.1 'Test run with 1232 tests in 134 suites passed after 107.768 seconds', TEST SUCCEEDED; no failed tests. Criterion 1 now ticked. (1) My reorder mutation (search and link started before awaiting checkAppleSignIn) now fails revokedSendsNoSearch; the real order passes. (2) The real path, run myself over SeasignAPI.defaultTransport and the generated client with no fakes: a ClientError whose underlyingError is URLError -1004 (cannotConnectToHost), neverReachedServer true. deleteAccount against https://127.0.0.1:1 and against a .invalid host both answer .notChecked. The transport resumes with URLSession's own error (URLSessionTransport.swift:423), so the unwrapping is real. Mutations, each failing its tests: neverReachedServer always false (all 11 codes plus neverSentTwiceSaysTryLater); timedOut and networkConnectionLost added to the list (mayHaveArrived, mayHaveDeleted, theAPIReadsTheCode). Residual, low: notConnectedToInternet, dataNotAllowed or secureConnectionFailed might in rare cases follow a request that did arrive (connectivity lost mid-request, TLS failure on a reused connection). That errs on the safe side: the phone says 'You've been signed out', never a false 'deleted'. (3) A stored wait is believed only if in the future and at most 6 h ahead; dropping the cap fails aStoredWaitTooFarAheadIsNotBelieved.
+- 2026-11-28T00:54:55Z [lead] status: review → done
