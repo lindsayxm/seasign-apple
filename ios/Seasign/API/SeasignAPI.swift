@@ -704,6 +704,22 @@ struct SeasignAPI: Sendable {
         }
     }
 
+    /// The transport errors that prove a request never reached the server
+    /// (no connection was made, or TLS refused it before anything was
+    /// sent). A time-out or a connection lost mid-way proves nothing: the
+    /// request may have arrived.
+    static let neverSentCodes: Set<URLError.Code> = [
+        .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+        .dataNotAllowed, .internationalRoamingOff, .secureConnectionFailed,
+        .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot,
+        .serverCertificateNotYetValid,
+    ]
+
+    static func neverReachedServer(_ error: any Error) -> Bool {
+        guard let urlError = ((error as? ClientError)?.underlyingError ?? error) as? URLError else { return false }
+        return neverSentCodes.contains(urlError.code)
+    }
+
     /// How `DELETE /v1/account` ended. Payload-free.
     enum DeleteAnswer: Equatable, Sendable {
         /// 200: the account is gone.
@@ -715,7 +731,8 @@ struct SeasignAPI: Sendable {
         /// session: a 401 then means the account is gone.
         case unconfirmed
         /// 503 `auth_unavailable`: the session could not be checked, so
-        /// nothing was deleted. A 401 after it is an ended session, never a
+        /// nothing was deleted. Also a request that never reached the
+        /// server (no connection, `SeasignAPI.neverSentCodes`). A 401 after it is an ended session, never a
         /// deletion (task 239).
         case notChecked
         /// A 503 whose code could not be read: whether anything was deleted
@@ -751,6 +768,9 @@ struct SeasignAPI: Sendable {
         } catch {
             if (error as? ClientError)?.underlyingError is SessionBearer.SessionMissing { return .signedOut }
             switch ServerRateLimit.status(of: error) {
+            // Nothing reached the server (task 239's review): as 503
+            // `auth_unavailable`, a 401 after it is an ended session.
+            case nil where Self.neverReachedServer(error): return .notChecked
             case nil: return .noAnswer
             // A 200 whose body could not be read: deleted, with neither fact
             // known, so both hints are shown.

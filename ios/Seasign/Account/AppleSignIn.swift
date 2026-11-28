@@ -265,6 +265,10 @@ final class FakeAppleSignIn: AppleSignInProvider {
     var state: AppleCredentialState = .authorized
     private(set) var requests: [(nonceHash: String, wantsEmail: Bool)] = []
     private(set) var stateChecks = 0
+    /// While true, `credentialState` waits until `releaseStateChecks()`
+    /// (task 239's review), so a test can see what runs before Apple answers.
+    var holdsStateChecks = false
+    private var heldStateChecks: [CheckedContinuation<Void, Never>] = []
 
     init(_ answers: [Result<AppleCredential, AppleSignInFailure>] = [.failure(.cancelled)]) {
         self.answers = answers
@@ -278,7 +282,18 @@ final class FakeAppleSignIn: AppleSignInProvider {
 
     func credentialState(userID: String) async -> AppleCredentialState {
         stateChecks += 1
+        if holdsStateChecks {
+            await withCheckedContinuation { heldStateChecks.append($0) }
+        }
         return state
+    }
+
+    /// Lets every held `credentialState` answer, and holds no more.
+    func releaseStateChecks() {
+        holdsStateChecks = false
+        let waiting = heldStateChecks
+        heldStateChecks = []
+        for continuation in waiting { continuation.resume() }
     }
 }
 

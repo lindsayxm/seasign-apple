@@ -251,9 +251,15 @@ final class AccountModel {
         defaults.set(owed, forKey: Self.linkOwedKey)
     }
 
-    /// When an owed link may be tried again on its own; nil is now.
+    /// When an owed link may be tried again on its own; nil is now. A stored
+    /// time is believed only while it is in the future and at most
+    /// `longestLinkWait` ahead (task 239's review, as AI search's stored
+    /// wait): a clock moved back cannot hold the retry off for long.
     var linkRetryAt: Date? {
-        defaults.object(forKey: Self.linkRetryAtKey) as? Date
+        guard let stored = defaults.object(forKey: Self.linkRetryAtKey) as? Date else { return nil }
+        let ahead = stored.timeIntervalSince(now())
+        guard ahead > 0, ahead <= Self.longestLinkWait else { return nil }
+        return stored
     }
 
     var linkFailuresInARow: Int {

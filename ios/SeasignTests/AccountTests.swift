@@ -22,6 +22,8 @@ final class AccountStub: ClientTransport, CustomReflectable, @unchecked Sendable
         var headers: [String: String] = [:]
         /// No answer at all (a network failure).
         var fails = false
+        /// The transport error a failure throws.
+        var failure: URLError.Code = .networkConnectionLost
     }
 
     struct Recorded {
@@ -86,7 +88,7 @@ final class AccountStub: ClientTransport, CustomReflectable, @unchecked Sendable
                 lock.withLock { held.append(continuation) }
             }
         }
-        if answer.fails { throw URLError(.networkConnectionLost) }
+        if answer.fails { throw URLError(answer.failure) }
         var fields = HTTPFields()
         fields[.contentType] = "application/json"
         for (name, value) in answer.headers { fields[HTTPField.Name(name)!] = value }

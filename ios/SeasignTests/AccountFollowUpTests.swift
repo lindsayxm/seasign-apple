@@ -84,6 +84,49 @@ private func waitUntil(_ condition: () -> Bool) async {
         #expect(h.memory.stored == nil)
     }
 
+    /// A request that never reached the server (no connection, no host, TLS
+    /// refused; task 239's review) is read as "not checked": a 401 on the
+    /// retry is an ended session, never a deletion.
+    @Test(arguments: [
+        URLError.Code.notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+        .dataNotAllowed, .internationalRoamingOff, .secureConnectionFailed,
+        .serverCertificateHasBadDate, .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+    ])
+    func neverSentThenA401IsAnEndedSession(_ code: URLError.Code) async {
+        let stub = AccountStub()
+        stub.answer(AccountStub.account, AccountStub.Answer(status: 0, fails: true, failure: code), AccountStub.error(401, "unauthorized"))
+        let h = AccountHarness(token: .sample, stub: stub)
+        await h.account.deleteAccount()
+        #expect(stub.requests(AccountStub.account).count == 2)
+        #expect(h.account.deletion == nil)
+        #expect(h.account.note == .sessionEnded)
+        #expect(h.memory.stored == nil)
+    }
+
+    /// Never sent twice: nothing was deleted, so the note says try later
+    /// (not "unconfirmed"), and the session stays.
+    @Test func neverSentTwiceSaysTryLater() async {
+        let stub = AccountStub()
+        stub.answer(AccountStub.account, AccountStub.Answer(status: 0, fails: true, failure: .notConnectedToInternet))
+        let h = AccountHarness(token: .sample, stub: stub)
+        await h.account.deleteAccount()
+        #expect(h.account.deletion == nil)
+        #expect(h.account.note == .unavailable)
+        #expect(h.memory.stored == .sample)
+    }
+
+    /// A time-out or a connection lost mid-way may have reached the server:
+    /// still "unconfirmed", so a 401 on the retry means the account is gone.
+    @Test(arguments: [URLError.Code.timedOut, .networkConnectionLost])
+    func mayHaveArrivedThenA401IsDeleted(_ code: URLError.Code) async {
+        let stub = AccountStub()
+        stub.answer(AccountStub.account, AccountStub.Answer(status: 0, fails: true, failure: code), AccountStub.error(401, "unauthorized"))
+        let h = AccountHarness(token: .sample, stub: stub)
+        await h.account.deleteAccount()
+        #expect(h.account.deletion == .init(appleAccessRevoked: false, subscriptionMayRenew: true))
+        #expect(h.memory.stored == nil)
+    }
+
     /// A 503 whose code cannot be read (an unknown code, a body that is not
     /// the API's): never "deleted". Alone it is unconfirmed; with a 401
     /// after it the session is over and the note says the deletion is not
@@ -198,12 +241,22 @@ private func waitUntil(_ condition: () -> Bool) async {
     }
 
     /// Today's order: Apple first, then AI search. Revoked: no discover.
+    /// Apple's answer is held (task 239's review), so a search started
+    /// beside the check, before its answer, would be seen here.
     @Test func revokedSendsNoSearch() async throws {
         let discover = DiscoverStub()
         let (h, ai) = try accountAndAI(token: .sample, discover: discover)
         h.appleUsers.save("000000.sample")
         h.apple.state = .revoked
-        await ForegroundSteps.run(account: h.account, ai: ai)
+        h.apple.holdsStateChecks = true
+        let run = Task { await ForegroundSteps.run(account: h.account, ai: ai) }
+        while h.apple.stateChecks == 0 { await Task.yield() }
+        // Everything started beside the check gets every chance to send.
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(discover.count == 0)
+        h.apple.releaseStateChecks()
+        await run.value
         #expect(h.apple.stateChecks == 1)
         #expect(h.memory.stored == nil)
         #expect(discover.count == 0)
@@ -298,6 +351,29 @@ private func waitUntil(_ condition: () -> Bool) async {
         h.clock.advance(60)
         await h.account.appBecameActive()
         #expect(stub.requests(AccountStub.link).count == 2)
+    }
+
+    /// A stored wait is believed only while it is in the future and at most
+    /// 6 hours ahead (task 239's review): after the clock was moved back, a
+    /// wait that now reads as days away does not hold the retry off.
+    @Test func aStoredWaitTooFarAheadIsNotBelieved() async {
+        let stub = AccountStub()
+        stub.answer(AccountStub.link, AccountStub.error(500, "internal_error"))
+        let h = AccountHarness(token: .sample, stub: stub)
+        await h.account.purchaseCompleted()
+        #expect(h.account.linkOwed)
+        // A wait within the cap holds.
+        h.defaults.set(h.clock.now.addingTimeInterval(60 * 60), forKey: AccountModel.linkRetryAtKey)
+        await h.account.appBecameActive()
+        #expect(stub.requests(AccountStub.link).count == 1)
+        // The clock moved back three days: the stored wait is 3 days ahead.
+        h.defaults.set(h.clock.now.addingTimeInterval(3 * 24 * 3600), forKey: AccountModel.linkRetryAtKey)
+        #expect(h.account.linkRetryAt == nil)
+        await h.account.appBecameActive()
+        #expect(stub.requests(AccountStub.link).count == 2)
+        // Exactly the longest wait ahead still holds.
+        h.defaults.set(h.clock.now.addingTimeInterval(AccountModel.longestLinkWait), forKey: AccountModel.linkRetryAtKey)
+        #expect(h.account.linkRetryAt != nil)
     }
 
     /// A 400: not owed, never tried again on opening.
