@@ -110,9 +110,11 @@ struct SyncChanges: Equatable, Sendable {
 /// - A saved article this phone never synced keeps its notes when it meets
 ///   the server's copy: the other side's notes are added after a blank line
 ///   unless one text already holds the other (`SyncRekey.mergedNotes`),
-///   whichever copy wins. One whose change here is held (too long or
-///   invalid) keeps its own notes exactly as they are and takes the
-///   server's other fields, so remote versions never pile up in it.
+///   whichever copy wins. One whose notes field itself cannot be sent (too
+///   long or not clean) keeps its own notes exactly as they are and takes
+///   the server's other fields, so remote versions never pile up in it; a
+///   row held for another field (an excerpt over its cap) follows the
+///   normal rule for its notes (task 237 rework round 5).
 /// - After every pull that ran unbroken from cursor "0" to the end (a first
 ///   pull, one after the server's reset, or one asked for after a stale
 ///   answer), a synced row the pull did not return is removed, since the
@@ -429,8 +431,11 @@ final class SyncEngine {
         case .accountGone:
             return wipe(deletions: true, owner: nil)
         case .signedIn(let account):
-            let owner = owners().first?.account
-            let hadSession = defaults.bool(forKey: Self.hadSessionKey) || owner != nil
+            // Read from disk; more than one owner there is not known (round
+            // 5 hardening), so it wipes.
+            let onDisk = ownersOnDisk()
+            let owner = onDisk.count == 1 ? onDisk[0].account : nil
+            let hadSession = defaults.bool(forKey: Self.hadSessionKey) || !onDisk.isEmpty
             if !wipeOwed, let account, account == owner {
                 defaults.set(true, forKey: Self.hadSessionKey)
                 return true
@@ -460,7 +465,15 @@ final class SyncEngine {
         if deletions {
             for tombstone in (try? context.fetch(FetchDescriptor<SyncTombstone>())) ?? [] { context.delete(tombstone) }
         }
-        for owner in owners() { context.delete(owner) }
+        // Every owner row: the ones this context shows (a pending insert
+        // too) and every one on disk, which after a failed save this
+        // context may not show (round 5 hardening).
+        let shown = owners()
+        let shownIDs = Set(shown.map(\.persistentModelID))
+        for owner in shown { context.delete(owner) }
+        for owner in ownersOnDisk() where !shownIDs.contains(owner.id) {
+            context.delete(context.model(for: owner.id))
+        }
         if let account { context.insert(SyncOwner(account: account, since: now())) }
         guard save() else { return false }
         wipeOwed = false
@@ -470,6 +483,15 @@ final class SyncEngine {
 
     private func owners() -> [SyncOwner] {
         (try? context.fetch(FetchDescriptor<SyncOwner>())) ?? []
+    }
+
+    /// The owner rows as saved on disk, read through a fresh context: this
+    /// engine's own may still show an insert or hide a deletion that a
+    /// failed save left behind (the reviewer saw that on iOS 18.3).
+    private func ownersOnDisk() -> [(account: String, id: PersistentIdentifier)] {
+        let fresh = ModelContext(context.container)
+        let rows = (try? fresh.fetch(FetchDescriptor<SyncOwner>())) ?? []
+        return rows.map { ($0.account, $0.persistentModelID) }
     }
 
     /// At launch. With a session, this phone has had one. With none: what
@@ -907,16 +929,20 @@ final class SyncEngine {
         let localTime = local.liveTime(table, id: row.id)
         let mark = SyncLedger.mark(table.rawValue, row.id, in: context)
         let dirty = localTime != nil && mark?.serverUpdatedAt != localTime
-        // A saved article that cannot be sent as it is now (its outgoing
-        // form too long or invalid) keeps its own notes exactly as they
-        // are, whatever the server's copy says, even where last-writer-wins
-        // would take the server's: that text never reached the server. Its
-        // other fields follow the merge rule (task 237 rework round 3:
-        // taking each remote version in piled them up in the note). Read
-        // from the row itself (round 4), never from the mark's hold, which
-        // a cycle broken before its push, or an edit made since, leaves
-        // out of date.
-        let holdsOwnNotes = table == .savedItems && localTime != nil && unsendable(table, row.id) != nil
+        // A saved article whose NOTES FIELD itself cannot be sent as it is
+        // now (over its cap or not clean once cleaned) keeps its own notes
+        // exactly as they are, whatever the server's copy says, even where
+        // last-writer-wins would take the server's: that text never reached
+        // the server. Its other fields follow the merge rule (task 237
+        // rework round 3: taking each remote version in piled them up in
+        // the note). Read from the row itself (round 4), never from the
+        // mark's hold, which a cycle broken before its push, or an edit
+        // made since, leaves out of date. A row that cannot be sent for
+        // another field (an excerpt over its cap) does not count (round 5):
+        // its notes follow the normal rule, merged for a row never synced,
+        // last writer wins otherwise, so another phone's notes are never
+        // replaced by notes this phone did not merge with them.
+        let holdsOwnNotes = table == .savedItems && localTime != nil && local.savedNotesUnsendable(row.id)
         // One this phone never synced (a first upload) merges its notes
         // with the server's copy, never blanks them.
         let mergesNotes = table == .savedItems && localTime != nil && mark?.serverUpdatedAt == nil && !holdsOwnNotes
@@ -962,13 +988,20 @@ final class SyncEngine {
             // Changed here later: kept, and pushed. A saved article this
             // phone never synced keeps the server's notes too (a first
             // upload must not overwrite another phone's).
-            var changed = false
-            if mergesNotes, let theirs = row.fields["notes"]?.text {
-                changed = local.mergeNotes(row.id, adding: theirs, at: nil)
+            // Such a row stays never synced (round 5) until its own push is
+            // applied: held for another field (an excerpt over its cap), or
+            // with its push cut short, it meets a later remote edit by the
+            // merge rule again, never by last-writer-wins, which would drop
+            // notes that never reached the server.
+            if mergesNotes {
+                if let theirs = row.fields["notes"]?.text {
+                    return local.mergeNotes(row.id, adding: theirs, at: nil)
+                }
+                return false
             }
             marked().serverUpdatedAt = row.updatedAt
             if holdsOwnNotes { holdAgain(table, row.id, marked()) }
-            return changed
+            return false
         }
         if local.matches(table, row) {
             // Already what the server holds (the echo of this phone's push,
@@ -996,8 +1029,10 @@ final class SyncEngine {
                 // Held again at its new time, so a cycle that stops before
                 // its push still leaves it held and counted.
                 holdAgain(table, row.id, taken)
-            } else {
-                local.mergeNotes(row.id, adding: ownNotes, at: later)
+            } else if local.mergeNotes(row.id, adding: ownNotes, at: later) {
+                // Notes the server does not hold yet: never synced until
+                // its own push is applied (round 5, as above).
+                taken.serverUpdatedAt = nil
             }
         }
         return true

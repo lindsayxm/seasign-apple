@@ -144,6 +144,16 @@ struct SyncLocal {
         UUID(uuidString: id).flatMap(saved)?.notes
     }
 
+    /// True when the saved article's notes FIELD itself cannot be sent:
+    /// once cleaned (`SyncText.clean`, as `outgoing` sends it) it is longer
+    /// than the server's cap or still not clean. Other fields do not count
+    /// (task 237 rework round 5). False when there is no such row.
+    func savedNotesUnsendable(_ id: String) -> Bool {
+        guard let notes = savedNotes(id) else { return false }
+        let cleaned = SyncText.clean(notes)
+        return !SyncText.isClean(cleaned) || cleaned.utf16.count > SyncCaps.savedNotes
+    }
+
     /// Adds `other` to the saved article's notes the way the launch
     /// migration merges two rows (`SyncRekey.mergedNotes`: after a blank
     /// line, unless already there). When that changes them and `at` is
