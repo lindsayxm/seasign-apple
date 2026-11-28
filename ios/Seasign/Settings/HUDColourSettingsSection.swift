@@ -21,10 +21,17 @@ extension SkyStore {
     /// stored. `save` false leaves the write in the context for a drag
     /// still under way; the screens follow at once either way, and the
     /// drag's end saves.
-    func setHUDColour(hue: Double?, lightness: Double?, save: Bool = true) {
+    /// Each change is stamped for sync (task 237).
+    func setHUDColour(hue: Double?, lightness: Double?, save: Bool = true, now: Date = Date()) {
         let settings = settings()
-        if settings.hudHue != hue { settings.hudHue = hue }
-        if settings.hudLightness != lightness { settings.hudLightness = lightness }
+        if settings.hudHue != hue {
+            settings.hudHue = hue
+            settings.hudHueChangedAt = now
+        }
+        if settings.hudLightness != lightness {
+            settings.hudLightness = lightness
+            settings.hudLightnessChangedAt = now
+        }
         if save { try? context.save() }
     }
 

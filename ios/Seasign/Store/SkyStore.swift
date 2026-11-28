@@ -27,8 +27,17 @@ struct SkyStore {
     }
 
     /// Stores a new zip and drops any cached sky that belongs to another one.
-    func setZip(_ zip: String?) {
-        settings().zip = zip
+    /// A change is stamped for sync (`Settings.zipChangedAt`, task 237);
+    /// `syncedAt` is the server's time for a zip sync took from it.
+    func setZip(_ zip: String?, syncedAt: Date? = nil, now: Date = Date()) {
+        let settings = settings()
+        if let syncedAt {
+            settings.zip = zip
+            settings.zipChangedAt = syncedAt
+        } else if settings.zip != zip {
+            settings.zip = zip
+            settings.zipChangedAt = now
+        }
         for cached in (try? context.fetch(FetchDescriptor<CachedSky>())) ?? [] where cached.zip != zip {
             context.delete(cached)
         }

@@ -60,31 +60,44 @@ enum StarterContent {
         ),
     ]
 
-    /// The user's examples: one thing to do, one to get.
-    static let listItems: [(kind: ListKind, title: String)] = [
-        (.todo, "Go outside"),
-        (.get, "Concert tickets"),
+    /// The user's examples: one thing to do, one to get, with the fixed IDs
+    /// every install gives them (task 237, `SyncIDs`), so two phones signing
+    /// in to one account hold one of each.
+    static let listItems: [(id: UUID, kind: ListKind, title: String)] = [
+        (SyncIDs.goOutside, .todo, "Go outside"),
+        (SyncIDs.concertTickets, .get, "Concert tickets"),
     ]
 
     /// Opens the stores (`LocalStore.open`) and, only when the user store was
     /// created by this open, writes the starter content into it. The app's
     /// one way of opening its stores.
+    /// Then, on every launch, sync's re-keying (`SyncRekey`, task 237), before
+    /// any model reads the store.
     static func open(_ files: LocalStore.Files = .standard, now: Date = Date()) throws(LocalStore.UserStoreUnreadable) -> LocalStore.Opened {
         let opened = try LocalStore.open(files)
         if opened.userStoreIsNew {
             seed(ModelContext(opened.container), now: now)
         }
+        SyncRekey.run(ModelContext(opened.container))
         return opened
     }
 
+    /// When an untouched starter row was changed, for sync (task 237):
+    /// `SyncTime.starter`, so any real change on any phone beats a second
+    /// phone's fresh seed.
+    static var untouched: Date { SyncTime.date(SyncTime.starter) }
+
     /// Inserts the sites and items with one save; on failure nothing is kept.
-    /// Each row is a millisecond apart so the sites and items keep this
-    /// order (both are sorted by when they were added).
+    /// Each row is added a millisecond after `SyncTime.starter` plus its
+    /// place, so the sites and items keep this order (both are sorted by
+    /// when they were added) and every install gives them the same times;
+    /// each is last changed at `SyncTime.starter`. `now` is not used since
+    /// task 237 (kept so callers need not change).
     static func seed(_ context: ModelContext, now: Date) {
-        var stamp = now
+        var index = 0
         func next() -> Date {
-            defer { stamp = stamp.addingTimeInterval(0.001) }
-            return stamp
+            defer { index += 1 }
+            return SyncTime.date(SyncTime.starter + index)
         }
         for site in sites {
             context.insert(Site(
@@ -93,11 +106,14 @@ enum StarterContent {
                 category: site.category,
                 mode: .feed,
                 feedUrl: site.feedUrl,
-                createdAt: next()
+                createdAt: next(),
+                updatedAt: untouched
             ))
         }
         for item in listItems {
-            context.insert(ListItem(kind: item.kind, title: item.title, createdAt: next()))
+            let row = ListItem(id: item.id, kind: item.kind, title: item.title, createdAt: next())
+            row.updatedAt = untouched
+            context.insert(row)
         }
         do {
             try context.save()

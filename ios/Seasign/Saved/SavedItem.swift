@@ -18,7 +18,10 @@ import SwiftData
 /// insert would then replace the first row, notes and all.
 @Model
 final class SavedItem {
-    /// Stable across devices once saved items sync; not the SwiftData row identifier.
+    /// The UUIDv5 of `link` (`SyncIDs.saved(link:)`, task 237), so one
+    /// article saved on two phones is one synced row; not the SwiftData row
+    /// identifier. Saved items stored before task 237 were re-keyed once
+    /// (`SyncRekey`).
     var id: UUID
     /// The article's https address.
     var link: String
@@ -44,8 +47,9 @@ final class SavedItem {
     /// For an AI-found article: an `AIProvider` raw value.
     var providerRaw: String?
 
-    init(id: UUID = UUID(), _ item: ReadingItem, notes: String = "", savedAt: Date) {
-        self.id = id
+    /// `id` nil (the usual) is the UUIDv5 of the link.
+    init(id: UUID? = nil, _ item: ReadingItem, notes: String = "", savedAt: Date) {
+        self.id = id ?? SyncIDs.saved(link: item.link)
         link = item.link
         title = item.title
         source = item.source

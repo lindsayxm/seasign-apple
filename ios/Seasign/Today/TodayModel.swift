@@ -126,6 +126,15 @@ final class TodayModel {
         snapshot = fresh
     }
 
+    /// Sync took a zip from the server (task 237): show it and its sky.
+    func zipChangedBySync() async {
+        let stored = store.zip
+        guard stored != zip else { return }
+        zip = stored
+        snapshot = stored.flatMap { store.cachedSky(for: $0) }
+        await refresh()
+    }
+
     /// Forgets the zip; Today goes back to the neutral scene.
     func clearZip() {
         store.setZip(nil)

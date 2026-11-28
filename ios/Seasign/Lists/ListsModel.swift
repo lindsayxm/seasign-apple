@@ -51,7 +51,10 @@ final class ListsModel {
         save()
     }
 
+    /// The deletion is kept for sync when another phone may hold the item
+    /// (`SyncLedger`, task 237).
     func delete(_ item: ListItem) {
+        SyncLedger.recordDeletion(.listItems, id: item.id, at: now(), in: context)
         context.delete(item)
         save()
     }
@@ -67,8 +70,17 @@ final class ListsModel {
     func clearChecked(_ kind: ListKind) {
         let checked = items.filter { $0.kind == kind && $0.isDone }
         guard !checked.isEmpty else { return }
-        for item in checked { context.delete(item) }
+        let stamp = now()
+        for item in checked {
+            SyncLedger.recordDeletion(.listItems, id: item.id, at: stamp, in: context)
+            context.delete(item)
+        }
         save()
+    }
+
+    /// Sync changed the items in the store (task 237): read them again.
+    func reloadFromStore() {
+        reload()
     }
 
     private func save() {

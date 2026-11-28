@@ -19,12 +19,16 @@ final class CalendarLink {
     /// The link as pasted, trimmed.
     var url: String
     var createdAt: Date
+    /// When it was added or last changed, for sync's merge rule (task 237).
+    /// Nil only in a store from before task 237 until `SyncRekey` fills it.
+    var updatedAt: Date?
 
-    init(id: UUID = UUID(), name: String, url: String, createdAt: Date) {
+    init(id: UUID = UUID(), name: String, url: String, createdAt: Date, updatedAt: Date? = nil) {
         self.id = id
         self.name = name
         self.url = url
         self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
     }
 }
 

@@ -16,8 +16,10 @@ enum SiteMode: String, Codable, Sendable {
 /// `SiteText.clean` before it is stored and shown only as plain text.
 @Model
 final class Site {
-    /// Stable across devices once settings sync; not the SwiftData row identifier.
-    /// Feed items and statuses refer to a site by this id.
+    /// The UUIDv5 of `url` (`SyncIDs.site(url:)`, task 237), so one page
+    /// followed on two phones is one synced row; not the SwiftData row
+    /// identifier. Feed items and statuses refer to a site by this id.
+    /// Sites stored before task 237 were re-keyed once (`SyncRekey`).
     var id: UUID
     /// The page address in the API's normal form (`url` from resolve). Sent to
     /// `POST /v1/feed`.
@@ -31,21 +33,27 @@ final class Site {
     /// Only in feed mode: the feed the API reads.
     var feedUrl: String?
     var createdAt: Date
+    /// When it was added or last changed, for sync's merge rule (task 237).
+    /// Nil only in a store from before task 237 until `SyncRekey` fills it.
+    var updatedAt: Date?
 
     var mode: SiteMode {
         SiteMode(rawValue: modeRaw) ?? .links
     }
 
+    /// `id` nil (the usual) is the UUIDv5 of `url`; `updatedAt` nil is `createdAt`.
     init(
-        id: UUID = UUID(),
+        id: UUID? = nil,
         url: String,
         title: String,
         category: String,
         mode: SiteMode,
         feedUrl: String?,
-        createdAt: Date
+        createdAt: Date,
+        updatedAt: Date? = nil
     ) {
-        self.id = id
+        self.id = id ?? SyncIDs.site(url: url)
+        self.updatedAt = updatedAt ?? createdAt
         self.url = url
         self.title = title
         self.category = category

@@ -6,7 +6,7 @@ struct SeasignApp: App {
     /// The local stores and the models that read them, or the fact that the
     /// user's store would not open (see `LocalStore`).
     private enum Session {
-        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, SubscriptionWiring, AccountModel)
+        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, SubscriptionWiring, AccountModel, SyncEngine)
         case storeUnreadable
     }
 
@@ -21,7 +21,7 @@ struct SeasignApp: App {
     var body: some Scene {
         WindowGroup {
             switch session {
-            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let subscription, let account):
+            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let subscription, let account, let sync):
                 // The HUD accent comes from the settings row (design v12);
                 // the four main pages switch in place (`MainTabsView`).
                 HUDAccentRoot { MainTabsView() }
@@ -35,6 +35,7 @@ struct SeasignApp: App {
                     .environment(subscription.real)
                     .environment(subscription.gate)
                     .environment(account)
+                    .environment(sync)
                     .modelContainer(container)
                     // The phone's 12- or 24-hour setting for every time shown,
                     // kept current while the app runs.
@@ -187,7 +188,13 @@ struct SeasignApp: App {
             // deletion. `-debugAccountDelete YES` with `signedIn` shows the
             // deletion confirmation when the Subscription section appears.
             // Never the real Keychain, never a real sign-in.
+            // Sync (task 237) runs only beside the live account; with an
+            // account sample it is frozen and sends nothing.
+            // `-debugSyncLimit <collection>` (`calendarLinks`, `sites`,
+            // `savedItems`, `listItems`, with an account sample) shows that
+            // collection's limit note in Settings.
             let account: AccountModel
+            let sync: SyncEngine
             if let named = defaults.string(forKey: "debugAccount") {
                 account = AccountModel.sample(
                     signedIn: named == "signedIn",
@@ -196,11 +203,19 @@ struct SeasignApp: App {
                     deleted: named == "deleted",
                     endedUnconfirmed: named == "endedUnconfirmed"
                 )
+                sync = SyncEngine.frozen(
+                    context: container.mainContext,
+                    limitNote: defaults.string(forKey: "debugSyncLimit").flatMap(SyncTable.init(rawValue:))
+                )
             } else {
                 account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
+                sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
+                wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
+                    today: today, lists: lists, events: live, feed: feed, saved: saved
+                ))
             }
             RemotePushRelay.shared.attach(google)
-            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, subscription, account)
+            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, subscription, account, sync)
             #else
             // Listens for StoreKit transactions from launch, as Apple asks,
             // so purchases made elsewhere and unfinished ones are finished.
@@ -213,8 +228,12 @@ struct SeasignApp: App {
                 zone: zone
             )
             let account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
+            let sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
+            wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
+                today: today, lists: lists, events: live, feed: feed, saved: saved
+            ))
             RemotePushRelay.shared.attach(liveGoogle)
-            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account)
+            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account, sync)
             #endif
         } catch {
             return .storeUnreadable
@@ -267,6 +286,54 @@ struct SeasignApp: App {
             update(subscription.access.state, true)
         }
         update(subscription.access.state, false)
+    }
+
+    /// The models that keep synced rows in memory, read again after a sync
+    /// cycle changed them (the live ones, on the user's store).
+    struct SyncedModels {
+        let today: TodayModel
+        let lists: ListsModel
+        let events: EventsModel
+        let feed: FeedModel
+        let saved: SavedModel
+    }
+
+    /// Sync (task 237) follows the REAL subscription (never the gate's debug
+    /// state) and the account's session, like Google push: allowed while
+    /// Subscribed (either tier) and signed in, paused while free, lapsed or
+    /// signed out, held otherwise (`SyncPermit.from`). The account's own
+    /// `onSessionStatusChange` (Google push's, task 238) is kept and called
+    /// first. A session that ends or starts wipes what sync knew about the
+    /// server; a 401 on a sync request ends the session through the account;
+    /// a link answered 200 ends a 403 pause; nothing starts while a link is
+    /// under way. Nothing here touches AI search. The engine sends nothing
+    /// until Today's active scene says the app is in the foreground.
+    @MainActor
+    static func wireSync(_ sync: SyncEngine, subscription: any SubscriptionSource, account: AccountModel, models: SyncedModels) {
+        sync.forgetIfSignedOut(account.sessionStatus)
+        sync.onSessionEnded = { [weak account] in account?.sessionDidEnd() }
+        sync.linkPending = { [weak account] in account?.isLinking ?? false }
+        account.onSyncAccountChange = { [weak sync] in sync?.forget() }
+        account.onSubscriptionLinked = { [weak sync] in sync?.subscriptionLinked() }
+        let update: @MainActor (SubscriptionState) -> Void = { [weak account, weak sync] state in
+            guard let account, let sync else { return }
+            sync.setPermit(SyncPermit.from(state: state, session: account.sessionStatus))
+        }
+        subscription.whenJudged { access in update(access.state) }
+        let previous = account.onSessionStatusChange
+        account.onSessionStatusChange = { [weak subscription] status in
+            previous?(status)
+            guard let subscription else { return }
+            update(subscription.access.state)
+        }
+        update(subscription.access.state)
+        sync.onApplied = { changes in
+            if changes.tables.contains(.listItems) { models.lists.reloadFromStore() }
+            if changes.tables.contains(.savedItems) { models.saved.reloadFromStore() }
+            if changes.tables.contains(.sites) { Task { await models.feed.sitesChangedBySync() } }
+            if changes.tables.contains(.calendarLinks) { Task { await models.events.linksChangedBySync() } }
+            if changes.zip { Task { await models.today.zipChangedBySync() } }
+        }
     }
 
     /// The subscription's parts: the real model (StoreKit in the app), the

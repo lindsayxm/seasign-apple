@@ -1,0 +1,131 @@
+import Foundation
+import SwiftData
+
+/// What this phone knows about one synced row or setting and the server
+/// (task 237). User store. One per (`table`, `rowID`); `table` is a
+/// `SyncTable` raw value, or `SyncMark.settingsTable` for a setting, whose
+/// `rowID` is the setting's key.
+///
+/// Wiped (every row deleted) whenever a session ends or a new one starts,
+/// so a later sign-in, maybe to another account, uploads everything again
+/// and a full pull can never drop a row because of an old account's marks.
+@Model
+final class SyncMark {
+    var table: String
+    /// The row's ID in lower case, or a setting's key.
+    var rowID: String
+    /// The `updatedAt` (ms) the server is known to hold for this row: set
+    /// when a push of it was applied (the time sent) and when it was pulled.
+    /// Nil: the server has never been known to hold it ("not synced"). A row
+    /// whose own time differs from this has changed since ("dirty").
+    var serverUpdatedAt: Int?
+    /// A push of this row at this `updatedAt` (ms) is held back (`holdRaw`
+    /// says why) until the row changes again.
+    var holdAt: Int?
+    /// A `SyncHold` raw value.
+    var holdRaw: String?
+
+    static let settingsTable = "settings"
+
+    init(table: String, rowID: String) {
+        self.table = table
+        self.rowID = rowID
+    }
+
+    var hold: SyncHold? {
+        holdRaw.flatMap(SyncHold.init(rawValue:))
+    }
+}
+
+/// Why a row's push is held back (`SyncMark.holdRaw`).
+enum SyncHold: String, Sendable {
+    /// The server answered `limit_reached`: tried again only when room may
+    /// have been made (a deletion in that collection).
+    case limitReached = "limit"
+    /// The server refused the push it was in (400).
+    case refused
+    /// It cannot be sent as it is (an address the server would refuse, a
+    /// title that is empty once cleaned).
+    case invalid
+    /// The server holds a change as new or newer (`stale`); the pull brings it.
+    case stale
+}
+
+/// A row deleted on this phone whose deletion the server has not taken yet
+/// (task 237). User store. Kept across sign-out (it is the person's own
+/// change); deleted once a push of it is answered.
+@Model
+final class SyncTombstone {
+    /// A `SyncTable` raw value.
+    var table: String
+    /// The row's ID in lower case.
+    var rowID: String
+    /// When it was deleted, Unix ms.
+    var deletedAt: Int
+
+    init(table: String, rowID: String, deletedAt: Int) {
+        self.table = table
+        self.rowID = rowID
+        self.deletedAt = deletedAt
+    }
+}
+
+/// The bookkeeping writers call (task 237): a deletion leaves a tombstone, a
+/// row added again forgets its tombstone. Nothing here saves; the caller's
+/// save writes it with the change itself.
+@MainActor
+enum SyncLedger {
+    /// The most tombstones kept per collection, newest first: the server
+    /// keeps no more than its own limit either.
+    static func tombstoneLimit(_ table: SyncTable) -> Int { table.serverCap }
+
+    /// Notes that `id` in `table` was deleted at `date`, when another phone
+    /// or the server may hold it: a row the server was known to hold, or one
+    /// whose ID any phone makes the same (a site, a saved article, a starter
+    /// list item). A row with a random ID that never reached the server
+    /// needs no tombstone: nothing else can hold it.
+    static func recordDeletion(_ table: SyncTable, id: UUID, at date: Date, in context: ModelContext) {
+        let rowID = SyncIDs.wire(id)
+        let mark = self.mark(table.rawValue, rowID, in: context)
+        let mayExistElsewhere = mark?.serverUpdatedAt != nil || sharedID(table, id)
+        if let mark { context.delete(mark) }
+        guard mayExistElsewhere else { return }
+        for old in tombstones(table, rowID, in: context) { context.delete(old) }
+        context.insert(SyncTombstone(table: table.rawValue, rowID: rowID, deletedAt: SyncTime.clamped(SyncTime.ms(date))))
+        trimTombstones(table, in: context)
+    }
+
+    /// A row is there again (followed or saved again, or pulled): its
+    /// pending deletion is dropped, so one ID is never sent twice.
+    static func forgetDeletion(_ table: SyncTable, id: UUID, in context: ModelContext) {
+        for old in tombstones(table, SyncIDs.wire(id), in: context) { context.delete(old) }
+    }
+
+    /// IDs every phone gives the same thing.
+    static func sharedID(_ table: SyncTable, _ id: UUID) -> Bool {
+        switch table {
+        case .sites, .savedItems: true
+        case .listItems: id == SyncIDs.goOutside || id == SyncIDs.concertTickets
+        case .calendarLinks: false
+        }
+    }
+
+    static func mark(_ table: String, _ rowID: String, in context: ModelContext) -> SyncMark? {
+        var descriptor = FetchDescriptor<SyncMark>(predicate: #Predicate { $0.table == table && $0.rowID == rowID })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor))?.first
+    }
+
+    static func tombstones(_ table: SyncTable, _ rowID: String, in context: ModelContext) -> [SyncTombstone] {
+        let name = table.rawValue
+        return (try? context.fetch(FetchDescriptor<SyncTombstone>(predicate: #Predicate { $0.table == name && $0.rowID == rowID }))) ?? []
+    }
+
+    private static func trimTombstones(_ table: SyncTable, in context: ModelContext) {
+        let name = table.rawValue
+        let all = (try? context.fetch(FetchDescriptor<SyncTombstone>(predicate: #Predicate { $0.table == name }))) ?? []
+        let limit = tombstoneLimit(table)
+        guard all.count > limit else { return }
+        for old in all.sorted(by: { $0.deletedAt > $1.deletedAt }).dropFirst(limit) { context.delete(old) }
+    }
+}

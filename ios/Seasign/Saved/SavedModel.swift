@@ -131,7 +131,10 @@ final class SavedModel {
         }
         guard !copy.title.isEmpty else { return false }
 
-        context.insert(SavedItem(copy, savedAt: now()))
+        let saved = SavedItem(copy, savedAt: now())
+        // Saved again: a deletion still waiting for sync is dropped (task 237).
+        SyncLedger.forgetDeletion(.savedItems, id: saved.id, in: context)
+        context.insert(saved)
         guard write() else {
             problem = .notSaved
             return false
@@ -148,6 +151,8 @@ final class SavedModel {
             forgetDraft(id)
             return true
         }
+        // The deletion is kept for sync (`SyncLedger`, task 237).
+        SyncLedger.recordDeletion(.savedItems, id: row.id, at: now(), in: context)
         context.delete(row)
         guard write() else {
             problem = .notRemoved
@@ -220,6 +225,13 @@ final class SavedModel {
         drafts[id] = nil
         if problem == .notesNotSaved, drafts.isEmpty { problem = nil }
         return true
+    }
+
+    /// Sync changed the saved articles in the store (task 237): read them
+    /// again. Drafts stay; one for an article removed elsewhere goes with
+    /// it at the next flush.
+    func reloadFromStore() {
+        reload()
     }
 
     // MARK: Store

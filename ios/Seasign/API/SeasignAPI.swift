@@ -54,11 +54,13 @@ struct SeasignAPI: Sendable {
         URLSessionTransport(configuration: .init(session: session, httpBodyProcessingMode: .buffered))
     }
 
-    private let client: Client
+    /// Internal (not private) for the sync calls in `Sync/SyncAPI.swift`.
+    let client: Client
     private let serverURL: URL
     private let keyNeedsHTTPS: Bool
     /// Where the session token is read for the calls that need one.
-    private let session: any SessionTokenStore
+    /// Internal for `Sync/SyncAPI.swift`.
+    let session: any SessionTokenStore
 
     init(
         serverURL: URL = SeasignAPI.defaultServerURL,
@@ -72,7 +74,7 @@ struct SeasignAPI: Sendable {
         client = Client(
             serverURL: serverURL,
             transport: transport,
-            middlewares: [SessionBearer(store: session, needsHTTPS: keyNeedsHTTPS), RawGoogleTokenHeader()]
+            middlewares: [SessionBearer(store: session, needsHTTPS: keyNeedsHTTPS), RawGoogleTokenHeader(), SyncExplicitNulls()]
         )
     }
 
@@ -108,7 +110,7 @@ struct SeasignAPI: Sendable {
     /// Whether a request carrying the session token or Google token may go
     /// to `serverURL`: Release builds (`keyNeedsHTTPS`) send them only over
     /// https.
-    private var secretMayBeSent: Bool {
+    var secretMayBeSent: Bool {
         !keyNeedsHTTPS || serverURL.scheme?.lowercased() == "https"
     }
 

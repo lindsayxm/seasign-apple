@@ -293,6 +293,20 @@ final class EventsModel {
         await refresh()
     }
 
+    /// Sync changed the links in the store (task 237): read them again; a
+    /// link removed elsewhere leaves Today at once, a new one is read.
+    func linksChangedBySync() async {
+        guard !isFrozen else { return }
+        let before = links.map(\.id)
+        links = store.links()
+        let after = links.map(\.id)
+        guard before != after else { return }
+        var next = links.isEmpty ? nil : snapshot
+        for gone in Set(before).subtracting(after) { next = next?.removing(link: gone) }
+        if next != snapshot { setSnapshot(next) }
+        await refresh()
+    }
+
     /// Removes a link and its events from Today at once, then refreshes.
     func remove(_ link: CalendarLink) async {
         let id = link.id

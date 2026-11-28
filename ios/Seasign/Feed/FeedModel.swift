@@ -225,6 +225,19 @@ final class FeedModel {
         await fetch([site], isFullRefresh: false)
     }
 
+    /// Sync changed the followed sites in the store (task 237): read them
+    /// again, drop what belonged to sites no longer followed, and read the
+    /// new ones' headlines.
+    func sitesChangedBySync() async {
+        guard !isFrozen else { return }
+        sites = store.sites()
+        let followed = Set(sites.map(\.id))
+        store.prune(now: now(), keepingSites: followed)
+        setState(sites.isEmpty ? nil : state.keeping(sites: followed))
+        reloadEntries()
+        await refresh()
+    }
+
     /// Stops following a site; its items leave Today and the cache at once.
     func remove(_ site: Site) {
         guard store.delete(site) else { return }

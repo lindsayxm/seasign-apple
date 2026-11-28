@@ -71,6 +71,10 @@ private struct AccountSetupContent: View {
 /// Settings is read-only (a lapsed person must be able to leave).
 struct AccountSubscriptionRows: View {
     @Environment(AccountModel.self) private var account
+    /// Sync (task 237), for the note shown once when the account had no
+    /// room for some of this phone's rows. Optional so a view hosted
+    /// without it still works.
+    @Environment(SyncEngine.self) private var sync: SyncEngine?
     @State private var confirmingDeletion = false
     @State private var managing = false
 
@@ -78,6 +82,15 @@ struct AccountSubscriptionRows: View {
         VStack(alignment: .leading, spacing: 8) {
             if account.isSignedIn {
                 HUDNote(text: AccountWords.signedIn)
+                if let sync, let table = sync.limitNote {
+                    HUDNote(text: SyncWords.limitNote(table), warning: true)
+                    Button {
+                        sync.dismissLimitNote()
+                    } label: {
+                        Text(caps: SyncWords.ok)
+                    }
+                    .buttonStyle(.hudLink)
+                }
                 if let note = account.note {
                     HUDNote(text: note.text, warning: true)
                     if note.offersLinkAgain {

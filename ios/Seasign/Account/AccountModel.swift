@@ -112,6 +112,14 @@ final class AccountModel {
     /// nothing on: the hard rule's four checks and the server still decide
     /// every search.
     @ObservationIgnored var onAIRefusalMayBeStale: (@MainActor () -> Void)?
+    /// Sync (task 237): called when a session ends (sign-out, a 401, Sign
+    /// in with Apple revoked, account deletion) and when a new one starts,
+    /// before anything else hears of it, so sync forgets its cursors and
+    /// marks (`SyncEngine.forget`). Local data stays. Nothing to do with AI.
+    @ObservationIgnored var onSyncAccountChange: (@MainActor () -> Void)?
+    /// Sync (task 237): a link answered 200, so a 403 pause on sync may be
+    /// over (`SyncEngine.subscriptionLinked`). Nothing to do with AI.
+    @ObservationIgnored var onSubscriptionLinked: (@MainActor () -> Void)?
 
     @ObservationIgnored private let store: any SessionTokenStore
     @ObservationIgnored private let appleUsers: any AppleUserStore
@@ -200,6 +208,10 @@ final class AccountModel {
     // MARK: Reading
 
     var isSignedIn: Bool { sessionStatus == .present }
+
+    /// A sign-in or a link is under way (sync waits for it: before the link
+    /// lands the server would answer 403).
+    var isLinking: Bool { busy == .signingIn || busy == .linking }
 
     /// The "Finish setting up your account" row and the sheet after a
     /// purchase: `AccountRules.offersSignIn` on the real subscription, and
@@ -364,6 +376,8 @@ final class AccountModel {
             appleUsers.save(credential.userID)
             showsSetup = false
             setLinkOwed(true)
+            // A new session: sync starts from nothing (task 237).
+            onSyncAccountChange?()
             sessionChanged()
             // A new session: a 403 remembered from before it may be stale.
             onAIRefusalMayBeStale?()
@@ -429,6 +443,7 @@ final class AccountModel {
             linkSettled(link.linkKey)
             if note?.isAboutLinking == true { note = nil }
             if aiActive { onAIRefusalMayBeStale?() }
+            onSubscriptionLinked?()
         case .alreadyLinked:
             linkSettled(link.linkKey)
             note = .alreadyLinked
@@ -536,6 +551,7 @@ final class AccountModel {
     }
 
     private func forgetAccount() {
+        onSyncAccountChange?()
         appleUsers.delete()
         setLinkOwed(false)
         resetLinkWait()

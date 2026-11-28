@@ -24,6 +24,8 @@ struct TodayView: View {
     /// The gate on Settings (task 217); read again on each return.
     @Environment(UpgradeModel.self) private var gate
     @Environment(AccountModel.self) private var account
+    /// Sync (task 237); optional so a view hosted without it still works.
+    @Environment(SyncEngine.self) private var sync: SyncEngine?
     @Environment(\.scenePhase) private var scenePhase
     /// The user's store, for the read-aloud voice (task 172).
     @Environment(\.modelContext) private var modelContext
@@ -100,6 +102,8 @@ struct TodayView: View {
             // AI search sends nothing automatic unless the scene is active,
             // so a background launch for a push never searches (task 238).
             ai.setAppActive(scenePhase == .active)
+            // Sync likewise sends nothing unless the scene is active (task 237).
+            sync?.setAppActive(scenePhase == .active)
         }
         #if DEBUG
         .onAppear {
@@ -173,6 +177,10 @@ struct TodayView: View {
             if phase != .active {
                 saved.flushNotes()
             }
+            // Sync starts a cycle on becoming active (unless one ended under
+            // a minute ago with nothing waiting) and, on leaving, sends what
+            // is still waiting, notes just written included (task 237).
+            sync?.setAppActive(phase == .active)
             if phase == .active {
                 // Pasted-link events 5 minutes old or more are asked for with
                 // `force` (read again by the API, not from its cache). Read

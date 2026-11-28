@@ -9,22 +9,32 @@ struct FeedStore {
 
     // MARK: Sites
 
-    /// The sites in the order they were added.
+    /// The sites in the order they were added, at most `FeedModel.maxSites`
+    /// (the most `POST /v1/feed` takes). Sync can leave more in the store
+    /// (task 237: this phone's own sites the account had no room for, beside
+    /// the account's fifty); the rest stay stored, unshown and unread, until
+    /// one of the first is removed.
     func sites() -> [Site] {
         let all = (try? context.fetch(FetchDescriptor<Site>())) ?? []
-        return all.sorted {
+        let sorted = all.sorted {
             ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString)
         }
+        return Array(sorted.prefix(FeedModel.maxSites))
     }
 
-    /// Saves a new site. Returns false, with nothing stored, if it could not be written.
+    /// Saves a new site. Returns false, with nothing stored, if it could not
+    /// be written. A deletion of the same page still waiting for sync is
+    /// dropped (task 237): the site is followed again.
     func insert(_ site: Site) -> Bool {
+        SyncLedger.forgetDeletion(.sites, id: site.id, in: context)
         context.insert(site)
         return save()
     }
 
-    /// Deletes a site. Returns false, with the site still stored, if that could not be written.
-    func delete(_ site: Site) -> Bool {
+    /// Deletes a site. Returns false, with the site still stored, if that
+    /// could not be written. The deletion is kept for sync (`SyncLedger`).
+    func delete(_ site: Site, now: Date = Date()) -> Bool {
+        SyncLedger.recordDeletion(.sites, id: site.id, at: now, in: context)
         context.delete(site)
         return save()
     }

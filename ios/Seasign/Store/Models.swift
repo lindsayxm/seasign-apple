@@ -63,6 +63,14 @@ final class Settings {
     /// True after a 400 `invalid_request` until the interests change or a
     /// search succeeds (task 238): no automatic search meanwhile.
     var aiInvalidRequestHold: Bool?
+    /// When the person last changed the zip, the HUD hue and the HUD
+    /// lightness on this phone (or the time sync took from the server), for
+    /// sync's merge rule, one per setting (task 237). Nil: never changed,
+    /// which syncs as `SyncTime.starter`, so a fresh install's default never
+    /// beats a choice made on another phone.
+    var zipChangedAt: Date?
+    var hudHueChangedAt: Date?
+    var hudLightnessChangedAt: Date?
 
     init(zip: String? = nil) {
         self.zip = zip
@@ -125,12 +133,13 @@ final class CachedEvents {
 enum SeasignSchema {
     /// What the user entered: settings, the Do/Get lists, the calendar links,
     /// the followed sites, the saved articles with their notes, the day's AI
-    /// search count, and the Google connection state with the chosen Google
-    /// calendars (deleted only when the user disconnects Google). Never
-    /// deleted by the app otherwise.
+    /// search count, the Google connection state with the chosen Google
+    /// calendars (deleted only when the user disconnects Google), and sync's
+    /// bookkeeping (task 237: marks and pending deletions). Never deleted by
+    /// the app otherwise.
     static let userModels: [any PersistentModel.Type] = [
         Settings.self, ListItem.self, CalendarLink.self, Site.self, SavedItem.self, SearchCount.self,
-        GoogleAccount.self, GoogleCalendarChoice.self,
+        GoogleAccount.self, GoogleCalendarChoice.self, SyncMark.self, SyncTombstone.self,
     ]
     /// Copies of what the API returned. Safe to throw away.
     static let cacheModels: [any PersistentModel.Type] = [
