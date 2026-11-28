@@ -160,7 +160,8 @@ struct SyncLocal {
     }
 
     /// Takes a live row from the server: updates the local row with that ID,
-    /// or adds it. Returns false, changing nothing, when the row is not one
+    /// or adds it. A text field whose incoming value is the cleaned copy of
+    /// this phone's keeps this phone's text as typed (`typed`). Returns false, changing nothing, when the row is not one
     /// this build can keep (a field missing or of another kind).
     @discardableResult
     func take(_ table: SyncTable, _ row: SyncRow) -> Bool {
@@ -171,7 +172,7 @@ struct SyncLocal {
         case .calendarLinks:
             guard let name = fields["name"]?.text, let url = fields["url"]?.text, let created = fields["createdAt"]?.int else { return false }
             if let local = link(uuid) {
-                if local.name != name { local.name = name }
+                if local.name != name { local.name = typed(local.name, name) }
                 if local.url != url { local.url = url }
                 local.createdAt = SyncTime.date(created)
                 local.updatedAt = updated
@@ -186,8 +187,8 @@ struct SyncLocal {
             let feedUrl = fields["feedUrl"]?.text
             if let local = site(uuid) {
                 if local.url != url { local.url = url }
-                if local.title != title { local.title = title }
-                if local.category != category { local.category = category }
+                if local.title != title { local.title = typed(local.title, title) }
+                if local.category != category { local.category = typed(local.category, category) }
                 if local.modeRaw != mode.rawValue { local.modeRaw = mode.rawValue }
                 if local.feedUrl != feedUrl { local.feedUrl = feedUrl }
                 local.createdAt = SyncTime.date(created)
@@ -212,17 +213,17 @@ struct SyncLocal {
                 context.insert(local)
             }
             if local.link != link { local.link = link }
-            if local.title != title { local.title = title }
-            if local.source != source { local.source = source }
+            if local.title != title { local.title = typed(local.title, title) }
+            if local.source != source { local.source = typed(local.source, source) }
             local.published = SyncTime.date(published)
             if local.dateSourceRaw != dateSource.rawValue { local.dateSourceRaw = dateSource.rawValue }
-            if local.excerpt != excerpt { local.excerpt = excerpt }
-            if local.category != category { local.category = category }
-            if local.notes != notes { local.notes = notes }
+            if local.excerpt != excerpt { local.excerpt = typed(optional: local.excerpt, excerpt) }
+            if local.category != category { local.category = typed(local.category, category) }
+            if local.notes != notes { local.notes = typed(local.notes, notes) }
             local.savedAt = SyncTime.date(savedAt)
             let originRaw = origin == .ai ? FeedOrigin.ai.rawValue : nil
             if local.originRaw != originRaw { local.originRaw = originRaw }
-            if local.interest != interest { local.interest = interest }
+            if local.interest != interest { local.interest = typed(optional: local.interest, interest) }
             local.updatedAt = updated
         case .listItems:
             guard let kind = fields["kind"]?.text.flatMap(ListKind.init(rawValue:)), let title = fields["title"]?.text,
@@ -230,7 +231,7 @@ struct SyncLocal {
             else { return false }
             if let local = item(uuid) {
                 if local.kindRaw != kind.rawValue { local.kindRaw = kind.rawValue }
-                if local.title != title { local.title = title }
+                if local.title != title { local.title = typed(local.title, title) }
                 if local.isDone != isDone { local.isDone = isDone }
                 local.createdAt = SyncTime.date(created)
                 local.updatedAt = updated
@@ -241,6 +242,19 @@ struct SyncLocal {
             }
         }
         return true
+    }
+
+    /// The text a field keeps when a pulled row is taken: this phone's own
+    /// when the server's is just its cleaned copy (the person's text is
+    /// never altered by its own echo, also when another field of the row
+    /// changed elsewhere), the server's otherwise.
+    private func typed(_ mine: String, _ theirs: String) -> String {
+        SyncText.clean(mine) == theirs ? mine : theirs
+    }
+
+    private func typed(optional mine: String?, _ theirs: String?) -> String? {
+        guard let mine, let theirs else { return theirs }
+        return typed(mine, theirs)
     }
 
     /// Removes the local row with this ID, leaving no tombstone (the server

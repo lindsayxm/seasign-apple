@@ -331,6 +331,26 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(item(phone, id)?.title == typed)
     }
 
+    /// Another phone changes something else in a row whose text went
+    /// cleaned (it ticks the item): this phone takes the tick and keeps its
+    /// text as typed, hidden characters included.
+    @Test func aChangeElsewhereToAnotherFieldKeepsTheTextAsTyped() async throws {
+        let typed = "Go\u{200b} outside \u{200e}now"
+        let mine = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let id = mine.addItem(typed).id
+        await mine.sync()
+        let other = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        await other.sync()
+        let copy = try #require(other.items().first { $0.id == id })
+        #expect(copy.title == "Go outside now")
+        clock.advance(5)
+        other.lists.toggle(copy)
+        await other.sync()
+        await mine.sync()
+        #expect(item(mine, id)?.isDone == true)
+        #expect(item(mine, id)?.title == typed)
+    }
+
     // MARK: Item 6: a nearly empty full pull removes nothing
 
     /// The reviewer's probe: the server holds less than the cursor (a
@@ -346,6 +366,11 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         server.wipeAccount()
         await phone.sync()
         #expect(phone.items().count == 6)
+        // The ruling's other side, made visible: a collection of 3 or fewer
+        // synced rows (the three starter sites, the one article) is removed
+        // as before, since 3 or fewer is under the guard.
+        #expect(phone.sites().isEmpty)
+        #expect(phone.savedItems().isEmpty)
         await phone.sync()
         #expect(server.live(.listItems).count == 6)
     }

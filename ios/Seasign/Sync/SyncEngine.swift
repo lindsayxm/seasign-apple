@@ -115,7 +115,9 @@ struct SyncChanges: Equatable, Sendable {
 ///   pull cut short starts again from "0".
 /// - The person's text is never altered on the phone. The pushed copy is
 ///   cleaned by the server's hidden-character rule; a row whose cleaned text
-///   is longer than the server takes is held and counted (`heldTooLong`).
+///   is longer than the server takes is held and counted (`heldTooLong`); a
+///   pulled text field that is only the cleaned copy of this phone's keeps
+///   this phone's text (`SyncLocal.take`).
 ///
 /// It never logs, never touches AI search, and holds no calendar link
 /// outside the rows it is passing.
