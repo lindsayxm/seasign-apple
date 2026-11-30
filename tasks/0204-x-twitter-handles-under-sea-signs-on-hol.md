@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-11-24T03:23:05Z
-updated: 2026-11-24T03:23:05Z
+updated: 2026-11-30T22:42:44Z
 ---
 
 ## Goal
@@ -25,3 +25,4 @@ The user asked on 2026-11-23 to follow a person's X handle (first sentence of ea
 ## Log
 
 - 2026-11-24T03:23:05Z [li] created (backlog)
+- 2026-11-30T22:42:44Z [li] LEAD 2026-11-30: the user said not to add X handles right now. Stays on hold.
