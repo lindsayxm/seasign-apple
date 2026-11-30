@@ -1,11 +1,11 @@
 ---
 id: 235
 title: API morning refresh: follow-ups from the task 225 review
-status: review
+status: done
 owner: implementer-6
 depends_on: []
 created: 2026-11-27T19:42:18Z
-updated: 2026-11-30T23:23:45Z
+updated: 2026-11-30T23:41:11Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ From task 225's review (passed; all low). (1) morning-refresh.ts 141-142 and 233
 
 ## Acceptance criteria
 
-- [ ] Items 1 to 3 and 5 fixed with tests; item 4 recorded with the user's answer or left open
-- [ ] npm test and npx tsc --noEmit pass
+- [x] Items 1 to 3 and 5 fixed with tests; item 4 recorded with the user's answer or left open
+- [x] npm test and npx tsc --noEmit pass
 
 ## Relevant files
 
@@ -43,3 +43,12 @@ From task 225's review (passed; all low). (1) morning-refresh.ts 141-142 and 233
 - 2026-11-30T23:23:45Z [implementer-6] tried: Deferred-path test: moving the stubbed performance.now clock synchronously inside the fetch stub let only one site start (readSite reaches fetch before the next job starts), so 1 refreshed / 11 deferred. Moving the clock after a turn of the event loop (await setTimeout 0) lets all REFRESH_CONCURRENCY jobs start first.
 - 2026-11-30T23:23:45Z [implementer-6] Verified: npx tsc --noEmit clean; npm test 33 files, 2508/2508 passed (a8e0d00, load average ~14). Two earlier full runs at load average ~50 failed only rate-limit.test.ts 'notify: refuses past the limit' on its 30 s timeout (2401 sequential requests; 2.9 s when the file runs alone); not related to this task. Spec (not regenerated here): SyncSiteChange.url and .feedUrl (pattern and description), SyncSavedItemChange.link and SyncCalendarLinkChange.url (pattern only), and the google create request's title description.
 - 2026-11-30T23:23:45Z [implementer-6] status: in-progress → review
+- 2026-11-30T23:38:03Z [implementer-6] criterion 1 met: Items 1 to 3 and 5 fixed with tests; item 4 recorded with the user's answer or left open
+- 2026-11-30T23:38:03Z [implementer-6] criterion 2 met: npm test and npx tsc --noEmit pass
+- 2026-11-30T23:38:03Z [implementer-6] review: CHANGES NEEDED (documentation only; behaviour is right and both criteria hold, ticked). Clean export of a8e0d00: tsc --noEmit clean; npm test 33 files, 2505/2508 at load ~370, the 3 failures timeouts (rate-limit google/notify 30 s; the new sync-addresses vectors test 5.8 s against 5 s) and both files pass alone (4/4, 112/112). (1) MEDIUM: the stated reason for allowing LRM/RLM/ALM in synced text, 'open no directional run and reverse nothing' (api/src/lib/hidden-characters.ts:29-32; memory/architecture.md sync entry, 'which reverse nothing'), is false. Laid out with CoreText, an invisible RLM or ALM alone shows '\u200F10 20' as '20 10', 'Pay\u200F 100 - 500' as 'Pay500 - 100', 'Balance \u200F-50' as 'Balance 50-', 'Meet \u200F9:30 - 11:00' as 'Meet 11:00 - 9:30' (numbers and neutrals reorder; letters within a word do not). The decision itself is acceptable: synced text is the account's own, and third-party text (feed, page, resolve and AI result titles) reaches the phone through plainText/collapseSpace (src/lib/text.ts:197), which strips the marks. Correct both texts to say what the marks can do and why they are allowed anyway; optional narrowing: allow the marks only in text that has an R or AL letter. (2) LOW: hidden-characters.ts:46 and :48 hold raw invisible U+200C/U+200D and U+200E/U+200F/U+061C in the regex source (they read as '[]'); write them as \u escapes as the old code did. (3) LOW, residual: fairness is per site, not per account: one account's 50 fetchable rows that differ by query string are 50 cache keys, and another account's one site was refreshed 2 runs in 10. (4) INFO: the title widening adds only a joiner after a letter or mark at the end or before a space (old/new table over 267 code points x 12 contexts: no other title difference, no address difference; the invisible (VS ZWJ)xN padding passed before too). Morning refresh: 7 D1 queries worst case through worker.scheduled; private/localhost/userinfo/http rows stored by sync are never fetched and spend no slot (the sync route still accepts https private hosts and userinfo, as before); an offset cursor skips one row for a cycle per deletion before it, reached next cycle (probe). Addresses: no whitespace, newline, Cf, fullwidth or flag bypass; no regex backtracking. openapi/openapi.json still carries the old /i patterns: regeneration is in task 247. No ios/ or spec change; no new log lines.
+- 2026-11-30T23:38:59Z [implementer-6] status: review → in-progress
+- 2026-11-30T23:38:59Z [implementer-6] LEAD after review (changes needed, documentation and hygiene only): (1) the reason given for allowing the direction marks is false: an RLM or ALM alone reorders numbers and punctuation ('Pay RLM 100 - 500' displays as 'Pay500 - 100'; reviewer's probe bidi.swift). Correct the comment in api/src/lib/hidden-characters.ts:29-32 and the sentence in memory/architecture.md ('which reverse nothing') to say what the marks can do and why they are allowed anyway: synced text is the account's own text shown on its own phones; all third-party text is stripped of them (plainText/collapseSpace, api/src/lib/text.ts:197); the Google event title still refuses them. The lead keeps the decision (no narrowing to text with a right-to-left letter). (2) JOINER_IN_TEXT and DIRECTION_MARKS at hidden-characters.ts:46,48 hold raw invisible characters: write them as backslash-u escapes, behaviour unchanged, tests green. Not this task: fairness per account for sites that differ only by query string (accepted as a known limit).
+- 2026-11-30T23:40:53Z [implementer-6] Rework after review done in 88edc1b. (1) hidden-characters.ts comment and the memory/architecture.md sync sentence no longer say the direction marks 'reverse nothing': they open no directional run but can reorder the numbers and punctuation around them (an RLM before '10 20' shows '20 10'); allowed anyway because synced text is the account's own, and text from others (feed, page, resolve, AI result titles) reaches the phone through collapseSpace (src/lib/text.ts), which removes them. (2) JOINER_IN_TEXT and DIRECTION_MARKS now use \u escapes (\u200C\u200D, \u200E\u200F\u061C), no raw invisible characters left; a node dump of each regex's source with escapes resolved gives identical UTF-8 bytes before and after (flags unchanged: gu and g). Tests: on a clean git archive of HEAD plus this file, hidden-characters, sync and google-create tests 228/228 and tsc --noEmit clean. In the shared working tree sync.test.ts has 4 failures (epoch in pulls, cursor 1.2.3 accepted, settings shape), all from task 241's uncommitted sync.ts/sync-store.ts, not this change. Only my hunk of architecture.md was committed (git apply --cached); task 242's hunk stays unstaged.
+- 2026-11-30T23:40:53Z [implementer-6] status: in-progress → review
+- 2026-11-30T23:41:11Z [implementer-6] LEAD re-review of 88edc1b: pass. The two regexes now hold backslash-u escapes for the same five code points (read in the diff with invisible characters made visible); the comment and the architecture sentence state what the marks can do and why they are allowed. The implementer's proof: identical regex bytes, 228 of 228 in the three test files and tsc clean on HEAD plus this file.
+- 2026-11-30T23:41:11Z [implementer-6] status: review → done
