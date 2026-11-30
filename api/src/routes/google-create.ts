@@ -132,7 +132,7 @@ const GoogleCreateEventRequestSchema = z
     }),
     title: z.string().trim().min(1).max(MAX_TITLE).regex(TITLE_PATTERN).refine(isTitle).openapi({
       description:
-        "The event's title, 1 to 200 characters once white space at either end is removed, with at least one visible character. Refused: control characters such as line breaks, U+2028 and U+2029, lone surrogates, and invisible format characters (zero-width space, bidi marks and overrides, soft hyphen and the like), except a zero-width joiner or non-joiner between two characters (emoji sequences, Persian) and the tags of a subdivision flag",
+        "The event's title, 1 to 200 characters once white space at either end is removed, with at least one visible character. Refused: control characters such as line breaks, U+2028 and U+2029, lone surrogates, and invisible format characters (zero-width space, bidi marks and overrides, soft hyphen and the like), except a zero-width joiner or non-joiner directly after a letter or mark, or between two characters (emoji sequences, Persian, Malayalam), and the tags of a subdivision flag",
       example: "Meeting with Rahaf",
     }),
     // The stricter shape check from /v1/discover: the name is sent on to
