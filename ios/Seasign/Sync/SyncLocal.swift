@@ -154,28 +154,14 @@ struct SyncLocal {
         return !SyncText.isClean(cleaned) || cleaned.utf16.count > SyncCaps.savedNotes
     }
 
-    /// Adds `other` to the saved article's notes the way the launch
-    /// migration merges two rows (`SyncRekey.mergedNotes`: after a blank
-    /// line, unless already there). When that changes them and `at` is
-    /// given, the row's time becomes `at` (ms), so the merged notes are
-    /// pushed. True when the notes changed.
+    /// Puts `notes` as the saved article's notes. When they change and `at`
+    /// is given, the row's time becomes `at` (ms) so they are pushed (or
+    /// held again). True when they changed.
     @discardableResult
-    func mergeNotes(_ id: String, adding other: String, at ms: Int?) -> Bool {
-        guard let row = UUID(uuidString: id).flatMap(saved) else { return false }
-        let merged = SyncRekey.mergedNotes(kept: row.notes, other: other)
-        guard merged != row.notes else { return false }
-        row.notes = merged
-        if let ms { row.updatedAt = SyncTime.date(ms) }
-        return true
-    }
-
-    /// Puts `notes` back as the saved article's notes, its time becoming
-    /// `at` (ms) so they are pushed (or held again). True when they changed.
-    @discardableResult
-    func setNotes(_ id: String, _ notes: String, at ms: Int) -> Bool {
+    func setNotes(_ id: String, _ notes: String, at ms: Int?) -> Bool {
         guard let row = UUID(uuidString: id).flatMap(saved), row.notes != notes else { return false }
         row.notes = notes
-        row.updatedAt = SyncTime.date(ms)
+        if let ms { row.updatedAt = SyncTime.date(ms) }
         return true
     }
 
@@ -375,5 +361,98 @@ struct SyncLocal {
 
     private func settingTime(_ date: Date?) -> Int {
         date.map(time) ?? SyncTime.starter
+    }
+}
+
+/// How a saved article this phone never synced meets the server's notes
+/// (task 242). The launch migration's rule (`SyncRekey.mergedNotes`: the
+/// other text after a blank line, unless one already holds the other)
+/// appended every remote version beside the one merged before, and merged
+/// back the echo of this phone's own push. Two things remembered on the
+/// row's mark stop that: the server's notes last joined here, and the
+/// notes last sent.
+@MainActor
+enum SyncNotes {
+    static let joiner = "\n\n"
+
+    struct Merge: Equatable {
+        /// The notes to keep.
+        let notes: String
+        /// The server's notes now joined to this phone's as one block, to
+        /// remember (`SyncMark.notesJoined`); nil when no such block can be
+        /// told apart (nothing was appended, or the two were one text).
+        let joined: String?
+    }
+
+    /// - `local`: this phone's notes as they are now (own text, and the
+    ///   block joined before, if any).
+    /// - `incoming`: the server's notes.
+    /// - `joined`: the server's notes this phone last joined to its own.
+    /// - `sent`: the notes this phone last sent (cleaned, as pushed).
+    /// - `incomingFirst`: where the server's block goes when no block joined
+    ///   before is found (the take branch puts the server's text first).
+    ///
+    /// The server's notes equal to the notes this phone sent are its own
+    /// echo: nothing of another phone's is in them, so `local` stays as it
+    /// is (a trim made since stays a trim). Otherwise, when `local` is
+    /// exactly this phone's text and the block joined before, at the end or
+    /// at the start where it was joined, joiner included (or the block
+    /// alone), that block is a superseded remote version and gives way to
+    /// `incoming`, in its place. Never found inside the text by search:
+    /// a block the person has edited, or one that is not where it was
+    /// joined, is not removed, and `incoming` is appended as before.
+    /// Nothing this phone's own text holds is ever removed.
+    static func merge(local: String, incoming: String, joined: String?, sent: String?, incomingFirst: Bool) -> Merge {
+        if let sent, SyncText.clean(incoming) == SyncText.clean(sent) {
+            return Merge(notes: local, joined: joined)
+        }
+        var own = local
+        var first = incomingFirst
+        if let joined, !isBlank(joined) {
+            if same(local, joined) {
+                own = ""
+            } else if let rest = dropping(suffix: joiner + joined, from: local) {
+                own = rest
+                first = false
+            } else if let rest = dropping(prefix: joined + joiner, from: local) {
+                own = rest
+                first = true
+            }
+        }
+        let notes = first ? SyncRekey.mergedNotes(kept: incoming, other: own) : SyncRekey.mergedNotes(kept: own, other: incoming)
+        // A block is remembered only where it stands apart: the server's
+        // text appended beside this phone's, or alone where this phone had
+        // none. When one text held the other, nothing is remembered, so
+        // this phone's text can never be taken for a remote block.
+        let block = isBlank(own) ? incoming : (first ? incoming + joiner + own : own + joiner + incoming)
+        let remembered = !isBlank(incoming) && same(notes, block)
+        return Merge(notes: notes, joined: remembered ? incoming : nil)
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        SyncText.clean(text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Equal unit by unit (not by canonical equivalence: the block must be
+    /// the very text joined).
+    private static func same(_ a: String, _ b: String) -> Bool {
+        a.utf16.elementsEqual(b.utf16)
+    }
+
+    /// `text` without `suffix`, when it ends with it unit by unit. The
+    /// suffix starts with the joiner, so the cut falls just before an ASCII
+    /// line feed, never inside a character.
+    private static func dropping(suffix: String, from text: String) -> String? {
+        let units = Array(text.utf16), tail = Array(suffix.utf16)
+        guard units.count > tail.count, units.suffix(tail.count).elementsEqual(tail) else { return nil }
+        return String(decoding: units.prefix(units.count - tail.count), as: UTF16.self)
+    }
+
+    /// `text` without `prefix`, when it starts with it unit by unit (the
+    /// prefix ends with the joiner).
+    private static func dropping(prefix: String, from text: String) -> String? {
+        let units = Array(text.utf16), head = Array(prefix.utf16)
+        guard units.count > head.count, units.prefix(head.count).elementsEqual(head) else { return nil }
+        return String(decoding: units.dropFirst(head.count), as: UTF16.self)
     }
 }

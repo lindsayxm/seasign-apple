@@ -114,7 +114,11 @@ struct SyncChanges: Equatable, Sendable {
 ///   long or not clean) keeps its own notes exactly as they are and takes
 ///   the server's other fields, so remote versions never pile up in it; a
 ///   row held for another field (an excerpt over its cap) follows the
-///   normal rule for its notes (task 237 rework round 5).
+///   normal rule for its notes (task 237 rework round 5). Its mark
+///   remembers the server's notes last joined and the notes last sent
+///   (task 242, `SyncNotes.merge`): a later remote version takes the place
+///   of the one joined before, and the echo of its own push (an answer
+///   lost) is not merged back.
 /// - After every pull that ran unbroken from cursor "0" to the end (a first
 ///   pull, one after the server's reset, or one asked for after a stale
 ///   answer), a synced row the pull did not return is removed, since the
@@ -755,7 +759,18 @@ final class SyncEngine {
                 rows.append(row)
                 // Saved before the request: a deletion made while it is out
                 // (or after an answer that never came) leaves a tombstone.
-                if mark == nil { context.insert(SyncMark(table: table.rawValue, rowID: id)) }
+                let sending: SyncMark
+                if let mark {
+                    sending = mark
+                } else {
+                    sending = SyncMark(table: table.rawValue, rowID: id)
+                    context.insert(sending)
+                }
+                if table == .savedItems, sending.serverUpdatedAt == nil {
+                    // Its echo, if the answer is lost, is known as its own
+                    // (task 242).
+                    sending.notesSent = row.fields["notes"]?.text
+                }
             case .invalid:
                 hold(mark ?? ensureMark(table.rawValue, id), .invalid, at: time)
             case .tooLong:
@@ -805,7 +820,7 @@ final class SyncEngine {
                         switch outcome {
                         case .applied:
                             // The time SENT: a change made meanwhile is still dirty.
-                            mark.serverUpdatedAt = row.updatedAt
+                            mark.known(at: row.updatedAt)
                             clearHold(mark)
                         case .stale:
                             hold(mark, .stale, at: row.updatedAt)
@@ -960,7 +975,7 @@ final class SyncEngine {
             for tombstone in tombstones { context.delete(tombstone) }
             if let localTime, dirty, localTime > row.updatedAt {
                 // Changed here after the deletion: kept, and pushed.
-                marked().serverUpdatedAt = row.updatedAt
+                marked().known(at: row.updatedAt)
                 return false
             }
             if let mark { context.delete(mark) }
@@ -980,7 +995,7 @@ final class SyncEngine {
             // Not on this phone: added.
             guard local.take(table, row) else { return false }
             let taken = marked()
-            taken.serverUpdatedAt = row.updatedAt
+            taken.known(at: row.updatedAt)
             clearHold(taken)
             return true
         }
@@ -993,13 +1008,16 @@ final class SyncEngine {
             // with its push cut short, it meets a later remote edit by the
             // merge rule again, never by last-writer-wins, which would drop
             // notes that never reached the server.
+            // Its mark remembers the server's notes joined here (task 242),
+            // so the next remote version takes their place, and its own
+            // echo (a push whose answer was lost) is not merged back.
             if mergesNotes {
-                if let theirs = row.fields["notes"]?.text {
-                    return local.mergeNotes(row.id, adding: theirs, at: nil)
-                }
-                return false
+                guard let theirs = row.fields["notes"]?.text, let mine = local.savedNotes(row.id) else { return false }
+                let merge = SyncNotes.merge(local: mine, incoming: theirs, joined: mark?.notesJoined, sent: mark?.notesSent, incomingFirst: false)
+                if merge.joined != mark?.notesJoined { marked().notesJoined = merge.joined }
+                return local.setNotes(row.id, merge.notes, at: nil)
             }
-            marked().serverUpdatedAt = row.updatedAt
+            marked().known(at: row.updatedAt)
             if holdsOwnNotes { holdAgain(table, row.id, marked()) }
             return false
         }
@@ -1009,7 +1027,7 @@ final class SyncEngine {
             // the text stays as typed; only the times are made to agree.
             local.setTime(table, id: row.id, row.updatedAt)
             let taken = marked()
-            taken.serverUpdatedAt = row.updatedAt
+            taken.known(at: row.updatedAt)
             clearHold(taken)
             return false
         }
@@ -1018,9 +1036,10 @@ final class SyncEngine {
         // own notes as they are. Either goes back up at a later time (or is
         // held again while still too long, and stays counted).
         let ownNotes = mergesNotes || holdsOwnNotes ? local.savedNotes(row.id) : nil
+        let joined = mark?.notesJoined, sent = mark?.notesSent
         guard local.take(table, row) else { return false }
         let taken = marked()
-        taken.serverUpdatedAt = row.updatedAt
+        taken.known(at: row.updatedAt)
         clearHold(taken)
         if let ownNotes {
             let later = max(SyncTime.clamped(SyncTime.ms(now())), row.updatedAt + 1)
@@ -1029,10 +1048,21 @@ final class SyncEngine {
                 // Held again at its new time, so a cycle that stops before
                 // its push still leaves it held and counted.
                 holdAgain(table, row.id, taken)
-            } else if local.mergeNotes(row.id, adding: ownNotes, at: later) {
-                // Notes the server does not hold yet: never synced until
-                // its own push is applied (round 5, as above).
-                taken.serverUpdatedAt = nil
+            } else {
+                // The server's notes as taken (this phone's text as typed
+                // where they are only its cleaned copy) first, then this
+                // phone's own; a block joined before gives way to them, and
+                // the echo of its own push leaves its own notes whole
+                // (task 242).
+                let theirs = local.savedNotes(row.id) ?? ""
+                let merge = SyncNotes.merge(local: ownNotes, incoming: theirs, joined: joined, sent: sent, incomingFirst: true)
+                if local.setNotes(row.id, merge.notes, at: later) {
+                    // Notes the server does not hold yet: never synced until
+                    // its own push is applied (round 5, as above).
+                    taken.serverUpdatedAt = nil
+                    taken.notesJoined = merge.joined
+                    taken.notesSent = sent
+                }
             }
         }
         return true

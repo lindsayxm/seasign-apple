@@ -27,6 +27,16 @@ final class SyncMark {
     var holdAt: Int?
     /// A `SyncHold` raw value.
     var holdRaw: String?
+    /// A saved article never synced (task 242): the server's notes this
+    /// phone last joined to its own, as one block after or before them
+    /// (`SyncNotes.merge`), so the next remote version replaces that block
+    /// instead of being appended beside it. Nil: none known.
+    var notesJoined: String?
+    /// A saved article never synced (task 242): the notes (cleaned, as
+    /// pushed) this phone last sent, saved before the push goes, so the
+    /// echo of that push after a lost answer is known as this phone's own
+    /// and never merged back. Nil: none sent.
+    var notesSent: String?
 
     static let settingsTable = "settings"
 
@@ -37,6 +47,14 @@ final class SyncMark {
 
     var hold: SyncHold? {
         holdRaw.flatMap(SyncHold.init(rawValue:))
+    }
+
+    /// The server is known to hold this row at `ms`: the row has synced, so
+    /// what the notes merge remembered for it goes (task 242).
+    func known(at ms: Int) {
+        serverUpdatedAt = ms
+        notesJoined = nil
+        notesSent = nil
     }
 }
 
