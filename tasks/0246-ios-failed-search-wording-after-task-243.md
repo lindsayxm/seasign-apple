@@ -1,11 +1,11 @@
 ---
 id: 246
 title: iOS: failed-search wording after task 243 (a failed search uses up the day)
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-4
 depends_on: [245]
 created: 2026-11-30T22:50:55Z
-updated: 2026-11-30T22:50:55Z
+updated: 2026-11-30T23:32:54Z
 ---
 
 ## Goal
@@ -28,3 +28,5 @@ After task 243 any search that reached Anthropic uses up the day. The user told 
 ## Log
 
 - 2026-11-30T22:50:55Z [li] created (backlog)
+- 2026-11-30T23:32:53Z [li] status: backlog → todo
+- 2026-11-30T23:32:54Z [implementer-4] status: todo → in-progress — claimed by implementer-4
