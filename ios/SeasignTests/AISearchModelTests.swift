@@ -269,7 +269,10 @@ private final class AIClock: @unchecked Sendable {
 
     /// 429 `daily_limit_reached`: the problem, and when the next search can
     /// run, from `Retry-After` (here 55 minutes, to the next UTC midnight).
-    /// Automatic searches wait for it; nothing AI-found is hidden.
+    /// Nothing AI-found is hidden. With nothing known about the day's
+    /// search, a kept result may still come (task 246): one more automatic
+    /// request after 15 minutes asks for it; a second 429 then holds
+    /// automatic searches until the server's wait, and the line stays.
     @Test func theDailyLimitShowsWhenTheNextSearchCanRun() async throws {
         let s = try setup()
         stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "3300")
@@ -277,26 +280,42 @@ private final class AIClock: @unchecked Sendable {
         #expect(s.ai.problem == .dailyLimitReached)
         #expect(s.ai.problem?.message == "Today's AI search has been used.")
         let next = clock.now.addingTimeInterval(3300)
-        #expect(s.ai.nextSearchAt == next)
-        let line = try #require(s.ai.nextSearchLine)
-        #expect(line == "The next search can run after " + next.formatted(date: .omitted, time: .shortened) + ".")
+        #expect(next == instant("2026-11-16T00:00:00Z"))
+        let line = "The next search can run after " + next.formatted(date: .omitted, time: .shortened) + "."
+        #expect(s.ai.nextSearchLine == line)
         #expect(s.ai.isActive)
-        stub.answer(.ok, discoverJSONThreeItems)
-        clock.advance(3000)
+        #expect(s.ai.nextSearchAt == clock.now.addingTimeInterval(15 * 60))
+        clock.advance(14 * 60)
         await s.ai.refreshIfDue()
         #expect(stub.count == 1)
-        clock.advance(301)
+        #expect(s.ai.nextSearchLine == line)
+        clock.advance(60)
+        stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "2400")
         await s.ai.refreshIfDue()
         #expect(stub.count == 2)
+        #expect(s.ai.nextSearchAt == next)
+        #expect(s.ai.nextSearchLine == line)
+        stub.answer(.ok, discoverJSONThreeItems)
+        clock.advance(2000)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 2)
+        clock.advance(400)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 3)
         #expect(s.ai.problem == nil)
         #expect(s.ai.nextSearchLine == nil)
     }
 
-    /// A daily-limit delay is not cut to an hour like the network limit's.
+    /// A daily-limit delay is not cut to an hour like the network limit's
+    /// (the second 429, once the short wait for a kept result is over).
     @Test func aLongDailyDelayIsKept() async throws {
         let s = try setup()
         stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "80000")
         await s.ai.searchNow()
+        #expect(s.ai.nextSearchAt == clock.now.addingTimeInterval(15 * 60))
+        clock.advance(15 * 60)
+        await s.ai.refreshIfDue()
+        #expect(stub.count == 2)
         #expect(s.ai.nextSearchAt == clock.now.addingTimeInterval(80_000))
     }
 
@@ -390,11 +409,12 @@ private final class AIClock: @unchecked Sendable {
         #expect(s.feed.showsAI)
     }
 
-    /// 503 (any of its codes), 502, 500 and 400 are "try later": never a
-    /// lapse. AI stays on and AI-found items stay. Since task 238 the next
-    /// automatic search does not go at once: it waits after 500, 502 and
-    /// 503 (`AISearchWaitTests`), and after a 400 it waits for the
-    /// interests to change.
+    /// 503 (any of its codes), 502, 500 and 400 are never a lapse. AI stays
+    /// on and AI-found items stay. Since task 238 the next automatic search
+    /// does not go at once: it waits after a 503 (`AISearchWaitTests`), and
+    /// after a 400 it waits for the interests to change. Since task 246 a
+    /// 502 or 500 used the day (task 243): no automatic search until the
+    /// next UTC day after the send.
     @Test(arguments: [
         (HTTPResponse.Status(code: 503), "entitlement_unavailable", AISearchProblem.serviceUnavailable),
         (.init(code: 503), "auth_unavailable", .serviceUnavailable),
@@ -418,10 +438,14 @@ private final class AIClock: @unchecked Sendable {
         #expect(s.ai.problem?.message.contains("subscription") == false)
         await s.ai.refreshIfDue()
         #expect(stub.count == 2)
-        if problem == .invalidRequest {
+        switch problem {
+        case .invalidRequest:
             #expect(s.ai.invalidRequestHold)
             #expect(s.ai.retryAt == nil)
-        } else {
+        case .providerError, .internalError:
+            #expect(s.ai.retryAt == nil)
+            #expect(s.ai.nextSearchAt == instant("2026-11-18T00:00:00Z"))
+        default:
             #expect(s.ai.retryAt == clock.now.addingTimeInterval(15 * 60))
         }
     }

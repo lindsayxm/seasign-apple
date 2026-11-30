@@ -389,11 +389,11 @@ enum AISearchProblem: Equatable, Sendable {
         case .dailyLimitReached:
             "Today's AI search has been used."
         case .providerError:
-            "The search couldn't be completed. Try again later."
+            "The search couldn't be completed. It counts as today's search."
         case .timeout:
             "The search took too long. It counts as today's search."
         case .internalError:
-            "Seasign's server had a problem with the search. Try again later."
+            "Seasign's server had a problem with the search. It may count as today's search."
         case .serviceUnavailable:
             "AI search isn't available right now. Try again later."
         case .unavailable:
@@ -446,10 +446,11 @@ enum AISearchProblem: Equatable, Sendable {
 /// per UTC day and answers later requests that day with the kept result.
 /// Each request still costs the server a session read, the AI gate (which
 /// may ask Apple) and a database write, so automatic searches wait for
-/// `notBefore` (the server's wait, kept across relaunches, or the wait after
-/// a "try later" failure; see `AISearchModel`), stop after a 403, and stop
-/// after a 400 until the interests change. "Search now" waits for none of
-/// these; the server decides.
+/// `notBefore` (the server's wait, kept across relaunches: the next UTC day
+/// after a result or a search that used the day, or the wait after a "try
+/// later" failure; see `AISearchModel`), stop after a 403, and stop after a
+/// 400 until the interests change. "Search now" waits for none of these;
+/// the server decides.
 struct SearchGate: Equatable, Sendable {
     enum Trigger: Sendable {
         /// A feed refresh (launch, return to the foreground): waits for `notBefore`.

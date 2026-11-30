@@ -29,14 +29,21 @@ import SwiftData
 ///   the scene is active (`setAppActive`, from Today; false until it says
 ///   so, so a background launch for a push never searches), and wait for
 ///   `nextSearchAt`, an instant the server's answers give: the next UTC day
-///   after a result (new or kept) or a timeout, or the `Retry-After` of a
-///   429. No answer shortens it. It is kept in the store
-///   (`Settings.aiNextSearchAt`, task 238): every request costs the server
-///   a session read, the AI gate (which may ask Apple) and a database
-///   write, so a relaunch on the same UTC day sends nothing. "Search now"
-///   does not wait: the server answers the kept result or the daily limit.
-/// - "Try later" failures (500, 502, 503, no network or an unreadable
-///   answer) are never a lapse. Automatic searches then wait `retryWait`:
+///   after a result (new or kept) or a search that used the day (since
+///   task 243 any search that reached Anthropic does: 502, 504, and a 500
+///   that may have; task 246), or the `Retry-After` of a 429. No answer
+///   shortens it. It is kept in the store (`Settings.aiNextSearchAt`, task
+///   238): every request costs the server a session read, the AI gate
+///   (which may ask Apple) and a database write, so a relaunch on the same
+///   UTC day sends nothing. One exception (task 246): a 429
+///   `daily_limit_reached` while this phone does not know how the day's
+///   search went (it lost the answer, or another phone sent it) may be a
+///   search still finishing on the server, whose result the server then
+///   answers as kept; the wait is then `firstRetryWait` and one more
+///   automatic request asks for it (`keptMayCome`). "Search now" does not
+///   wait: the server answers the kept result or the daily limit.
+/// - "Try later" failures (503, no network or an unreadable answer) are
+///   never a lapse. Automatic searches then wait `retryWait`:
 ///   15 minutes after the first failure in a row, doubling to at most 6
 ///   hours, in memory only (`retryAt`), cleared by a success. After a 400
 ///   no automatic search is sent until the parsed interests change or a
@@ -269,7 +276,11 @@ final class AISearchModel {
     /// search can run, in the phone's time zone.
     var nextSearchLine: String? {
         guard problem == .dailyLimitReached, let nextSearchAt else { return nil }
-        return "The next search can run after " + nextSearchAt.formatted(date: .omitted, time: .shortened) + "."
+        // While a kept result may still come, `nextSearchAt` is the short
+        // wait before asking for it; a new search still waits for the next
+        // UTC day.
+        let next = max(nextSearchAt, SearchDay.nextUTCDay(after: now()))
+        return "The next search can run after " + next.formatted(date: .omitted, time: .shortened) + "."
     }
 
     /// What the last search that came back found.
@@ -523,16 +534,29 @@ final class AISearchModel {
             try? sessionStore.delete()
             readSession()
             sessionEnded?()
-        case .limitedByServer(let seconds), .dailyLimitReached(let seconds):
+        case .limitedByServer(let seconds):
             extendWait(to: now().addingTimeInterval(TimeInterval(seconds)))
-        case .timeout:
-            // The server counts a timed-out search as the day's: the day it
-            // was sent.
+        case .dailyLimitReached(let seconds):
+            let serverWait = now().addingTimeInterval(TimeInterval(seconds))
+            if Self.keptMayCome(sentAt: sentAt, nextSearchAt: nextSearchAt, problem: problem) {
+                // The day's search may still be finishing on the server (one
+                // whose answer this phone lost, or another phone's), and a
+                // result would be answered as kept: one more automatic
+                // request after a short wait asks for it (task 246).
+                extendWait(to: min(serverWait, now().addingTimeInterval(Self.firstRetryWait)))
+            } else {
+                extendWait(to: serverWait)
+            }
+        case .timeout, .providerError, .internalError:
+            // Since task 243 the server counts any search that reached
+            // Anthropic as the day's (a 500 may have come after that): no
+            // automatic search until the next UTC day after it was sent
+            // (task 246). Search now may still ask; the server decides.
             extendWait(to: SearchDay.nextUTCDay(after: sentAt))
         case .invalidRequest:
             // The same interests would be refused again.
             setInvalidRequestHold(true)
-        case .providerError, .internalError, .serviceUnavailable, .unavailable:
+        case .serviceUnavailable, .unavailable:
             // Try later: a wait that grows with each failure in a row.
             failuresInARow += 1
             retryAt = Self.later(retryAt, now().addingTimeInterval(Self.retryWait(afterFailures: failuresInARow)))
@@ -547,6 +571,30 @@ final class AISearchModel {
         }
         if failure != .signedOut { setProblem(shown) }
         updateVisibility()
+    }
+
+    /// Whether a 429 `daily_limit_reached` to a request sent at `sentAt` may
+    /// still be followed by the day's result, answered as kept (task 246).
+    /// The server answers 429 while the day's search is still running and
+    /// after it failed, and cannot say which. Only the stored state decides,
+    /// so it holds across relaunches:
+    /// - false when the phone already holds this UTC day (`nextSearchAt` at
+    ///   or after its end): a result came, or a 502, 504 or 500 used the day;
+    /// - false when this phone already waited for a kept result this UTC day
+    ///   (the last problem is the daily limit and the short wait, which
+    ///   starts at least `firstRetryWait` into the day, has passed): the
+    ///   server's call is long over by then (its deadline is 25 seconds), so
+    ///   no result is coming;
+    /// - true otherwise (nothing known about the day: the phone lost the
+    ///   answer, another phone sent the search, or a fresh install).
+    /// So at most one more automatic request per UTC day comes of it.
+    static func keptMayCome(sentAt: Date, nextSearchAt: Date?, problem: AISearchProblem?) -> Bool {
+        let dayEnd = SearchDay.nextUTCDay(after: sentAt)
+        let dayStart = dayEnd.addingTimeInterval(-86_400)
+        guard let held = nextSearchAt, held >= dayStart.addingTimeInterval(firstRetryWait) else { return true }
+        if held >= dayEnd { return false }
+        if problem == .dailyLimitReached, sentAt >= held { return false }
+        return true
     }
 
     /// Moves the server's wait later, never earlier, and keeps it.

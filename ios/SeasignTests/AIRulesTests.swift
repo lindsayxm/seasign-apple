@@ -336,6 +336,16 @@ import Testing
         #expect(!AISearchProblem.providerError.message.localizedCaseInsensitiveContains("subscription"))
     }
 
+    /// Task 246 (the user's decision of 2026-11-30): since task 243 a search
+    /// that reached Anthropic uses up the day, and the failed-search lines
+    /// say so. A 503 is refused before the call and uses nothing.
+    @Test func failedSearchLinesSayWhetherTheDayIsUsed() {
+        #expect(AISearchProblem.providerError.message == "The search couldn't be completed. It counts as today's search.")
+        #expect(AISearchProblem.internalError.message == "Seasign's server had a problem with the search. It may count as today's search.")
+        #expect(AISearchProblem.timeout.message == "The search took too long. It counts as today's search.")
+        #expect(AISearchProblem.serviceUnavailable.message == "AI search isn't available right now. Try again later.")
+    }
+
     @Test func messagesAreFixedAndRoundTrip() {
         #expect(AISearchProblem.limitedByServer.message == "Too many searches from this network. Try again in a minute.")
         #expect(AISearchProblem.limitedByServer.rawValue == "server_rate_limited")

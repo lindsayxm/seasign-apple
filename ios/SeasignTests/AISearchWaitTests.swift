@@ -171,14 +171,15 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(stub.count == 2)
     }
 
-    /// The server's daily limit and a timed-out search are kept the same way.
+    /// The server's daily limit and a timed-out search are kept the same way
+    /// (a first daily limit as the short wait for a kept result, task 246).
     @Test func theServersWaitsSurviveARelaunch() async throws {
         let launch = try firstLaunch()
         stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "3300")
         let (first, _) = open(launch)
         await first.searchNow()
         let (second, _) = open(launch)
-        #expect(second.nextSearchAt == clock.now.addingTimeInterval(3300))
+        #expect(second.nextSearchAt == clock.now.addingTimeInterval(15 * 60))
         await trigger(second, times: 3)
         #expect(stub.count == 1)
         // Search now may always try; the server decides.
@@ -312,12 +313,12 @@ private final class SplitSubscription: SubscriptionSource {
 
     /// A request sent before UTC midnight and answered after it counts for
     /// the day it was sent (task 238 rework): the new day's search is not
-    /// skipped. A 504 counts the same way.
-    @Test(arguments: [false, true])
-    func theDayIsTheDayTheRequestWasSent(timeout: Bool) async throws {
+    /// skipped. A 504, a 502 and a 500 count the same way (task 246).
+    @Test(arguments: [nil, (504, "timeout"), (502, "provider_error"), (500, "internal_error")] as [(Int, String)?])
+    func theDayIsTheDayTheRequestWasSent(failure: (Int, String)?) async throws {
         let launch = try firstLaunch()
         let (ai, _) = open(launch)
-        if timeout { stub.answer(.init(code: 504), discoverErrorJSON("timeout")) }
+        if let failure { stub.answer(.init(code: failure.0), discoverErrorJSON(failure.1)) }
         clock.now = instant("2026-11-15T23:59:58Z")
         stub.hold(true)
         let search = Task { await ai.refreshIfDue() }
@@ -449,13 +450,12 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(AISearchModel.retryWait(afterFailures: 1_000) == 6 * 3600)
     }
 
-    /// 500, 502, 503 and no network: never a lapse, and five automatic
-    /// triggers inside the wait send nothing (the reviewer saw five). The
-    /// wait grows with each failure in a row and a success ends it.
+    /// 503 and no network: never a lapse, and five automatic triggers
+    /// inside the wait send nothing (the reviewer saw five). The wait grows
+    /// with each failure in a row and a success ends it. (500 and 502 left
+    /// this list in task 246: they hold until the next UTC day, below.)
     @Test(arguments: [
-        (HTTPResponse.Status(code: 500), "internal_error"),
-        (.init(code: 502), "provider_error"),
-        (.init(code: 503), "entitlement_unavailable"),
+        (HTTPResponse.Status(code: 503), "entitlement_unavailable"),
         (.init(code: 503), "search_unavailable"),
         (.init(code: 599), "network"),
     ])
@@ -510,6 +510,188 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(ai.canSearchNow)
         await ai.searchNow()
         #expect(stub.count == 2)
+    }
+
+    // MARK: A search that used the day, and a kept result (task 246)
+
+    /// Since task 243 a 502, a 504 and a 500 after the reservation leave the
+    /// day used on the server. The phone sends no automatic search again
+    /// that UTC day, not after a wait and not after a relaunch (it used to
+    /// retry a 502 or 500 after 15 minutes, and at once after a relaunch).
+    /// Search now still asks; the server's 429 that follows is shown and
+    /// does not start a wait for a kept result. The next UTC day, one goes.
+    @Test(arguments: [
+        (HTTPResponse.Status(code: 502), "provider_error", AISearchProblem.providerError),
+        (.init(code: 504), "timeout", .timeout),
+        (.init(code: 500), "internal_error", .internalError),
+    ])
+    func aSearchThatUsedTheDayIsNotRetriedThatDay(status: HTTPResponse.Status, code: String, problem: AISearchProblem) async throws {
+        clock.now = instant("2026-11-15T09:00:00Z")
+        let midnight = instant("2026-11-16T00:00:00Z")
+        let launch = try firstLaunch()
+        let (ai, feed) = open(launch)
+        stub.answer(status, discoverErrorJSON(code))
+        await trigger(ai)
+        #expect(stub.count == 1)
+        #expect(ai.problem == problem)
+        #expect(ai.problem?.message.contains("today's search") == true)
+        #expect(ai.nextSearchAt == midnight)
+        #expect(ai.retryAt == nil)
+        #expect(ai.serverRefusal == nil)
+        #expect(ai.isActive)
+        #expect(feed.showsAI)
+        #expect(try settings(launch.context).aiNextSearchAt == midnight)
+        // Every wait the old "try later" rule used, and more, then relaunches.
+        for minutes in [15, 30, 60, 120, 240, 360] {
+            clock.advance(TimeInterval(minutes * 60))
+            await trigger(ai, times: 2)
+        }
+        #expect(stub.count == 1)
+        let (again, _) = open(launch)
+        #expect(again.nextSearchAt == midnight)
+        await trigger(again, times: 3)
+        #expect(stub.count == 1)
+
+        // Search now asks; the server says the day is used. No wait for a
+        // kept result starts: the phone knows how the day's search went.
+        #expect(again.canSearchNow)
+        stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: String(Int(midnight.timeIntervalSince(clock.now))))
+        await again.searchNow()
+        #expect(stub.count == 2)
+        #expect(again.problem == .dailyLimitReached)
+        #expect(again.nextSearchAt == midnight)
+        #expect(again.nextSearchLine == "The next search can run after " + midnight.formatted(date: .omitted, time: .shortened) + ".")
+        clock.advance(60 * 60)
+        let (later, _) = open(launch)
+        await trigger(later, times: 3)
+        #expect(stub.count == 2)
+
+        // The next UTC day: one new search.
+        clock.now = midnight
+        stub.answer(.ok, discoverJSONThreeItems)
+        let (tomorrow, _) = open(launch)
+        await trigger(tomorrow, times: 3)
+        #expect(stub.count == 3)
+        #expect(tomorrow.problem == nil)
+    }
+
+    /// A search whose answer was lost (the network dropped) may still finish
+    /// on the server, which then answers it as kept. A 429 that comes while
+    /// it runs does not end the day on the phone: after 15 minutes the next
+    /// open (here a relaunch) asks again and gets the kept result, which is
+    /// shown. A relaunch inside the 15 minutes sends nothing.
+    @Test func aDailyLimitWhileTheDaysSearchMayStillFinishAsksAgainForTheKeptResult() async throws {
+        clock.now = instant("2026-11-15T09:00:00Z")
+        let midnight = instant("2026-11-16T00:00:00Z")
+        let launch = try firstLaunch()
+        let (ai, _) = open(launch)
+        stub.fail(with: URLError(.networkConnectionLost))
+        await trigger(ai)
+        #expect(ai.problem == .unavailable)
+        clock.advance(15 * 60)
+        stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: String(Int(midnight.timeIntervalSince(clock.now))))
+        await trigger(ai)
+        #expect(stub.count == 2)
+        #expect(ai.problem == .dailyLimitReached)
+        #expect(ai.nextSearchAt == clock.now.addingTimeInterval(15 * 60))
+        #expect(ai.nextSearchLine == "The next search can run after " + midnight.formatted(date: .omitted, time: .shortened) + ".")
+
+        clock.advance(10 * 60)
+        let (soon, _) = open(launch)
+        await trigger(soon, times: 3)
+        #expect(stub.count == 2)
+
+        clock.advance(5 * 60)
+        stub.answer(.ok, discoverJSONKept)
+        let (next, feed) = open(launch)
+        await trigger(next)
+        #expect(stub.count == 3)
+        #expect(next.problem == nil)
+        #expect(next.lastSearch?.kept == true)
+        #expect(next.resultLine == "Today's AI search was already done. It found 3 articles.")
+        #expect(feed.entries.contains { $0.isAI })
+        #expect(next.nextSearchAt == midnight)
+        let (after, _) = open(launch)
+        await trigger(after, times: 3)
+        #expect(stub.count == 3)
+    }
+
+    /// The wait for a kept result is bounded: one more automatic request
+    /// per UTC day. A Search now inside the 15 minutes does not end it (the
+    /// day's search may still be running then); a 429 to the request after
+    /// the 15 minutes does, across relaunches, until the next UTC day.
+    @Test func theWaitForAKeptResultAsksOnce() async throws {
+        clock.now = instant("2026-11-15T09:00:00Z")
+        let midnight = instant("2026-11-16T00:00:00Z")
+        let launch = try firstLaunch()
+        let (ai, _) = open(launch)
+        func daily() {
+            stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: String(Int(midnight.timeIntervalSince(clock.now))))
+        }
+        daily()
+        await trigger(ai)
+        #expect(ai.nextSearchAt == instant("2026-11-15T09:15:00Z"))
+        clock.advance(60)
+        daily()
+        await ai.searchNow()
+        #expect(stub.count == 2)
+        #expect(ai.nextSearchAt == instant("2026-11-15T09:16:00Z"))
+        clock.advance(15 * 60)
+        daily()
+        await trigger(ai)
+        #expect(stub.count == 3)
+        #expect(ai.nextSearchAt == midnight)
+        for hours in [1, 3, 6, 12] {
+            clock.now = instant("2026-11-15T09:16:00Z").addingTimeInterval(TimeInterval(hours * 3600))
+            let (relaunched, _) = open(launch)
+            await trigger(relaunched, times: 2)
+        }
+        #expect(stub.count == 3)
+        clock.now = midnight
+        stub.answer(.ok, discoverJSONThreeItems)
+        let (tomorrow, _) = open(launch)
+        await trigger(tomorrow)
+        #expect(stub.count == 4)
+    }
+
+    /// The pure rule behind it.
+    @Test func whenAKeptResultMayCome() {
+        let sent = instant("2026-11-15T09:00:00Z")
+        // Nothing known about the day: no wait, or yesterday's (midnight).
+        #expect(AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: nil, problem: nil))
+        #expect(AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: instant("2026-11-15T00:00:00Z"), problem: .dailyLimitReached))
+        #expect(AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: instant("2026-11-15T00:00:01Z"), problem: .dailyLimitReached))
+        // A network limit's wait today says nothing about the day's search.
+        #expect(AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: instant("2026-11-15T08:59:00Z"), problem: .limitedByServer))
+        // The day is held: a result, or a 502, 504 or 500.
+        for problem in [nil, AISearchProblem.providerError, .timeout, .internalError, .dailyLimitReached] {
+            #expect(!AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: instant("2026-11-16T00:00:00Z"), problem: problem))
+        }
+        // Still inside the short wait: may come; after it: not.
+        #expect(AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: instant("2026-11-15T09:10:00Z").addingTimeInterval(60), problem: .dailyLimitReached))
+        #expect(!AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: instant("2026-11-15T08:45:00Z"), problem: .dailyLimitReached))
+    }
+
+    /// THE HARD RULE holds while a kept result is awaited: once the fresh
+    /// read says lapsed, the request for it is not sent, and AI is off.
+    @Test func waitingForAKeptResultNeverSendsOnALapse() async throws {
+        clock.now = instant("2026-11-15T09:00:00Z")
+        let subscription = SplitSubscription(access: .ai, fresh: .ai)
+        let launch = try firstLaunch(subscription: subscription)
+        let (ai, _) = open(launch)
+        stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "54000")
+        await trigger(ai)
+        #expect(stub.count == 1)
+        subscription.fresh = SubscriptionAccess(standing: .lapsed, isSignedIn: false)
+        clock.advance(15 * 60)
+        stub.answer(.ok, discoverJSONKept)
+        await trigger(ai, times: 3)
+        await ai.searchNow()
+        #expect(subscription.reads == 5)
+        #expect(stub.count == 1)
+        let (relaunched, _) = open(launch)
+        await trigger(relaunched)
+        #expect(stub.count == 1)
     }
 
     /// After a 400 no automatic search until the parsed interests change
