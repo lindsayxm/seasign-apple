@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-5
 depends_on: []
 created: 2026-11-28T06:08:55Z
-updated: 2026-11-30T22:52:28Z
+updated: 2026-11-30T23:13:15Z
 ---
 
 ## Goal
@@ -28,3 +28,4 @@ From the fifth review of task 237 (probes in scratchpad t237r5-rv1795844866/ios/
 - 2026-11-28T06:08:55Z [li] created (backlog)
 - 2026-11-30T22:52:28Z [li] status: backlog → todo
 - 2026-11-30T22:52:28Z [implementer-5] status: todo → in-progress — claimed by implementer-5
+- 2026-11-30T23:13:15Z [implementer-5] Tests first: the reviewer's three probes ported to new ios/SeasignTests/SyncNotesRepeatTests.swift (aHeldRowTakesEachOlderRemoteEditInPlaceOfTheLast = probeR5HeldByExcerptGrowthPerOlderRemoteEdit, aRowWhosePushesFailTakesEachNewerRemoteEditInPlaceOfTheLast = probeR5PushFailingGrowthPerNewerRemoteEdit, aTrimAfterALostAnswerStaysATrim = probeR5LostAnswerThenTrimIsKept; each also pins the exact expected note). Run against HEAD 9dba0f3 (clean archive export, iPhone 16 / iOS 18.3.1): all 3 fail, 6 issues: :66 count('Theirs v') <= 2 and :68 notes == 'Mine\n\nTheirs v4'; :98 count <= 2 and :99 final == 'Theirs v4\n\nMine'; :128 notes == 'Mine only' and :129 server == 'Mine only' (line numbers of that 3-test file).

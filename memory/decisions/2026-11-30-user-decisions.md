@@ -2,7 +2,7 @@
 
 The lead listed nine items with options; the user answered by number. The user also said: finish the features before deploying, so the deploy and the other "real" items (App Store Connect products, keys, secrets) wait.
 
-- **Apple's consent-revoked notice ends that person's sessions (task 232).** Chosen ("A") over deleting the account and over ignoring the notice. The phone then asks the person to sign in again; their data and subscription stay.
+- **Apple's consent-revoked notice ends that person's sessions (task 232).** Chosen ("A") over deleting the account and over ignoring the notice. The phone then asks the person to sign in again; their data and subscription stay. The lead applied the same to Apple's account-deleted notice (the person deleted their Apple Account): sessions end, data stays.
 - **AI mode and interests sync between phones.** Chosen ("A") over keeping them on each phone. The server then stores a person's interests, so the terms page must say so (the user's to write). This ends the cautious choice made in task 222.
 - **The sync limits stay:** 10 calendar links, 50 sites, 500 list items, 1000 saved items per account.
 - **A second account signing in on a phone that has data receives that phone's rows (a merge), as built.** Chosen over asking at sign-in and over clearing the phone.
