@@ -5,7 +5,7 @@ status: todo
 owner: 
 depends_on: [156]
 created: 2026-11-20T22:28:10Z
-updated: 2026-11-28T02:59:54Z
+updated: 2026-11-30T23:49:18Z
 ---
 
 ## Goal
@@ -44,3 +44,4 @@ Plan plans/2026-11-19-google-calendar-push.md, task D. Put the Worker on https:/
 - 2026-11-22T04:02:51Z [lead] status: in-progress → todo
 - 2026-11-27T17:06:51Z [lead] Lead, from task 226 item 11: after the deploy, measure CPU time per authenticated request on Workers (Better Auth session read plus the entitlement read) against the plan's limit; it cannot be measured locally.
 - 2026-11-28T02:59:54Z [li] LEAD 2026-11-27: do not restore the D1 database to an earlier point (Time Travel) while phones sync, until the sync epoch task from the task 237 review is done: a restore can make phones remove their newest rows.
+- 2026-11-30T23:49:18Z [li] LEAD 2026-11-30: migrations are now 0001 to 0009; apply 0009 (sync_epoch) BEFORE deploying the Worker, or every sync pull answers 503. After any D1 restore follow memory/notes/sync-restore-runbook.md (restore, re-apply migrations, run api/scripts/sync-epoch-bump.sql at once). Also set the Sign in with Apple server-to-server endpoint at Apple to /v1/apple/sign-in-notifications (task 232).

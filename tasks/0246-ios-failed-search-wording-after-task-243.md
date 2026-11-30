@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-4
 depends_on: [245]
 created: 2026-11-30T22:50:55Z
-updated: 2026-11-30T23:32:54Z
+updated: 2026-11-30T23:43:38Z
 ---
 
 ## Goal
@@ -30,3 +30,4 @@ After task 243 any search that reached Anthropic uses up the day. The user told 
 - 2026-11-30T22:50:55Z [li] created (backlog)
 - 2026-11-30T23:32:53Z [li] status: backlog → todo
 - 2026-11-30T23:32:54Z [implementer-4] status: todo → in-progress — claimed by implementer-4
+- 2026-11-30T23:43:38Z [implementer-4] Before: 504 held automatic searches to the next UTC day (right); 502 and 500 were 'try later' (retryAt 15 min, doubling, memory only), so the phone retried by itself the same day and at once after a relaunch; a 429 daily_limit_reached stored Retry-After (to UTC midnight) as nextSearchAt, so no later open that day asked again and a kept result that came after was never fetched automatically. Change: 502/500 now handled like 504 (extendWait to SearchDay.nextUTCDay(after: sentAt), no retryAt); 429 daily: AISearchModel.keptMayCome(sentAt:nextSearchAt:problem:) decides from stored state only (survives relaunch, no schema change): if the phone does not already hold this UTC day and has not already waited for a kept result today, nextSearchAt = min(server wait, now + 15 min) so the next open after 15 min asks once more; otherwise the server's wait as before. Bound: one extra automatic request per UTC day. nextSearchLine shows max(nextSearchAt, next UTC midnight). Search now stays enabled (it is the manual route to a kept result; no new wording approved). Two strings changed as given. SearchGate/AIRule.maySend/run's fresh read untouched.
