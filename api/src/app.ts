@@ -3,6 +3,7 @@ import type { MiddlewareHandler } from "hono";
 import { rateLimit } from "./lib/rate-limit.ts";
 import { account } from "./routes/account.ts";
 import { APPLE_NOTIFICATIONS_PATH, appleNotifications } from "./routes/apple-notifications.ts";
+import { APPLE_SIGN_IN_NOTIFICATIONS_PATH, appleSignInNotifications } from "./routes/apple-sign-in-notifications.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { calendar } from "./routes/calendar.ts";
 import { discover } from "./routes/discover.ts";
@@ -62,6 +63,8 @@ app.use("/v1/account", rateLimit("account"));
 // App Store Server Notifications (task 228): Apple's servers, shared by every
 // subscription, so a much higher per-address limit (see RATE_LIMITS.appleNotify).
 app.use(APPLE_NOTIFICATIONS_PATH, rateLimit("appleNotify"));
+// Sign in with Apple notifications (task 232): also Apple's servers; the same limiter and count.
+app.use(APPLE_SIGN_IN_NOTIFICATIONS_PATH, rateLimit("appleNotify"));
 
 /**
  * The largest request body any route reads. The biggest honest one is a
@@ -125,6 +128,7 @@ app.route("/", sync);
 app.route("/", account);
 // Not in the OpenAPI spec: only Apple calls it.
 app.route("/", appleNotifications);
+app.route("/", appleSignInNotifications);
 
 export const openAPIConfig = {
   openapi: "3.0.3",

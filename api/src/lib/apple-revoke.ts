@@ -91,9 +91,10 @@ class DeadlinePassed extends Error {}
  * The body as text, at most MAX_ANSWER_BYTES, or null when larger or
  * unreadable. The deadline's signal covers the read as well as the fetch
  * (task 234): an answer whose body stalls or never ends is cancelled when it
- * fires, and DeadlinePassed is thrown.
+ * fires, and DeadlinePassed is thrown. Also reads Apple's key list for
+ * Sign in with Apple notices (task 232).
  */
-async function readCapped(response: Response, signal: AbortSignal): Promise<string | null> {
+export async function readCapped(response: Response, signal: AbortSignal): Promise<string | null> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > MAX_ANSWER_BYTES) {
     void response.body?.cancel().catch(() => {});
