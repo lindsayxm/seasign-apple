@@ -19,7 +19,8 @@ export type DiscoverErrorCode = (typeof DISCOVER_ERRORS)[number];
  * answer, or Anthropic answered with an error status (non-2xx). A deadline
  * that passed while waiting, and anything that went wrong after a 2xx (a body
  * too large, stalled, unreadable, or every web search failed inside it), are
- * billable. The route gives the day's reservation back only when it is false.
+ * billable. Since task 243 the route no longer acts on it: any call uses the
+ * account's day, billed or not. It is kept as information about the failure.
  */
 export class DiscoverFailure extends Error {
   readonly code: DiscoverErrorCode;

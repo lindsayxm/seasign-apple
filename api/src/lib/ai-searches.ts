@@ -12,7 +12,7 @@
 // error is never logged with its text (Drizzle's message carries the bound
 // values: the user ID and the result, which names the interests): each
 // function catches it and reports a fixed outcome.
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, lt } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { aiSearches } from "../db/schema.ts";
 import type { DiscoverItem } from "../llm/results.ts";
@@ -21,13 +21,6 @@ import type { DiscoverItem } from "../llm/results.ts";
 export type KeptSearch = { items: DiscoverItem[]; searchedAt: string };
 
 const DAY_MS = 86_400_000;
-
-/**
- * Give-backs allowed per account per UTC day (task 224's review). After the
- * second, a failed call keeps the day used, so one account causes at most
- * three calls to Anthropic a day, whatever Anthropic or the network does.
- */
-export const MAX_GIVE_BACKS = 2;
 
 /** The UTC day of `now` (Unix ms), YYYY-MM-DD: the day of the limit. The phone's time zone is not trusted for it. */
 export const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
@@ -41,31 +34,30 @@ export function secondsToNextUtcDay(now: number): number {
 /**
  * reserved: this request holds the day's search and may call Anthropic.
  * kept: the day's search already ran; here is its result (no call).
- * used: the day's search is running now or ended without a kept result
- * (its outcome unknown); no call.
+ * used: the day's search is running now, or ended without a kept result
+ * (Anthropic failed, timed out, or the result could not be stored); no call.
  * unavailable: D1 failed; no call.
  */
 export type Reservation = { outcome: "reserved" } | { outcome: "kept"; kept: KeptSearch } | { outcome: "used" } | { outcome: "unavailable" };
 
 /**
  * Takes the day's search for `userId`, in one statement, before Anthropic is
- * called: `INSERT ... ON CONFLICT (user_id, day) DO UPDATE SET state =
- * 'reserved' WHERE state = 'released' RETURNING`. A new day, or a day whose
- * reservation was given back, is taken; only the request whose statement
- * returns a row may call Anthropic. Otherwise the existing row is read: a
- * kept result is answered, anything else is "used".
+ * called: `INSERT ... ON CONFLICT (user_id, day) DO NOTHING RETURNING`. Only
+ * the request whose statement returns a row may call Anthropic, so one
+ * account causes at most one call a UTC day. Nothing ever frees the day
+ * again (task 243, the user's decision of 2026-11-30: any attempt that
+ * reaches Anthropic uses the day, whatever it answers). Otherwise the
+ * existing row is read: a kept result is answered, anything else (a search
+ * running, one that failed, or a "released" row left by task 224's
+ * give-back) is "used".
  */
 export async function reserveDailySearch(db: DrizzleD1Database, userId: string, now: number): Promise<Reservation> {
   const day = utcDay(now);
   try {
     const taken = await db
       .insert(aiSearches)
-      .values({ userId, day, state: "reserved", result: null, createdAt: now, updatedAt: now, giveBacks: 0 })
-      .onConflictDoUpdate({
-        target: [aiSearches.userId, aiSearches.day],
-        set: { state: "reserved", updatedAt: now },
-        setWhere: eq(aiSearches.state, "released"),
-      })
+      .values({ userId, day, state: "reserved", result: null, createdAt: now, updatedAt: now })
+      .onConflictDoNothing({ target: [aiSearches.userId, aiSearches.day] })
       .returning({ userId: aiSearches.userId });
     if (taken.length > 0) {
       await forgetOldDays(db, userId, now);
@@ -114,8 +106,7 @@ function parseKept(text: string): KeptSearch | null {
 
 /**
  * Keeps the day's result on the reservation `userId` holds. False when it
- * could not be written; the reservation then stays and the day stays used
- * (the search was billed).
+ * could not be written; the reservation then stays and the day stays used.
  */
 export async function keepDailySearch(db: DrizzleD1Database, userId: string, now: number, kept: KeptSearch): Promise<boolean> {
   try {
@@ -127,28 +118,6 @@ export async function keepDailySearch(db: DrizzleD1Database, userId: string, now
     return written.length > 0;
   } catch {
     console.error("ai-searches: keeping the result failed");
-    return false;
-  }
-}
-
-/**
- * Gives the day's reservation back, at most MAX_GIVE_BACKS times a day,
- * counted in the same statement: `UPDATE ... SET state = 'released',
- * give_backs = give_backs + 1 WHERE ... state = 'reserved' AND give_backs <
- * 2 RETURNING`. Only for a call Anthropic did not bill
- * (DiscoverFailure.billable false). True when it was given back; past the
- * cap, or on a D1 error, the day stays used.
- */
-export async function releaseDailySearch(db: DrizzleD1Database, userId: string, now: number): Promise<boolean> {
-  try {
-    const released = await db
-      .update(aiSearches)
-      .set({ state: "released", giveBacks: sql`${aiSearches.giveBacks} + 1`, updatedAt: Date.now() })
-      .where(and(eq(aiSearches.userId, userId), eq(aiSearches.day, utcDay(now)), eq(aiSearches.state, "reserved"), lt(aiSearches.giveBacks, MAX_GIVE_BACKS)))
-      .returning({ userId: aiSearches.userId });
-    return released.length > 0;
-  } catch {
-    console.error("ai-searches: giving the reservation back failed");
     return false;
   }
 }

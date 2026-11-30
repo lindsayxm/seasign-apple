@@ -3,7 +3,7 @@ import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { HTTPException } from "hono/http-exception";
 import { aiSearchAllowed } from "../lib/ai-gate.ts";
 import { carriedUseToday } from "../lib/ai-use-marks.ts";
-import { keepDailySearch, releaseDailySearch, reserveDailySearch, secondsToNextUtcDay, type KeptSearch } from "../lib/ai-searches.ts";
+import { keepDailySearch, reserveDailySearch, secondsToNextUtcDay, type KeptSearch } from "../lib/ai-searches.ts";
 import { isTimeZone } from "../lib/calendar.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
@@ -28,10 +28,11 @@ import { DiscoverFailure, type DiscoverErrorCode, type SearchQuery } from "../ll
 //      Apple within the hour (re-asked when not): 403 or 503;
 //   6. the day's reservation, one D1 statement (src/lib/ai-searches.ts):
 //      a kept result is answered with no call, a used day is 429;
-//   7. the one call to Anthropic; then the result is kept, or the
-//      reservation given back when Anthropic billed nothing (at most twice
-//      per account per day). Both run under ctx.waitUntil, so a client
-//      that disconnects does not cancel them.
+//   7. the one call to Anthropic; then the result is kept. Both run under
+//      ctx.waitUntil, so a client that disconnects does not cancel them.
+//      Whatever Anthropic answers, the day stays used: nothing gives it
+//      back (task 243, the user's decision of 2026-11-30), so one account
+//      causes at most one call to Anthropic a UTC day.
 //
 // The key is used only in Anthropic's auth header. It is never logged,
 // stored, cached or echoed: every error answer is one of the fixed bodies
@@ -177,12 +178,14 @@ const postDiscover = createRoute({
     ),
     429: {
       ...errorResponse(
-        "rate_limited: too many requests from this network (Retry-After gives the seconds to wait). daily_limit_reached: this account's search of the day has already been used and there is no result kept to answer with (Retry-After gives the seconds to the next UTC day)",
+        "rate_limited: too many requests from this network (Retry-After gives the seconds to wait). daily_limit_reached: this account's search of the day has already been used (it is still running, or it failed) and there is no result kept to answer with (Retry-After gives the seconds to the next UTC day)",
       ),
       headers: retryAfterHeader(true),
     },
-    500: errorResponse("internal_error: something went wrong in the API"),
-    502: errorResponse("provider_error: the search could not be completed (Anthropic failed, refused or answered in a way that could not be read); try again later"),
+    500: errorResponse("internal_error: something went wrong in the API; once the search had started, it counts as the day's search"),
+    502: errorResponse(
+      "provider_error: the search could not be completed (Anthropic failed, refused or answered in a way that could not be read); it counts as the day's search, so the next one is on the next UTC day",
+    ),
     503: errorResponse(
       "auth_unavailable: accounts are not set up on this server, or the session could not be read. entitlement_unavailable: the subscription could not be checked (Apple unreachable or not confirming it, the server's App Store keys missing, or a storage error); not a lapse. search_unavailable: AI search is not set up on this server, or the day's search could not be recorded. Nothing was sent to Anthropic. Try again later",
     ),
@@ -199,7 +202,7 @@ const INTERNAL_ERROR = { error: "internal_error" as const, message: "Something w
 const UNAUTHORIZED = { error: "unauthorized" as const, message: "Sign in again" };
 const SEARCH_UNAVAILABLE = { error: "search_unavailable" as const, message: "AI search is not available right now. Try again later" };
 const DAILY_LIMIT = { error: "daily_limit_reached" as const, message: "Today's AI search has already been used. Try again tomorrow" };
-const PROVIDER_ERROR = { error: "provider_error" as const, message: "The search could not be completed. Try again later" };
+const PROVIDER_ERROR = { error: "provider_error" as const, message: "The search could not be completed. It counts as today's search; try again tomorrow" };
 const TIMEOUT = { error: "timeout" as const, message: "The search took too long" };
 
 export const discover = new OpenAPIHono<{ Bindings: CloudflareBindings; Variables: SessionVariables }>({
@@ -272,11 +275,13 @@ discover.openapi(postDiscover, async (c) => {
     return c.json(DAILY_LIMIT, 429);
   }
 
-  // The call and what follows it (keep the result, or give the day back) run
-  // as one task handed to ctx.waitUntil: a client that disconnects mid-search
-  // cancels the handler, but not this task (Workers docs, Limits > Duration:
-  // waitUntil extends execution up to 30 s after a disconnect, beyond the
-  // 25 s deadline of the call). The handler awaits the same task to answer.
+  // The day is used from here on, whatever happens next. The call and the
+  // keep run as one task handed to ctx.waitUntil: a client that disconnects
+  // mid-search cancels the handler, but not this task (Workers docs, Limits >
+  // Duration: waitUntil extends execution up to 30 s after a disconnect,
+  // beyond the 25 s deadline of the call), so a search that succeeds is kept
+  // and answered `kept` to the next request. The handler awaits the same
+  // task to answer.
   const search = runSearch({ db, userId, now, key, query, interests });
   try {
     c.executionCtx.waitUntil(search);
@@ -293,8 +298,9 @@ type SearchOutcome = { kind: "found"; result: KeptSearch } | { kind: "failed"; c
 
 /**
  * The one call to Anthropic for a reservation this request holds, then the
- * keep or the give-back. Never throws, so the task handed to waitUntil
- * always settles. Log lines are fixed text and a code.
+ * keep. A failure leaves the reservation as it is, so the day stays used.
+ * Never throws, so the task handed to waitUntil always settles. Log lines
+ * are fixed text and a code.
  */
 async function runSearch(job: {
   db: DrizzleD1Database;
@@ -311,19 +317,17 @@ async function runSearch(job: {
   } catch (error) {
     if (!(error instanceof DiscoverFailure)) {
       // Every Anthropic and network failure is a DiscoverFailure by now, so
-      // this is a bug here. The day stays used: the call may have been billed.
+      // this is a bug here. The day stays used, as after any failure.
       console.error("discover: anthropic unexpected failure");
       return { kind: "bug" };
     }
+    // The day stays used (no give-back since task 243).
     const code: DiscoverErrorCode = error.code;
-    // Given back only when Anthropic billed nothing (no 2xx status line arrived).
-    const givenBack = !error.billable && (await releaseDailySearch(db, userId, now));
-    console.warn(`discover: anthropic failed: ${code}${givenBack ? " (reservation given back)" : ""}`);
+    console.warn(`discover: anthropic failed: ${code}`);
     return { kind: "failed", code };
   }
 
   try {
-    // Billed from here: whatever happens, the day stays used.
     const finishedAt = Date.now();
     // Anthropic or a page could put the key, or part of it, into the model's
     // text; an item holding any 8 consecutive characters of it is not

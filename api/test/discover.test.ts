@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { aiSearches, entitlements } from "../src/db/schema.ts";
 import { AI_CONFIRMATION_MAX_AGE_MS, aiSearchAllowed } from "../src/lib/ai-gate.ts";
-import { MAX_GIVE_BACKS, keepDailySearch, releaseDailySearch, reserveDailySearch, secondsToNextUtcDay, utcDay } from "../src/lib/ai-searches.ts";
+import { keepDailySearch, reserveDailySearch, secondsToNextUtcDay, utcDay } from "../src/lib/ai-searches.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID } from "../src/lib/entitlements.ts";
 import { anthropic } from "../src/llm/anthropic.ts";
 import { PROVIDER_TIMEOUT_MS, providerDeadline } from "../src/llm/http.ts";
@@ -55,7 +55,7 @@ const AI_PLAN_REQUIRED = { error: "ai_plan_required", message: "AI search is par
 const ENTITLEMENT_UNAVAILABLE = { error: "entitlement_unavailable", message: "The subscription could not be checked. Try again" };
 const SEARCH_UNAVAILABLE = { error: "search_unavailable", message: "AI search is not available right now. Try again later" };
 const DAILY_LIMIT = { error: "daily_limit_reached", message: "Today's AI search has already been used. Try again tomorrow" };
-const PROVIDER_ERROR = { error: "provider_error", message: "The search could not be completed. Try again later" };
+const PROVIDER_ERROR = { error: "provider_error", message: "The search could not be completed. It counts as today's search; try again tomorrow" };
 const UNAUTHORIZED = { error: "unauthorized", message: "Sign in again" };
 const INVALID_REQUEST = { error: "invalid_request", message: "Send a JSON body with 1 to 20 interests of 1 to 80 characters" };
 
@@ -528,6 +528,8 @@ describe("POST /v1/discover: the search and its answer", () => {
 });
 
 describe("POST /v1/discover: when Anthropic fails", () => {
+  // Task 224 gave the day back after these (Anthropic billed nothing); since
+  // task 243 every attempt that reaches Anthropic uses the day.
   const notBilled: [string, AnthropicReply][] = [
     ["the key is refused (401)", () => json(ERRORS.invalidKey.body, 401)],
     ["the spend limit is reached (429)", () => json(ERRORS.quota[2]!.body, 429)],
@@ -537,18 +539,21 @@ describe("POST /v1/discover: when Anthropic fails", () => {
     ["it answers with a redirect", () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example.com/" } })],
     ["the connection fails", () => Promise.reject(new TypeError("network connection lost"))],
   ];
-  it.each(notBilled)("answers 502 and gives the reservation back when %s, so the next request searches again", async (_name, reply) => {
+  it.each(notBilled)("answers 502 and keeps the day used when %s: the next request is the daily limit, with no call", async (_name, reply) => {
     const { bearer } = await account();
+    // Anthropic would answer well the second time; it must not be asked.
     const world = stubOutbound({ anthropic: (call, signal, index) => (index === 0 ? reply(call, signal, index) : goodAnswer(call, signal, index)) });
 
     const failed = await discover(bearer);
     expect(failed.status).toBe(502);
     expect(await failed.json()).toEqual(PROVIDER_ERROR);
-    expect((await searchRows()).map((row) => [row.state, row.giveBacks])).toEqual([["released", 1]]);
+    expect((await searchRows()).map((row) => [row.state, row.giveBacks])).toEqual([["reserved", 0]]);
 
-    const retried = await discover(bearer);
-    expect(retried.status).toBe(200);
-    expect(world.anthropicCalls).toHaveLength(2);
+    const later = await discover(bearer);
+    expect(later.status).toBe(429);
+    expect(await later.json()).toEqual(DAILY_LIMIT);
+    expect(later.headers.get("retry-after")).toBe(String(secondsToNextUtcDay(NOW.getTime())));
+    expect(world.anthropicCalls).toHaveLength(1);
   });
 
   const billed: [string, AnthropicReply, number][] = [
@@ -648,7 +653,7 @@ describe("POST /v1/discover: the key and the interests never leak", () => {
     const everything = [...answers, ...logged].join("\n");
     for (let i = 0; i + 8 <= FAKE_KEY.length; i++) expect(everything).not.toContain(FAKE_KEY.slice(i, i + 8));
     // Log lines are a code, nothing else.
-    for (const line of logged) expect(line).toMatch(/^discover: anthropic failed: [a-z_]+( \(reservation given back\))?$/);
+    for (const line of logged) expect(line).toMatch(/^discover: anthropic failed: [a-z_]+$/);
     expect(logged.length).toBeGreaterThan(0);
   });
 
@@ -781,21 +786,24 @@ describe("the search runs under waitUntil (task 224's review)", () => {
   });
 });
 
-describe("give-backs are capped per account per day (task 224's review)", () => {
+// ───────────────────────── task 243: any attempt uses up the day ─────────────────────────
+
+describe("any attempt that reaches Anthropic uses up the day (task 243)", () => {
   const failures: [string, AnthropicReply][] = [
     ["Anthropic answering 529", () => json(ERRORS.server.body, 529)],
+    ["Anthropic refusing the key (401)", () => json(ERRORS.invalidKey.body, 401)],
     ["the connection failing", () => Promise.reject(new TypeError("network connection lost"))],
+    ["a 2xx that cannot be read", () => new Response("not json at all", { status: 200 })],
   ];
-  it.each(failures)("one account causes at most 3 calls a day with %s; then the day stays used", async (_name, reply) => {
+  it.each(failures)("one account causes exactly 1 call a day with %s: one 502, then the daily limit; the next UTC day searches again", async (_name, reply) => {
     const { bearer } = await account();
     const world = stubOutbound({ anthropic: reply });
     const statuses: number[] = [];
     for (let i = 0; i < 6; i++) statuses.push((await discover(bearer)).status);
-    expect(MAX_GIVE_BACKS).toBe(2);
-    expect(world.anthropicCalls).toHaveLength(3);
-    expect(statuses).toEqual([502, 502, 502, 429, 429, 429]);
-    expect((await searchRows()).map((row) => [row.state, row.giveBacks])).toEqual([["reserved", 2]]);
-    // The next UTC day starts again.
+    expect(statuses).toEqual([502, 429, 429, 429, 429, 429]);
+    expect(world.anthropicCalls).toHaveLength(1);
+    expect((await searchRows()).map((row) => [row.state, row.giveBacks])).toEqual([["reserved", 0]]);
+
     vi.setSystemTime(new Date("2026-11-17T00:00:01Z"));
     vi.mocked(globalThis.fetch).mockRestore();
     const next = stubOutbound({ apple: (id) => appleAnswer({ originalTransactionId: id }), anthropic: goodAnswer });
@@ -803,39 +811,124 @@ describe("give-backs are capped per account per day (task 224's review)", () => 
     expect(next.anthropicCalls).toHaveLength(1);
   });
 
-  it("counts give-backs in D1 in one statement each: true twice, then false", async () => {
-    const { userId } = await account(null);
-    const now = NOW.getTime();
-    for (let i = 0; i < 2; i++) {
-      expect(await reserveDailySearch(db(), userId, now)).toEqual({ outcome: "reserved" });
-      expect(await releaseDailySearch(db(), userId, now)).toBe(true);
-    }
-    expect(await reserveDailySearch(db(), userId, now)).toEqual({ outcome: "reserved" });
-    expect(await releaseDailySearch(db(), userId, now)).toBe(false);
-    expect(await reserveDailySearch(db(), userId, now)).toEqual({ outcome: "used" });
-    // A give-back without a reservation held changes nothing.
-    expect(await releaseDailySearch(db(), userId, now)).toBe(false);
-  });
-
-  it("after a give-back, two requests at once still make exactly one call", async () => {
+  it("makes exactly one call for six requests at once when that call fails, and none for a second burst", async () => {
     const { bearer } = await account();
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
     const world = stubOutbound({
-      anthropic: async (_call, _signal, index) => {
-        if (index === 0) return json(ERRORS.server.body, 529);
+      anthropic: async () => {
         await held;
-        return json(anthropicBody(modelJson()));
+        return json(ERRORS.server.body, 529);
       },
     });
-    expect((await discover(bearer)).status).toBe(502);
 
-    const both = Promise.all([discover(bearer), discover(bearer)]);
-    for (let i = 0; i < 50 && world.anthropicCalls.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 10));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const burst = Promise.all(Array.from({ length: 6 }, () => discover(bearer)));
+    // Let every request reach the reservation while the one call is held.
+    for (let i = 0; i < 50 && world.anthropicCalls.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 100));
     release();
-    const statuses = (await both).map((response) => response.status).sort();
-    expect(statuses).toEqual([200, 429]);
-    expect(world.anthropicCalls).toHaveLength(2);
+    const responses = await burst;
+
+    expect(world.anthropicCalls).toHaveLength(1);
+    expect(responses.map((response) => response.status).sort()).toEqual([429, 429, 429, 429, 429, 502]);
+    for (const response of responses) {
+      expect(await response.json()).toEqual(response.status === 502 ? PROVIDER_ERROR : DAILY_LIMIT);
+    }
+
+    const again = await Promise.all(Array.from({ length: 3 }, () => discover(bearer)));
+    expect(again.map((response) => response.status)).toEqual([429, 429, 429]);
+    expect(world.anthropicCalls).toHaveLength(1);
+  });
+
+  it("takes the day in one statement: of ten reservations at once exactly one wins, and none frees it", async () => {
+    const { userId } = await account(null);
+    const now = NOW.getTime();
+    const outcomes = await Promise.all(Array.from({ length: 10 }, () => reserveDailySearch(db(), userId, now)));
+    expect(outcomes.filter((outcome) => outcome.outcome === "reserved")).toHaveLength(1);
+    expect(outcomes.filter((outcome) => outcome.outcome === "used")).toHaveLength(9);
+    // A reservation that ended without a kept result stays used.
+    expect(await reserveDailySearch(db(), userId, now)).toEqual({ outcome: "used" });
+    expect((await searchRows()).map((row) => row.state)).toEqual(["reserved"]);
+  });
+
+  it("counts a row left by task 224's give-back (state released) as used, with no call", async () => {
+    const { bearer, userId } = await account();
+    const now = NOW.getTime();
+    await db().insert(aiSearches).values({ userId, day: utcDay(now), state: "released", result: null, createdAt: now, updatedAt: now, giveBacks: 1 });
+    const world = stubOutbound({ anthropic: goodAnswer });
+
+    const response = await discover(bearer);
+
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual(DAILY_LIMIT);
+    expect(world.anthropicCalls).toHaveLength(0);
+    expect((await searchRows()).map((row) => [row.state, row.giveBacks])).toEqual([["released", 1]]);
+  });
+
+  it("a failure inside the waitUntil task (the phone may be gone) leaves the day used; the next request is the daily limit", async () => {
+    const { bearer } = await account();
+    const { ctx, waited } = fakeExecutionContext();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const world = stubOutbound({
+      anthropic: async () => {
+        await held;
+        return json(ERRORS.server.body, 529);
+      },
+    });
+
+    const answer = discover(bearer, undefined, bindings(), {}, ctx);
+    for (let i = 0; i < 100 && world.anthropicCalls.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(waited).toHaveLength(1);
+    release();
+    await waited[0];
+    expect((await searchRows()).map((row) => row.state)).toEqual(["reserved"]);
+    expect((await answer).status).toBe(502);
+
+    const later = await discover(bearer, undefined, bindings(), {}, ctx);
+    expect(later.status).toBe(429);
+    expect(waited).toHaveLength(1);
+    expect(world.anthropicCalls).toHaveLength(1);
+  });
+
+  it("a refusal before the call uses nothing: after the key is missing or Apple cannot be reached, the next request still searches", async () => {
+    // Confirmed two hours ago, so the gate asks Apple first.
+    const { bearer } = await account({ confirmedAt: NOW.getTime() - 2 * HOUR });
+    let appleUp = false;
+    const world = stubOutbound({
+      apple: (id) => (appleUp ? appleAnswer({ originalTransactionId: id }) : new Response("down", { status: 500 })),
+      anthropic: goodAnswer,
+    });
+
+    const noKey = await discover(bearer, undefined, bindings({ ANTHROPIC_API_KEY: undefined }));
+    expect(noKey.status).toBe(503);
+    expect(await noKey.json()).toEqual(SEARCH_UNAVAILABLE);
+    const appleDown = await discover(bearer);
+    expect(appleDown.status).toBe(503);
+    expect(await appleDown.json()).toEqual(ENTITLEMENT_UNAVAILABLE);
+    expect(world.anthropicCalls).toHaveLength(0);
+    expect(await searchRows()).toEqual([]);
+
+    appleUp = true;
+    const searched = await discover(bearer);
+    expect(searched.status).toBe(200);
+    expect(((await searched.json()) as { kept: boolean }).kept).toBe(false);
+    expect(world.anthropicCalls).toHaveLength(1);
+  });
+
+  it("THE HARD RULE still holds after a used day: a lapsed or 2.99 account never reaches Anthropic, even on a new day", async () => {
+    const lapsed = await account({ state: "expired", expiresAt: NOW.getTime() - DAY });
+    const base = await account({ productId: SUBSCRIPTION_PRODUCT_ID });
+    const world = stubOutbound({ anthropic: goodAnswer });
+    for (const day of ["2026-11-16T15:00:00Z", "2026-11-17T09:00:00Z"]) {
+      vi.setSystemTime(new Date(day));
+      // Confirmed a minute ago each time, so no call to Apple is due.
+      await db().update(entitlements).set({ confirmedAt: Date.now() - MINUTE });
+      expect(await (await discover(lapsed.bearer)).json()).toEqual(SUBSCRIPTION_REQUIRED);
+      expect(await (await discover(base.bearer)).json()).toEqual(AI_PLAN_REQUIRED);
+    }
+    expect(world.anthropicCalls).toHaveLength(0);
+    expect(world.problems).toEqual([]);
+    expect(await searchRows()).toEqual([]);
   });
 });

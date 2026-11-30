@@ -1,8 +1,8 @@
 import { DiscoverFailure, type Adapter, type ProviderOutput, type SearchQuery } from "./types.ts";
 
 // The one call to Anthropic. Its failures say whether Anthropic may have
-// charged for it (DiscoverFailure.billable), so the route gives the day's
-// reservation back only when no 2xx status line ever arrived.
+// charged for it (DiscoverFailure.billable). Since task 243 the route uses the
+// day whatever the call did, so the flag no longer decides anything there.
 
 /** Time for one provider call, from sending the request to the end of the body. */
 export const PROVIDER_TIMEOUT_MS = 25_000;
