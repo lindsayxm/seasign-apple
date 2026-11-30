@@ -27,10 +27,15 @@
 //   - only when the caller allows them: the three implicit direction marks,
 //     U+200E LEFT-TO-RIGHT MARK, U+200F RIGHT-TO-LEFT MARK and U+061C ARABIC
 //     LETTER MARK. Unlike the embeddings, overrides and isolates they open no
-//     directional run and reverse nothing: each acts as one invisible strong
-//     letter of its direction, which mixed Hebrew or Arabic and Latin text
-//     uses to keep punctuation and numbers on the right side. Synced text
-//     allows them (the person's own text on the person's own phones); the
+//     directional run, but they are not harmless: each acts as one invisible
+//     strong letter of its direction, so it can change the order in which the
+//     numbers and punctuation around it are shown (an RLM before "10 20"
+//     shows "20 10"; letters within a word keep their order). Mixed Hebrew or
+//     Arabic and Latin text uses them for exactly that, to keep punctuation
+//     and numbers on the right side. Synced text allows them anyway, because
+//     it is the account's own text on its own phones; text from others (feed,
+//     page, resolve and AI result titles) reaches the phone through
+//     `collapseSpace` in `src/lib/text.ts`, which removes the marks. The
 //     Google event title does not (it leaves the account for a calendar other
 //     people may see, and the phone's event parser already drops them).
 // Variation selectors (U+FE0F) are marks (Mn), not format characters, and the
@@ -43,9 +48,9 @@
 
 const SUBDIVISION_FLAG = /\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,6}\u{E007F}/gu;
 /** One pass, so each joiner is judged by the text as sent (a joiner after another joiner has a format character before it). */
-const JOINER_IN_TEXT = /(?<=[\p{L}\p{M}])[‌‍]|(?<=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])[‌‍](?=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])/gu;
+const JOINER_IN_TEXT = /(?<=[\p{L}\p{M}])[\u200C\u200D]|(?<=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])[\u200C\u200D](?=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])/gu;
 const LINE_BREAKS = /[\t\n\r]/g;
-const DIRECTION_MARKS = /[‎‏؜]/g;
+const DIRECTION_MARKS = /[\u200E\u200F\u061C]/g;
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 
 /** What a field allows beyond the rule's fixed exceptions. */
