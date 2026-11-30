@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-6
 depends_on: []
 created: 2026-11-27T19:42:18Z
-updated: 2026-11-30T22:52:29Z
+updated: 2026-11-30T22:55:33Z
 ---
 
 ## Goal
@@ -33,3 +33,4 @@ From task 225's review (passed; all low). (1) morning-refresh.ts 141-142 and 233
 - 2026-11-30T22:42:44Z [li] LEAD 2026-11-30: the user decided the refresh window (10:00 to 16:30 UTC) and the 30-minute feed cache both stay. The Alaska/Hawaii and cache questions are closed; the other follow-ups in this task remain.
 - 2026-11-30T22:52:28Z [li] status: backlog → todo
 - 2026-11-30T22:52:29Z [implementer-6] status: todo → in-progress — claimed by implementer-6
+- 2026-11-30T22:55:33Z [implementer-6] Starting items 1-3 (morning-refresh.ts, its tests, architecture text). Task 244 still uncommitted in sync.ts/sync-store.ts, so the sync-side parts of item 5 wait. Plan for item 1: scan sync_sites rows from the cursor in SQL chunks, skip rows sourceOf refuses and keys already taken this run without spending a slot, stop at the 12th distinct key or the end of the list, cursor = offset + rows consumed; the scan is capped so a long junk block still moves the cursor.

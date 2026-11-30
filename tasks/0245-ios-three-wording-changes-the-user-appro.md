@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-4
 depends_on: []
 created: 2026-11-30T22:48:36Z
-updated: 2026-11-30T22:48:36Z
+updated: 2026-11-30T22:53:53Z
 ---
 
 ## Goal
@@ -30,3 +30,4 @@ The user approved all wording on 2026-11-30 (memory/decisions/2026-11-30-user-de
 
 - 2026-11-30T22:48:36Z [li] created (todo)
 - 2026-11-30T22:48:36Z [implementer-4] status: todo → in-progress — claimed by implementer-4
+- 2026-11-30T22:53:53Z [implementer-4] Three strings changed: UpgradeWords.aiPlanLineWithoutPrice (SettingsGate.swift), AISharingNotice.message (AIRules.swift), notes counter (SavedModel.swift). The notes limit is formatted from notesLimit with a fixed en_US locale (.number.grouping(.automatic).locale(en_US)) so it reads 2,000 in every region; the sync note's 1,000 is a plain literal, so there was no helper to reuse, and a literal 2,000 would drift from the constant. Comments that called the wording a draft or unapproved now say approved 2026-11-30: UpgradeWords header, AccountWords header and signedOutDeletionUnconfirmed, SyncWords, both notInUseNote, notes counter. Failed-search messages (AISearchProblem) untouched. Tests: AISubscriptionRuleTests and SyncRound3Tests pins updated; new AIRulesTests.theConfirmationMessageIsTheUsersWording pins the full message.

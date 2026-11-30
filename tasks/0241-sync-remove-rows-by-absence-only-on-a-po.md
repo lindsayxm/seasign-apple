@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-11-28T02:59:54Z
-updated: 2026-11-28T02:59:54Z
+updated: 2026-11-30T23:05:40Z
 ---
 
 ## Goal
@@ -26,3 +26,4 @@ From the second review of task 237. Today the phone guesses from sizes whether a
 ## Log
 
 - 2026-11-28T02:59:54Z [li] created (backlog)
+- 2026-11-30T23:05:40Z [li] LEAD 2026-11-30, from task 244's report: Zod's .max() counts code points, so the sync text caps in api/src/routes/sync.ts are looser than the UTF-16 units documented; add a .length check in the text() helper as part of this task (unless task 235 already did).
