@@ -835,7 +835,8 @@ describe("bounds", () => {
   it("refuses hidden characters in text and addresses: C1 controls, line and paragraph separators, bidi controls, zero-width characters, lone surrogates (task 233)", async () => {
     const { bearer } = await account();
     const id = uuid();
-    const hidden = ["\u0085", "\u009b", "\u2028", "\u2029", "\u202e", "\u2066", "\u200e", "\u200b", "\u2060", "\ufeff", "\u00ad", "\u061c", "\ud800", "\udc00", "\u{E0041}", "\u200d", "\u200c"];
+    // U+200E and U+061C were here until task 235: the direction marks are now allowed in text (see the test after the next).
+    const hidden = ["\u0085", "\u009b", "\u2028", "\u2029", "\u202e", "\u2066", "\u200b", "\u2060", "\ufeff", "\u00ad", "\ud800", "\udc00", "\u{E0041}", "\u200d", "\u200c"];
     for (const character of hidden) {
       const label = `U+${character.codePointAt(0)!.toString(16)}`;
       expect((await push("/v1/sync/list-items", bearer, [item(id, T0, { title: `go ${character} outside` })])).status, label).toBe(400);
@@ -891,6 +892,33 @@ describe("bounds", () => {
     // Addresses keep refusing every joiner, after a letter too.
     for (const character of ["\u200d", "\u200c"]) {
       expect((await push("/v1/sync/saved-items", bearer, [await saved(`https://news.example.com/a${character}`, ++clock)])).status).toBe(400);
+    }
+  });
+
+  it("allows the direction marks LRM, RLM and ALM in every text field, and nowhere in an address (task 235)", async () => {
+    const { bearer } = await account();
+    const values = ["\u05e9\u05dc\u05d5\u05dd\u200f world", "\u200f\u05e2\u05d1\u05e8\u05d9\u05ea (Hebrew)", "Rahaf\u200e \u0645\u0639", "\u0661\u0662\u061c/\u0663", "\u200e"];
+    let clock = T0;
+    for (const value of values) {
+      const label = JSON.stringify(value);
+      expect((await push("/v1/sync/list-items", bearer, [item(uuid(), ++clock, { title: value })])).status, label).toBe(200);
+      expect((await push("/v1/sync/saved-items", bearer, [await saved(`https://news.example.com/m${clock}`, ++clock, { notes: value, title: value, source: value, category: value })])).status, label).toBe(200);
+      expect((await push("/v1/sync/calendar-links", bearer, [link(uuid(), ++clock, { name: value })])).status, label).toBe(200);
+      expect((await push("/v1/sync/sites", bearer, [await site(`https://m${clock}.example.com/`, ++clock, { title: value, category: value })])).status, label).toBe(200);
+    }
+    expect((await call("POST", "/v1/sync/settings", bearer, { aiInterests: { value: "\u05d9\u05dd\u200f, tide pools", updatedAt: T0 } })).status).toBe(200);
+    expect((await pull("/v1/sync/list-items", bearer)).body.rows.map((row) => row.title)).toEqual(values);
+    // A joiner directly after a mark is still refused.
+    for (const value of ["\u05e9\u05dc\u05d5\u05dd\u200f\u200d", "\u200e\u200cnews"]) {
+      expect((await push("/v1/sync/list-items", bearer, [item(uuid(), ++clock, { title: value })])).status, JSON.stringify(value)).toBe(400);
+    }
+    // Addresses: no mark anywhere.
+    for (const character of ["\u200e", "\u200f", "\u061c"]) {
+      const url = `https://news.example.com/a${character}b`;
+      expect((await push("/v1/sync/sites", bearer, [await site(url, ++clock)])).status).toBe(400);
+      expect((await push("/v1/sync/sites", bearer, [await site("https://news.example.com/", ++clock, { feedUrl: url })])).status).toBe(400);
+      expect((await push("/v1/sync/saved-items", bearer, [await saved(url, ++clock)])).status).toBe(400);
+      expect((await push("/v1/sync/calendar-links", bearer, [link(uuid(), ++clock, { url })])).status).toBe(400);
     }
   });
 

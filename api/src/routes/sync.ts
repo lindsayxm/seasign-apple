@@ -2,6 +2,7 @@ import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { requireEntitlement } from "../lib/entitlements.ts";
+import { hasNoHiddenCharacters, isCleanAddress } from "../lib/hidden-characters.ts";
 import { retryAfterHeader } from "../lib/rate-limit.ts";
 import { recheckLapsedRenewal } from "../lib/renewal-recheck.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
@@ -127,7 +128,7 @@ const commonResponses = (keyNote: string) => ({
 /**
  * No control characters (C0 and C1) except tab, line feed and carriage
  * return, and no U+2028/U+2029. No `u` flag, so the spec carries the pattern
- * as written; the full rule is `hasNoHiddenCharacters`.
+ * as written; the full rule is `isCleanText`.
  */
 const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]*$/;
 // The address patterns carry no flags: the spec takes a pattern's source, and
@@ -145,47 +146,16 @@ const SITE_ADDRESS = /^[Hh][Tt][Tt][Pp][Ss]:\/\/[^\s\u0000-\u001f\u007f-\u009f]+
 const CALENDAR_ADDRESS = /^(?:[Hh][Tt][Tt][Pp][Ss]?|[Ww][Ee][Bb][Cc][Aa][Ll]):\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/;
 
 /**
- * The hidden-character rule (task 233), by Unicode general category: the same
- * rule as the Google create route's title (src/routes/google-create.ts,
- * task 176), copied here rather than shared so that route is left as it is.
- * Refused anywhere in synced text:
- * - Cc, control characters (C0, DEL, C1), except tab, line feed and carriage
- *   return, which notes and list lines keep;
- * - Zl and Zp, U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR;
- * - Cs, a lone surrogate (half of an emoji, or broken text);
- * - Cf, format characters, which are invisible and can hide or reorder text:
- *   zero-width space, word joiner, soft hyphen, BOM, the bidi marks and
- *   overrides (U+200E/F, U+202A-E, U+2066-9, U+061C), tag characters, and the
- *   rest of the category. Two exceptions, which ordinary text needs: U+200C
- *   ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER directly after a
- *   letter or a mark (L, M), whatever follows (task 233: a word-final ZWJ
- *   spells a legacy Malayalam chillu, and Persian puts a ZWNJ before a space
- *   or at a word's end), or directly between two characters that are neither
- *   Cc, Cf, Cs nor space (emoji ZWJ sequences, whose emoji are symbols); and
- *   tag characters inside a subdivision flag (U+1F3F4, 1 to 6 tag digits or
- *   lower-case letters, U+E007F). A joiner with nothing before it, or after a
- *   space, a control or another format character, is refused. This is wider
- *   than the Google create route's rule, which needs a character after the
- *   joiner too.
- * Unlike a calendar event's title, synced text may be empty or only spaces
- * (an article's notes, a site with no title), so there is no "visible
- * character" half. Checked with `.refine`: a `u`-flag regex in `.regex`
- * reaches the spec as a broken pattern.
+ * Synced text follows the shared hidden-character rule
+ * (src/lib/hidden-characters.ts, also the Google create route's title rule)
+ * with both allowances: tab and line breaks, which notes and list lines keep,
+ * and the direction marks U+200E, U+200F and U+061C, which mixed Hebrew or
+ * Arabic and Latin text uses (task 235). Unlike a calendar event's title,
+ * synced text may be empty or only spaces (an article's notes, a site with no
+ * title), so there is no "visible character" half. Addresses take no
+ * exceptions (`isCleanAddress`).
  */
-const SUBDIVISION_FLAG = /\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,6}\u{E007F}/gu;
-/** One pass, so each joiner is judged by the text as sent (a joiner after another joiner has a format character before it). */
-const JOINER_IN_TEXT = /(?<=[\p{L}\p{M}])[\u200c\u200d]|(?<=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])[\u200c\u200d](?=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])/gu;
-const KEPT_CONTROLS = /[\t\n\r]/g;
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
-
-/** True when `value` has no hidden character by the rule above. */
-export function hasNoHiddenCharacters(value: string): boolean {
-  return !HIDDEN.test(value.replace(SUBDIVISION_FLAG, "\u{1F3F4}").replace(JOINER_IN_TEXT, "").replace(KEPT_CONTROLS, ""));
-}
-
-/** An address has no exceptions: no control, format, surrogate or separator character at all (white space is refused by its pattern). */
-const HIDDEN_IN_ADDRESS = /[\p{Cc}\p{Cf}\p{Cs}\p{Z}]/u;
-export const isCleanAddress = (value: string) => !HIDDEN_IN_ADDRESS.test(value);
+const isCleanText = (value: string) => hasNoHiddenCharacters(value, { lineBreaks: true, directionMarks: true });
 
 /**
  * Text of `min` to `max` UTF-16 code units, with no hidden characters. The
@@ -195,7 +165,7 @@ export const isCleanAddress = (value: string) => !HIDDEN_IN_ADDRESS.test(value);
  * sequences, some Indic clusters). The phone must still clip what it pushes to
  * these caps (counted in UTF-16, `String.utf16.count`), or that push is a 400.
  */
-const text = (min: number, max: number) => z.string().min(min).max(max).regex(PLAIN).refine(hasNoHiddenCharacters);
+const text = (min: number, max: number) => z.string().min(min).max(max).regex(PLAIN).refine(isCleanText);
 /** An address of at most 2048 UTF-16 units: `pattern` and the hidden-character rule. */
 const address = (pattern: RegExp) => z.string().min(1).max(2048).regex(pattern).refine(isCleanAddress);
 const time = () => z.number().int().min(MIN_TIME).max(MAX_TIME);

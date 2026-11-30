@@ -2,6 +2,7 @@ import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
 import { dayWall, placeEvent } from "../lib/calendar.ts";
 import { GoogleFailure, postGoogleJson, storedEventOf, withGoogleDeadline } from "../lib/google.ts";
+import { hasNoHiddenCharacters } from "../lib/hidden-characters.ts";
 import { retryAfterHeader } from "../lib/rate-limit.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
 import { CalendarEventSchema } from "./calendar.ts";
@@ -40,39 +41,26 @@ const MAX_TITLE = 200;
 /** No control characters (C0 such as newlines and tabs, DEL, C1) in a title. No `u` flag, so the spec carries the pattern as written. */
 const TITLE_PATTERN = /^[^\x00-\x1f\x7f-\x9f]*$/;
 /**
- * The full title rule (task 176), by Unicode general category; checked with
- * `.refine`, since a `u`-flag regex in `.regex` reaches the spec as a broken
- * pattern. Refused anywhere in the trimmed title:
- * - Cc, control characters (as TITLE_PATTERN);
- * - Zl and Zp, U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR;
- * - Cs, a lone surrogate (half of an emoji, or broken text);
- * - Cf, format characters, which are invisible and can hide or reorder text:
- *   zero-width space, word joiner, soft hyphen, BOM, the bidi marks and
- *   overrides (U+200E/F, U+202A-E, U+2066-9, U+061C), tag characters, and the
- *   rest of the category. Two exceptions, which ordinary text needs:
- *   U+200C ZERO WIDTH NON-JOINER and U+200D ZERO WIDTH JOINER directly
- *   between two characters that are neither Cc, Cf, Cs nor space (emoji ZWJ
- *   sequences such as a family or a flame heart; Persian and Indic spelling),
- *   and tag characters inside a subdivision flag (U+1F3F4, 1 to 6 tag digits
- *   or lower-case letters, U+E007F CANCEL TAG, such as the flag of England).
- * Variation selectors (U+FE0F) are marks (Mn), not format characters, and the
- * country flags are regional indicator symbols (So): both pass untouched.
+ * The full title rule (task 176), checked with `.refine`, since a `u`-flag
+ * regex in `.regex` reaches the spec as a broken pattern. The trimmed title
+ * follows the shared hidden-character rule (src/lib/hidden-characters.ts,
+ * also the sync routes' text rule; task 235) with no allowance: no tab or
+ * line break (as TITLE_PATTERN) and no direction mark. Since task 235 a
+ * joiner directly after a letter or mark passes whatever follows (a
+ * word-final Malayalam chillu, a Persian ZWNJ before a space), as in synced
+ * text; before, a character had to follow it too.
  * Then the title must have a visible character: a letter, number,
  * punctuation, symbol or private-use character (L, N, P, S, Co) that is not
- * default-ignorable (such as the Hangul filler U+3164) or U+2800 BRAILLE
- * PATTERN BLANK. A title of marks alone has none.
+ * default-ignorable (such as the Hangul filler U+3164, the joiners and the tag
+ * characters) or U+2800 BRAILLE PATTERN BLANK. A title of marks alone has none.
  * JavaScript's trim (zod's `.trim()`, run first) already removes U+2028,
  * U+2029 and U+FEFF at either end, so those are dropped there, not refused.
  */
-const SUBDIVISION_FLAG = /\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,6}\u{E007F}/gu;
-const JOINER_IN_TEXT = /(?<=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])[\u200C\u200D](?=[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s])/gu;
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}\p{Co}]/u;
 
 function isTitle(title: string): boolean {
-  const rest = title.replace(SUBDIVISION_FLAG, "\u{1F3F4}").replace(JOINER_IN_TEXT, "");
-  return !HIDDEN.test(rest) && VISIBLE.test(rest.replace(INVISIBLE, ""));
+  return hasNoHiddenCharacters(title, { lineBreaks: false, directionMarks: false }) && VISIBLE.test(title.replace(INVISIBLE, ""));
 }
 const DAY = 86400;
 /** The longest timed event: one day. */

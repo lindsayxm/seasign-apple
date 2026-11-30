@@ -400,6 +400,10 @@ describe("POST /v1/google/events/create", () => {
       ["a title with a right-to-left override", timedRequest({ title: "Meeting \u202Efahar\u202C" })],
       ["a title with a bidi isolate", timedRequest({ title: "Meeting \u2067Rahaf\u2069" })],
       ["a title with a left-to-right mark", timedRequest({ title: "Meeting\u200E with Rahaf" })],
+      // Task 235: synced text allows the direction marks; a title still does not.
+      ["a title with a right-to-left mark", timedRequest({ title: "\u05E4\u05D2\u05D9\u05E9\u05D4\u200F with Rahaf" })],
+      ["a title with an Arabic letter mark", timedRequest({ title: "\u0661\u0662\u061C/\u0663 meeting" })],
+      ["a title with a joiner after a direction mark", timedRequest({ title: "\u0645\u06CC\u200F\u200C\u062E" })],
       ["a title with a soft hyphen", timedRequest({ title: "Meet\u00ADing" })],
       ["a title with a byte order mark inside", timedRequest({ title: "Meet\uFEFFing" })],
       ["a title with tag characters hiding text", timedRequest({ title: "Meeting\u{E0069}\u{E0067}\u{E006E}\u{E006F}\u{E0072}\u{E0065}" })],
@@ -516,6 +520,10 @@ describe("POST /v1/google/events/create", () => {
       ["Hebrew", "פגישה עם רהף"],
       ["Persian with a zero-width non-joiner", "می\u200Cخواهم با رهف"],
       ["Devanagari with a zero-width joiner", "क्\u200Dष बैठक"],
+      // Task 235: the shared rule lets a joiner after a letter or mark pass whatever follows.
+      ["Malayalam with a word-final chillu (zero-width joiner)", "ന്‍ ക"],
+      ["Malayalam ending in a chillu", "ന്‍"],
+      ["Persian with a zero-width non-joiner before a space", "می‌ ر"],
       ["Chinese", "与拉哈夫开会"],
       ["Japanese", "ラハフと会議"],
       ["Korean", "라하프와 회의"],
