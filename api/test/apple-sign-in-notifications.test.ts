@@ -336,6 +336,21 @@ describe("Apple's key list", () => {
     expect(await getSession(phone.bearer)).toBeNull();
   });
 
+  it("while the list is failing, Apple is asked at most once a minute", async () => {
+    const body = await notice("consent-revoked", nextSub());
+    const first = await post(body, "fail");
+    expect(first.response.status).toBe(503);
+    expect(first.fetched).toEqual([APPLE_KEYS_URL]);
+    const second = await post(body, "fail");
+    expect(second.response.status).toBe(503);
+    expect(second.fetched).toEqual([]);
+    // A minute on, it is asked again.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + KEY_REFETCH_MIN_MS + 1);
+    const third = await post(body);
+    expect(third.fetched).toEqual([APPLE_KEYS_URL]);
+    expect(third.response.status).toBe(200);
+  });
+
   it("a list that never finishes is cut off by the deadline: 503", async () => {
     appleKeysDeadline.ms = 50;
     const stalled = () => new Response(new ReadableStream({ start() {} }), { status: 200 });

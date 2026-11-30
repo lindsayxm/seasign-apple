@@ -31,9 +31,10 @@
 // for the two account events, a `sub`.
 //
 // Apple's key list is fetched with a fixed host, no redirects followed, a 5 s
-// deadline and a 64 KB cap, kept per isolate for an hour, and fetched again
-// for an unknown `kid` at most once a minute per isolate (so forged tokens
-// naming made-up keys cost Apple one request a minute at most).
+// deadline and a 64 KB cap, and kept per isolate for an hour. Apple is never
+// asked more than once a minute per isolate, whether the last ask failed or
+// its list lacked the token's `kid` (meanwhile such notices are answered
+// 503), so forged tokens cost Apple one request a minute at most.
 import { readCapped } from "./apple-revoke.ts";
 
 export const APPLE_ISSUER = "https://appleid.apple.com";
@@ -175,11 +176,12 @@ async function appleKey(kid: string, now: number): Promise<CryptoKey | "unknown"
     const kept = cache.keys.get(kid);
     if (kept) return kept;
   }
-  const stale = !cache || now - cache.fetchedAt >= KEY_CACHE_MS;
-  if (!stale && now - lastFetchAt < KEY_REFETCH_MIN_MS) {
-    // The list was read moments ago and lacks this key. A key Apple added
-    // since then is looked up again within a minute; until then, unavailable
-    // (not invalid), so the notice can be sent again.
+  if (now - lastFetchAt < KEY_REFETCH_MIN_MS) {
+    // The list was asked for moments ago and either lacks this key or could
+    // not be read. Apple is asked again within a minute; until then,
+    // unavailable (not invalid), so the notice can be sent again. This holds
+    // while Apple's list is failing too, so forgeries never cause more than
+    // one fetch a minute per isolate.
     return "unavailable";
   }
   lastFetchAt = now;
