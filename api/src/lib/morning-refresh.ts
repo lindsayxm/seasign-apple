@@ -37,7 +37,8 @@
 // - 50 subrequests to outside hosts per invocation, every redirect hop
 //   counted. `safeFetch` follows at most 3 redirects, so a site can cost 4:
 //   at most 12 sites per run (48).
-// - D1: 50 queries per invocation on Free. A run makes one or two.
+// - D1: 50 queries per invocation on Free. A run makes at most
+//   MAX_SCAN_CHUNKS + 1 reads of the site list (6) and the marks delete (1).
 // - KV: 1,000 writes a day on Free, shared with the feed route. A site costs at
 //   most 2 writes (its items and, for a page or a feed with undated items, its
 //   first-seen record); the cursor 1 when it moves.
@@ -49,9 +50,19 @@
 // - Wall time: 15 minutes per Cron Trigger invocation. A run takes at most
 //   RUN_BUDGET_MS of fetching.
 //
-// The rest: sites are taken in a fixed order (url, mode, feed URL), 12 at a
-// time, and the next run starts where this one stopped (the cursor in KV),
-// wrapping to the start when a page comes back short. There is no column for
+// The rest: rows are read in a fixed order (url, mode, feed URL) from where
+// the last run stopped (the cursor in KV, a row offset), and the 12 slots of a
+// run go to sites the run can fetch, each once (task 235): a row the feed
+// route would refuse (http, a private host, feed mode without a feed URL) and
+// a row whose cache key the run has already taken (the same site in another
+// spelling, such as a fragment or an upper-case host) are passed over without
+// spending a slot. The scan stops at the row that fills the 12th slot or at
+// the end of the list, and reads at most MAX_SCAN_CHUNKS chunks of
+// SCAN_CHUNK_ROWS rows; the cursor moves past every row read, so a block of
+// refused rows longer than the scan delays the sites after it by a run, and
+// never stalls the rotation. At the end of the list the cursor wraps to the
+// start for the next run (a short run is not topped up from the start).
+// There is no column for
 // when a site was last refreshed (adding one needs a migration), so this
 // round-robin stands in for "oldest-refreshed first". The cursor is written
 // before any fetch, so a run the platform ends early still moves it on and one
@@ -61,6 +72,14 @@ import { SITE_TTL, checkedUrl, readSite, siteCacheKey, type SiteSource } from ".
 
 /** Sites fetched in one run at most (see BOUNDS). */
 export const MAX_SITES_PER_RUN = 12;
+/** Rows of the site list read per query while filling a run's slots. */
+export const SCAN_CHUNK_ROWS = 100;
+/**
+ * Queries of SCAN_CHUNK_ROWS rows a run reads at most (500 rows). An account
+ * holds at most 50 live sites, so it takes ten subscribed accounts of refused
+ * rows to fill one scan.
+ */
+export const MAX_SCAN_CHUNKS = 5;
 /** Sites fetched at the same time (Workers allow 6 open connections per invocation). */
 export const REFRESH_CONCURRENCY = 6;
 /** Time for one site, as in the feed route: every redirect hop plus the body. */
@@ -116,7 +135,10 @@ export type SyncedSite = { url: string; mode: string; feedUrl: string | null };
  * The EXISTS clause is `isActive` (src/lib/entitlements.ts) in SQL: a known
  * product, state exactly 'active', revoked_at null, expires_at a whole Unix
  * millisecond time in [1e12, 1e13) later than now. test/morning-refresh.test.ts
- * checks the two agree row by row. Tombstones (deleted_at set) are left out.
+ * checks the two agree row by row. Tombstones (deleted_at set) are left out,
+ * and so are rows whose url or mode is not text, in SQL, so that every row the
+ * query returns is in the result and a page's length counts rows (the scan's
+ * cursor relies on it).
  */
 export async function subscribedSitesPage(db: D1Database, now: number, limit: number, offset: number): Promise<SyncedSite[]> {
   const { results } = await db
@@ -124,8 +146,8 @@ export async function subscribedSitesPage(db: D1Database, now: number, limit: nu
       `SELECT DISTINCT s.url AS url, s.mode AS mode, s.feed_url AS feedUrl
        FROM sync_sites AS s
        WHERE s.deleted_at IS NULL
-         AND s.url IS NOT NULL
-         AND s.mode IS NOT NULL
+         AND typeof(s.url) = 'text'
+         AND typeof(s.mode) = 'text'
          AND EXISTS (
            SELECT 1 FROM entitlements AS e
            WHERE e.user_id = s.user_id
@@ -165,7 +187,7 @@ function sourceOf(site: SyncedSite): SiteSource | null {
 
 /** What a run did, in counts only. */
 export type RefreshSummary = {
-  /** Distinct sites in this run's page. */
+  /** Distinct sites (cache keys) the run took, at most MAX_SITES_PER_RUN. */
   sites: number;
   /** Fetched and written to the cache. */
   refreshed: number;
@@ -173,7 +195,7 @@ export type RefreshSummary = {
   notCached: number;
   /** Could not be read (any site error). */
   failed: number;
-  /** Not an address the feed route would accept. */
+  /** Rows read and passed over because the feed route would refuse them (no fetch, no slot). */
   invalid: number;
   /** Not started because the run's time ran out. */
   deferred: number;
@@ -189,6 +211,45 @@ async function readCursor(cache: KVNamespace): Promise<number> {
   } catch {
     console.warn("morning-refresh: cursor read failed");
     return 0;
+  }
+}
+
+/** The sites a run fetches, keyed by cache key, and where the next run starts. */
+type Picked = { sources: Map<string, SiteSource>; invalid: number; next: number };
+
+/**
+ * Fills the run's MAX_SITES_PER_RUN slots from the cursor on (see "The rest"
+ * at the top): refused rows and keys already taken are passed over without a
+ * slot; at most MAX_SCAN_CHUNKS reads, plus one from the start when the cursor
+ * is past the end. `next` is the row after the last one read, or 0 when the
+ * scan reached the end of the list. Throws on a D1 error.
+ */
+async function pickSites(db: D1Database, nowMs: number, cursor: number): Promise<Picked> {
+  let position = cursor;
+  let rows = await subscribedSitesPage(db, nowMs, SCAN_CHUNK_ROWS, position);
+  if (rows.length === 0 && position > 0) {
+    // The list has shrunk below the cursor: start again from the top.
+    position = 0;
+    rows = await subscribedSitesPage(db, nowMs, SCAN_CHUNK_ROWS, position);
+  }
+  const sources = new Map<string, SiteSource>();
+  let invalid = 0;
+  for (let chunk = 1; ; chunk += 1) {
+    for (const site of rows) {
+      position += 1;
+      const source = sourceOf(site);
+      if (!source) {
+        invalid += 1;
+        continue;
+      }
+      const key = await siteCacheKey(source);
+      if (sources.has(key)) continue;
+      sources.set(key, source);
+      if (sources.size === MAX_SITES_PER_RUN) return { sources, invalid, next: position };
+    }
+    if (rows.length < SCAN_CHUNK_ROWS) return { sources, invalid, next: 0 };
+    if (chunk === MAX_SCAN_CHUNKS) return { sources, invalid, next: position };
+    rows = await subscribedSitesPage(db, nowMs, SCAN_CHUNK_ROWS, position);
   }
 }
 
@@ -214,23 +275,17 @@ export async function morningRefresh(env: { DB: D1Database; CACHE: KVNamespace }
     const cache = env.CACHE;
     const cursor = await readCursor(cache);
 
-    let offset = cursor;
-    let page: SyncedSite[];
+    let picked: Picked;
     try {
-      page = await subscribedSitesPage(env.DB, nowMs, MAX_SITES_PER_RUN, offset);
-      if (page.length === 0 && offset > 0) {
-        // The list has shrunk below the cursor: start again from the top.
-        offset = 0;
-        page = await subscribedSitesPage(env.DB, nowMs, MAX_SITES_PER_RUN, offset);
-      }
+      picked = await pickSites(env.DB, nowMs, cursor);
     } catch {
       // Never the error's text: D1's messages can carry bound values.
       console.error("morning-refresh: site list unreadable");
       return { ...EMPTY };
     }
+    const { sources, next } = picked;
 
     // Move the cursor before fetching, so a run ended early still moves on.
-    const next = page.length < MAX_SITES_PER_RUN ? 0 : offset + MAX_SITES_PER_RUN;
     if (next !== cursor) {
       try {
         await cache.put(REFRESH_CURSOR_KEY, String(next));
@@ -239,19 +294,7 @@ export async function morningRefresh(env: { DB: D1Database; CACHE: KVNamespace }
       }
     }
 
-    const summary: RefreshSummary = { ...EMPTY };
-    // Check every site and find its key. A site that appears twice (the same
-    // address in another spelling the checker makes equal) is read once.
-    const sources = new Map<string, SiteSource>();
-    for (const site of page) {
-      const source = sourceOf(site);
-      if (!source) {
-        summary.invalid += 1;
-        continue;
-      }
-      sources.set(await siteCacheKey(source), source);
-    }
-    summary.sites = sources.size;
+    const summary: RefreshSummary = { ...EMPTY, sites: sources.size, invalid: picked.invalid };
 
     const now = Math.floor(nowMs / 1000);
     const started = performance.now();

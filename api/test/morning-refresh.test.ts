@@ -10,7 +10,17 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID, isActive } from "../src/lib/entitlements.ts";
-import { MAX_SITES_PER_RUN, REFRESH_CURSOR_KEY, clearExpiredUseMarks, morningRefresh, subscribedSitesPage } from "../src/lib/morning-refresh.ts";
+import {
+  MAX_SCAN_CHUNKS,
+  MAX_SITES_PER_RUN,
+  REFRESH_CONCURRENCY,
+  REFRESH_CURSOR_KEY,
+  RUN_BUDGET_MS,
+  SCAN_CHUNK_ROWS,
+  clearExpiredUseMarks,
+  morningRefresh,
+  subscribedSitesPage,
+} from "../src/lib/morning-refresh.ts";
 import { siteCacheKey, type SiteSource } from "../src/lib/site-reader.ts";
 import moduleText from "../src/lib/morning-refresh.ts?raw";
 import { ANTHROPIC_HOST } from "../src/llm/anthropic.ts";
@@ -107,6 +117,18 @@ async function follow(userId: string, site: Site, deleted = false): Promise<void
       deleted ? null : NOW_MS - 2 * DAY,
     )
     .run();
+}
+
+/** Many live site rows for one user in one batch (straight into D1, so past the sync routes' cap of 50). */
+async function followMany(userId: string, sites: Site[]): Promise<void> {
+  const statements = sites.map((site) => {
+    siteRowCount += 1;
+    return env.DB.prepare(
+      `INSERT INTO sync_sites (user_id, id, updated_at, deleted_at, revision, changed_at, url, title, category, mode, feed_url, created_at)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, 'Title', 'News', ?, ?, ?)`,
+    ).bind(userId, crypto.randomUUID(), NOW_MS - DAY, siteRowCount, NOW_MS - DAY, site.url, site.mode, site.feedUrl, NOW_MS - 2 * DAY);
+  });
+  for (let start = 0; start < statements.length; start += 100) await env.DB.batch(statements.slice(start, start + 100));
 }
 
 /** A user with these entitlement rows who follows these sites. */
@@ -430,6 +452,146 @@ describe("bounds", () => {
     const summary = await morningRefresh(env, NOW_MS);
     expect(calls).toEqual([NEWS.feedUrl]);
     expect(summary).toMatchObject({ sites: 1, refreshed: 1, invalid: 5 });
+  });
+
+  it("refused rows and other spellings of one site spend no slot: another account's site is refreshed on every run (task 235)", async () => {
+    // One account's 50 rows: 25 http addresses, which sort before every https
+    // one, and 25 spellings of one page that the checker makes one address.
+    const junk: Site[] = [];
+    for (let n = 0; n < 25; n += 1) junk.push({ url: `http://aa-junk-${String(n).padStart(2, "0")}.example.com/`, mode: "links", feedUrl: null });
+    const SAME = "https://dup.example.com/";
+    for (let n = 0; n < 25; n += 1) junk.push({ url: `${SAME}#${String(n).padStart(2, "0")}`, mode: "links", feedUrl: null });
+    const good: Site = { url: "https://zz-good.example.com/", mode: "feed", feedUrl: "https://zz-good.example.com/feed" };
+    const calls = mockWeb({ [SAME]: html(links), [good.feedUrl as string]: xml(smallFeed(1)) });
+    await account([ACTIVE_BASE], junk);
+    await account([ACTIVE_AI], [good]);
+
+    for (let run = 0; run < 3; run += 1) {
+      const before = calls.length;
+      const summary = await morningRefresh(env, NOW_MS + run * 30 * 60_000);
+      // The one page is read once, whatever its spellings; the other account's site every run.
+      expect(calls.slice(before).sort()).toEqual([SAME, good.feedUrl].sort());
+      expect(summary).toMatchObject({ sites: 2, refreshed: 2, invalid: 25, deferred: 0 });
+    }
+    expect(await env.CACHE.get(REFRESH_CURSOR_KEY)).toBeNull(); // the list ends within each run: the cursor stays at the start
+  });
+
+  it(`fills the ${MAX_SITES_PER_RUN} slots with distinct fetchable sites and the cursor stops at the row that filled the last one`, async () => {
+    const sites: Site[] = Array.from({ length: 14 }, (_, i) => {
+      const n = String(i).padStart(2, "0");
+      return { url: `https://cap${n}.example.com/`, mode: "feed", feedUrl: `https://cap${n}.example.com/feed` };
+    });
+    const replies: Record<string, Reply> = {};
+    for (const [i, site] of sites.entries()) replies[site.feedUrl as string] = xml(smallFeed(i));
+    const calls = mockWeb(replies);
+    const id = await account([ACTIVE_BASE], sites);
+    // Rows sorted between them: another spelling of cap00 (an upper-case
+    // host sorts first, so it is the one kept), a refused one, and a fragment.
+    await followMany(id, [
+      { url: "https://CAP00.example.com/", mode: "feed", feedUrl: "https://cap00.example.com/feed" },
+      { url: "https://cap00.example.com/#top", mode: "feed", feedUrl: "https://cap00.example.com/feed#x" },
+      { url: "https://cap01.example.com:8443/", mode: "feed", feedUrl: "https://cap01.example.com/feed" },
+    ]);
+
+    const first = await morningRefresh(env, NOW_MS);
+    expect(first).toMatchObject({ sites: MAX_SITES_PER_RUN, refreshed: MAX_SITES_PER_RUN, invalid: 1 });
+    expect(calls.sort()).toEqual(sites.slice(0, 12).map((site) => site.feedUrl as string).sort());
+    // 17 rows in order: CAP00, cap00, cap00#top, cap01, cap01:8443, cap02 ... cap11 is the 15th.
+    expect(await env.CACHE.get(REFRESH_CURSOR_KEY)).toBe("15");
+
+    calls.length = 0;
+    const second = await morningRefresh(env, NOW_MS + 30 * 60_000);
+    expect(calls.sort()).toEqual([sites[12]?.feedUrl, sites[13]?.feedUrl].sort());
+    expect(second).toMatchObject({ sites: 2, invalid: 0 });
+    expect(await env.CACHE.get(REFRESH_CURSOR_KEY)).toBe("0");
+  });
+
+  it(`a block of refused rows longer than one scan (${MAX_SCAN_CHUNKS} x ${SCAN_CHUNK_ROWS} rows) still moves the cursor, and the site after it is reached on the next run`, async () => {
+    const rowsRead = MAX_SCAN_CHUNKS * SCAN_CHUNK_ROWS;
+    const good: Site = { url: "https://zz-good.example.com/", mode: "feed", feedUrl: "https://zz-good.example.com/feed" };
+    const calls = mockWeb({ [good.feedUrl as string]: xml(smallFeed(1)) });
+    // Twelve subscribed accounts of 50 http rows each: 600 refused rows.
+    for (let a = 0; a < 12; a += 1) {
+      const id = await account([ACTIVE_BASE], []);
+      await followMany(
+        id,
+        Array.from({ length: 50 }, (_, n) => ({ url: `http://junk-${String(a).padStart(2, "0")}-${String(n).padStart(2, "0")}.example.com/`, mode: "links", feedUrl: null })),
+      );
+    }
+    await account([ACTIVE_BASE], [good]);
+
+    const first = await morningRefresh(env, NOW_MS);
+    expect(calls).toEqual([]);
+    expect(first).toMatchObject({ sites: 0, invalid: rowsRead });
+    expect(await env.CACHE.get(REFRESH_CURSOR_KEY)).toBe(String(rowsRead));
+
+    const second = await morningRefresh(env, NOW_MS + 30 * 60_000);
+    expect(calls).toEqual([good.feedUrl]);
+    expect(second).toMatchObject({ sites: 1, refreshed: 1, invalid: 600 - rowsRead });
+    expect(await env.CACHE.get(REFRESH_CURSOR_KEY)).toBe("0");
+  });
+
+  it("reads the site list at most MAX_SCAN_CHUNKS + 1 times a run", async () => {
+    mockWeb({});
+    for (let a = 0; a < 12; a += 1) {
+      const id = await account([ACTIVE_BASE], []);
+      await followMany(
+        id,
+        Array.from({ length: 50 }, (_, n) => ({ url: `http://junk-${String(a).padStart(2, "0")}-${String(n).padStart(2, "0")}.example.com/`, mode: "links", feedUrl: null })),
+      );
+    }
+    // A cursor past the end costs one more read from the start.
+    await env.CACHE.put(REFRESH_CURSOR_KEY, "5000");
+    let reads = 0;
+    const db = new Proxy(env.DB, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("FROM sync_sites")) reads += 1;
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    await morningRefresh({ DB: db, CACHE: env.CACHE }, NOW_MS);
+    expect(reads).toBe(MAX_SCAN_CHUNKS + 1);
+  });
+
+  it("a site not started before the run's time runs out is deferred, and the cursor has already moved on", async () => {
+    const sites: Site[] = Array.from({ length: 14 }, (_, i) => {
+      const n = String(i).padStart(2, "0");
+      return { url: `https://cap${n}.example.com/`, mode: "feed", feedUrl: `https://cap${n}.example.com/feed` };
+    });
+    // The budget is measured with performance.now (the fake timers fake only
+    // Date). The first answer moves that clock past the budget, so the sites
+    // already started finish and none is started after it. The clock moves
+    // after a turn of the event loop, as a real answer comes: the first
+    // REFRESH_CONCURRENCY sites have all started by then.
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const calls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      calls.push(request.url);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      clock += RUN_BUDGET_MS;
+      const index = sites.findIndex((site) => site.feedUrl === request.url);
+      if (index < 0) throw new Error("Unexpected outbound request");
+      return new Response(smallFeed(index), { headers: { "content-type": "application/xml" } });
+    });
+    await account([ACTIVE_BASE], sites);
+    const logs = captureLogs();
+
+    const summary = await morningRefresh(env, NOW_MS);
+
+    // REFRESH_CONCURRENCY sites start at once, before any request; the rest of the run's 12 wait.
+    expect(summary).toEqual({ sites: 12, refreshed: REFRESH_CONCURRENCY, notCached: 0, failed: 0, invalid: 0, deferred: 12 - REFRESH_CONCURRENCY });
+    expect(calls.sort()).toEqual(sites.slice(0, REFRESH_CONCURRENCY).map((site) => site.feedUrl as string).sort());
+    expect(logs).toContain(`morning-refresh: 12 sites, ${REFRESH_CONCURRENCY} refreshed, 0 not cached, 0 failed, 0 invalid, ${12 - REFRESH_CONCURRENCY} deferred`);
+    // Deferred sites are left to a later run's turn: the cursor was moved before any fetch.
+    expect(await env.CACHE.get(REFRESH_CURSOR_KEY)).toBe("12");
   });
 });
 
