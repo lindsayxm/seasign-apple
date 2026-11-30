@@ -130,10 +130,19 @@ const commonResponses = (keyNote: string) => ({
  * as written; the full rule is `hasNoHiddenCharacters`.
  */
 const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029]*$/;
-/** An absolute http(s) address with no white space or controls (C0, DEL, C1). The full rule is `isCleanAddress`. */
-const WEB_ADDRESS = /^https?:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/i;
+// The address patterns carry no flags: the spec takes a pattern's source, and
+// a flag reached it as a trailing "/i" inside the pattern string, which then
+// matched nothing (task 235). The scheme's letters are spelled in both cases.
+/** An absolute http(s) address with no white space or controls (C0, DEL, C1): a saved article's link. The full rule is `isCleanAddress`. */
+const WEB_ADDRESS = /^[Hh][Tt][Tt][Pp][Ss]?:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/;
+/**
+ * A followed site's page or feed address: https only, as the feed route and
+ * the morning refresh read nothing else (task 235). The phone stores only
+ * what POST /v1/sites/resolve answered, which is https.
+ */
+const SITE_ADDRESS = /^[Hh][Tt][Tt][Pp][Ss]:\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/;
 /** A calendar link as pasted: https, http or webcal, no white space or controls. */
-const CALENDAR_ADDRESS = /^(?:https?|webcal):\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/i;
+const CALENDAR_ADDRESS = /^(?:[Hh][Tt][Tt][Pp][Ss]?|[Ww][Ee][Bb][Cc][Aa][Ll]):\/\/[^\s\u0000-\u001f\u007f-\u009f]+$/;
 
 /**
  * The hidden-character rule (task 233), by Unicode general category: the same
@@ -227,13 +236,13 @@ const SITE_FIELDS: FieldSpec[] = [
   field(
     "url",
     "url",
-    address(WEB_ADDRESS).openapi({ description: "The page address in resolve's normal form, exactly as the phone stores it, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)" }),
+    address(SITE_ADDRESS).openapi({ description: "The page address in resolve's normal form, exactly as the phone stores it: https only, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)" }),
     z.string().nullable(),
   ),
   field("title", "title", text(0, 240).openapi({ description: "The site's name, at most 240 UTF-16 units (the phone keeps 120 characters)" }), z.string().nullable()),
   field("category", "category", text(0, 100).openapi({ description: "The person's category, at most 100 UTF-16 units (the phone keeps 24 characters)" }), z.string().nullable()),
   field("mode", "mode", z.enum(["feed", "links"]).openapi({ description: "feed: read feedUrl; links: read the page's article links" }), nullableWord("feed or links")),
-  field("feedUrl", "feed_url", address(WEB_ADDRESS).nullable().openapi({ description: "The feed address in feed mode, else null" }), z.string().nullable()),
+  field("feedUrl", "feed_url", address(SITE_ADDRESS).nullable().openapi({ description: "The feed address in feed mode (https only), else null" }), z.string().nullable()),
   field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
 ];
 
