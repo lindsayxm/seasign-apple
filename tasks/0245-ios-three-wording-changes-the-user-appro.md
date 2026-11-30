@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-4
 depends_on: []
 created: 2026-11-30T22:48:36Z
-updated: 2026-11-30T22:53:53Z
+updated: 2026-11-30T23:09:40Z
 ---
 
 ## Goal
@@ -31,3 +31,4 @@ The user approved all wording on 2026-11-30 (memory/decisions/2026-11-30-user-de
 - 2026-11-30T22:48:36Z [li] created (todo)
 - 2026-11-30T22:48:36Z [implementer-4] status: todo → in-progress — claimed by implementer-4
 - 2026-11-30T22:53:53Z [implementer-4] Three strings changed: UpgradeWords.aiPlanLineWithoutPrice (SettingsGate.swift), AISharingNotice.message (AIRules.swift), notes counter (SavedModel.swift). The notes limit is formatted from notesLimit with a fixed en_US locale (.number.grouping(.automatic).locale(en_US)) so it reads 2,000 in every region; the sync note's 1,000 is a plain literal, so there was no helper to reuse, and a literal 2,000 would drift from the constant. Comments that called the wording a draft or unapproved now say approved 2026-11-30: UpgradeWords header, AccountWords header and signedOutDeletionUnconfirmed, SyncWords, both notInUseNote, notes counter. Failed-search messages (AISearchProblem) untouched. Tests: AISubscriptionRuleTests and SyncRound3Tests pins updated; new AIRulesTests.theConfirmationMessageIsTheUsersWording pins the full message.
+- 2026-11-30T23:09:40Z [implementer-4] Task 242 (implementer-5) is editing ios/Seasign/Sync/SyncEngine.swift and SyncLocal.swift at the same time; its in-progress SyncLocal change did not compile, so the iOS 18.3 run in the main tree failed to build (not this task's code). Verification moved to a detached worktree in the scratchpad at HEAD plus only this task's hunks; the commit stages only this task's SyncEngine hunk (the SyncWords comment).
