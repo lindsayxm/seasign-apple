@@ -1,0 +1,60 @@
+# Runbook: after restoring the D1 database (sync epoch)
+
+Task 241, 2026-11-30. For the operator (the user). Nothing here has been run against the real database; every command below acts on remote data, so it is run by the user, by hand, only when a restore is really needed.
+
+## Why this step exists
+
+Phones keep a cursor per synced collection. A restore of the `seasign` D1 database to an earlier point (D1 Time Travel "overwrites the database in place", Cloudflare's Time Travel page, read 2026-11-30) rolls back everything, including the sync counters and the `sync_epoch` row. Without the step below:
+
+- a phone cannot tell rows the restore lost from rows deleted long ago, and the build before task 241 may remove its newest rows;
+- a phone whose cursor is still below the restored counter (it pushed after its last pull) is never told, and the rows it pushed are never uploaded again.
+
+The step sets the one sync epoch (`sync_epoch`, a single row) to a value no cursor in the wild holds. Every phone's next pull of every collection is then answered `reset: true`, `resetReason: "restored"`: the phone pulls everything again, removes nothing, and uploads what the server lacks (contract: `memory/architecture.md`, task 241 entry). The settings answer carries the new `epoch` too.
+
+The restore itself cannot do this: the epoch is rolled back with everything else. That is why the step comes AFTER the restore.
+
+## Steps
+
+Run from `api/` (the database name is `seasign`, from `api/wrangler.jsonc`).
+
+1. Restore (destructive; note the "previous bookmark" it prints, which undoes it):
+
+   ```sh
+   npx wrangler d1 time-travel restore seasign --timestamp=<unix seconds or RFC 3339>
+   ```
+
+2. Apply the migrations again. If the restore point is older than a migration, its table is gone (and so is D1's own record of having applied it). Until `0009_sync_epoch` is back, every sync pull answers 503 `sync_unavailable`, which phones retry later (no data is lost).
+
+   ```sh
+   npx wrangler d1 migrations apply seasign --remote
+   ```
+
+3. Change the sync epoch. This is the step that makes phones notice:
+
+   ```sh
+   npx wrangler d1 execute seasign --remote --file scripts/sync-epoch-bump.sql
+   ```
+
+4. Check it:
+
+   ```sh
+   npx wrangler d1 execute seasign --remote --command "SELECT epoch, changed_at FROM sync_epoch"
+   ```
+
+   Expect one row with `id` 1 and `epoch` about the current time in Unix milliseconds (13 digits).
+
+Do 2 and 3 straight after 1. Between the restore and step 3, phones may still pull and push; that is harmless, because step 3 resets every cursor given out in that window too.
+
+The same steps apply to any other way of putting older data back (importing an export, a new database filled from a backup): restore, migrations, step 3.
+
+## How the value is chosen, and why it cannot collide
+
+`scripts/sync-epoch-bump.sql` sets `epoch = max(<now in Unix ms>, <stored epoch> + 1)`, with the time from SQLite's `julianday('now')` (core SQLite, no extension). Every epoch ever given out is either 0 (no run yet; also what cursors from before task 241 count as) or the time of an earlier run of this same statement. A later run reads a later time, so its value differs from all of them, whatever point the database was restored to, even a point before an earlier run (tested: `test/sync-restore.test.ts` restores to before a run, runs it again, and every cursor from both earlier epochs is reset). The `+ 1` only matters when the stored value is ahead of the clock. A collision would need two runs and a restore within one millisecond.
+
+Do not run the step when nothing was restored: it costs every phone one full pull of every collection, and nothing is removed, so rows deleted on one phone whose deletion another phone has not seen yet may come back.
+
+## What is not covered
+
+- A restore without step 3 is noticed only where the restored counter or floor is below a phone's cursor; otherwise not (the case above).
+- A restore of only some tables (not a thing D1 Time Travel does) behaves like a full restore once step 3 runs.
+- Deletions made between the restore point and the restore are lost with the restore; a phone that still holds the deleted row uploads it again. That is the price of "remove nothing on a restore".

@@ -9,6 +9,7 @@ import {
   syncListItems,
   syncSavedItems,
   syncSettings,
+  syncEpoch,
   syncSites,
   syncState,
   user,
@@ -39,6 +40,7 @@ beforeEach(async () => {
   await db().delete(syncListItems);
   await db().delete(syncSettings);
   await db().delete(syncState);
+  await db().delete(syncEpoch);
   await db().delete(entitlements);
   await db().delete(verification);
   await db().delete(session);
@@ -85,7 +87,7 @@ function item(id: string, updatedAt: number, extra: Record<string, unknown> = {}
 }
 const tombstone = (id: string, updatedAt: number) => ({ id, updatedAt, deleted: true });
 
-type Page = { rows: Record<string, unknown>[]; cursor: string; more: boolean; reset: boolean };
+type Page = { rows: Record<string, unknown>[]; cursor: string; more: boolean; reset: boolean; resetReason: string | null; epoch: string };
 
 async function push(path: string, bearer: string, rows: unknown[], envBindings = bindings()) {
   const response = await call("POST", path, bearer, { rows }, envBindings);
@@ -479,7 +481,7 @@ describe("isolation: rows are scoped by the session's user ID", () => {
         expect(page.body.rows, `${path} ${cursor}`).toEqual([]);
       }
     }
-    expect(await (await call("GET", "/v1/sync/settings", b.bearer)).json()).toEqual({});
+    expect(await (await call("GET", "/v1/sync/settings", b.bearer)).json()).toEqual({ epoch: "0" });
 
     // B writes newer versions under A's IDs: they become B's own rows; A's are untouched.
     const later = T0 + HOUR;
@@ -505,7 +507,7 @@ describe("isolation: rows are scoped by the session's user ID", () => {
     expect((await pull("/v1/sync/list-items", a.bearer)).body.rows).toEqual([{ id: itemId, updatedAt: T0, deleted: false, kind: "do", title: "Go outside", isDone: false, createdAt: T0 }]);
     expect((await pull("/v1/sync/sites", a.bearer)).body.rows[0]).toMatchObject({ id: aSite.id, title: "Example News", deleted: false });
     expect((await pull("/v1/sync/saved-items", a.bearer)).body.rows[0]).toMatchObject({ id: aSaved.id, notes: "read later", deleted: false });
-    expect(await (await call("GET", "/v1/sync/settings", a.bearer)).json()).toEqual({ zip: { value: "10001", updatedAt: T0 } });
+    expect(await (await call("GET", "/v1/sync/settings", a.bearer)).json()).toEqual({ zip: { value: "10001", updatedAt: T0 }, epoch: "0" });
 
     // B sees only its own tombstones.
     const bLinks = await pull("/v1/sync/calendar-links", b.bearer);
@@ -613,7 +615,7 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     expect(next.body.rows.map((row) => row.id)).toEqual([offlineId]);
     // Nothing new: the cursor stays.
     const idle = await pull("/v1/sync/list-items", bearer, next.body.cursor);
-    expect(idle.body).toEqual({ rows: [], cursor: next.body.cursor, more: false, reset: false });
+    expect(idle.body).toEqual({ rows: [], cursor: next.body.cursor, more: false, reset: false, resetReason: null, epoch: "0" });
   });
 
   it("pages with limit, cursor and more", async () => {
@@ -633,9 +635,11 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
 
   it("answers reset to a cursor ahead of anything the account has written", async () => {
     const { bearer } = await account();
-    expect((await pull("/v1/sync/sites", bearer, "5")).body).toEqual({ rows: [], cursor: "0", more: false, reset: true });
+    // Only a restore lowers an account's counter below a cursor (task 241).
+    expect((await pull("/v1/sync/sites", bearer, "5")).body).toEqual({ rows: [], cursor: "0", more: false, reset: true, resetReason: "restored", epoch: "0" });
     await push("/v1/sync/sites", bearer, [await site("https://news.example.com/", T0)]);
-    expect((await pull("/v1/sync/sites", bearer, "999.0")).body.reset).toBe(true);
+    expect((await pull("/v1/sync/sites", bearer, "999.0")).body).toMatchObject({ reset: true, resetReason: "restored" });
+    expect((await pull("/v1/sync/sites", bearer, "999.0.0")).body).toMatchObject({ reset: true, resetReason: "restored" });
   });
 
   it("drops tombstones past the table's limit, oldest first, and resets a cursor older than the dropped ones", async () => {
@@ -654,7 +658,7 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     const [state] = await db().select().from(syncState).where(eq(syncState.userId, userId));
     expect(state!.calendarLinksFloor).toBeGreaterThan(Number(afterFirst.body.cursor.split(".")[0]));
     // The phone that pulled before the dropped tombstones must start again.
-    expect((await pull("/v1/sync/calendar-links", bearer, afterFirst.body.cursor)).body.reset).toBe(true);
+    expect((await pull("/v1/sync/calendar-links", bearer, afterFirst.body.cursor)).body).toMatchObject({ reset: true, resetReason: "tombstones_dropped", cursor: "0" });
     // From 0 it gets the live row and the kept tombstones.
     const full = await pull("/v1/sync/calendar-links", bearer, "0", 200);
     expect(full.body.reset).toBe(false);
@@ -683,9 +687,9 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     }
     expect(seen.sort()).toEqual(live.map((row) => row.id).sort());
     // The last cursor sits below the floor, and the next pull continues it.
-    expect((await pull("/v1/sync/list-items", bearer, cursor)).body).toEqual({ rows: [], cursor, more: false, reset: false });
+    expect((await pull("/v1/sync/list-items", bearer, cursor)).body).toEqual({ rows: [], cursor, more: false, reset: false, resetReason: null, epoch: "0" });
     // A cursor without the floor (or with an older one) is reset.
-    expect((await pull("/v1/sync/list-items", bearer, cursor.split(".")[0])).body.reset).toBe(true);
+    expect((await pull("/v1/sync/list-items", bearer, cursor.split(".")[0])).body).toMatchObject({ reset: true, resetReason: "tombstones_dropped" });
   });
 
   it("drops tombstones older than 90 days at the next push", async () => {
@@ -796,7 +800,7 @@ describe("bounds", () => {
     // Not JSON, or not sent as JSON.
     expect((await call("POST", "/v1/sync/list-items", bearer, "{nope")).status).toBe(400);
     expect((await call("POST", "/v1/sync/list-items", bearer, JSON.stringify({ rows: [item(id, T0)] }), bindings(), { "content-type": "text/plain" })).status).toBe(400);
-    for (const query of ["?cursor=-1", "?cursor=abc", "?limit=0", "?limit=201", "?cursor=01", "?cursor=1.2.3", "?cursor=1.", "?cursor=1.01"]) {
+    for (const query of ["?cursor=-1", "?cursor=abc", "?limit=0", "?limit=201", "?cursor=01", "?cursor=1.2.3.4", "?cursor=1.", "?cursor=1.01", "?cursor=1.2.03"]) {
       expect((await call("GET", `/v1/sync/list-items${query}`, bearer)).status, query).toBe(400);
     }
     for (const table of [syncListItems, syncCalendarLinks, syncSites, syncSavedItems, syncSettings]) expect(await db().select().from(table)).toEqual([]);
@@ -830,6 +834,27 @@ describe("bounds", () => {
     // A site's title: 120 characters on the phone, 240 units.
     expect((await push("/v1/sync/sites", bearer, [await site("https://caps.example.com/", T0, { title: "t".repeat(240) })])).status).toBe(200);
     expect((await push("/v1/sync/sites", bearer, [await site("https://caps.example.com/", T0 + 1, { title: "t".repeat(241) })])).status).toBe(400);
+  });
+
+  it("counts astral characters (emoji) as two UTF-16 units against every text and address cap (task 241)", async () => {
+    const { bearer } = await account();
+    const wave = "\u{1F30A}"; // two UTF-16 units, one code point
+    let clock = T0;
+    const savedAt = async (extra: Record<string, unknown>, articleLink = "https://news.example.com/astral") =>
+      (await push("/v1/sync/saved-items", bearer, [await saved(articleLink, ++clock, extra)])).status;
+    // 2000 emoji and one letter: 2001 code points (Zod's own count) but 4001 units, over the notes cap.
+    expect(await savedAt({ notes: `${wave.repeat(2000)}n` })).toBe(400);
+    expect(await savedAt({ notes: wave.repeat(2000) })).toBe(200);
+    expect(await savedAt({ title: wave.repeat(301) })).toBe(400);
+    expect(await savedAt({ title: wave.repeat(300) })).toBe(200);
+    expect((await push("/v1/sync/list-items", bearer, [item(uuid(), T0, { title: wave.repeat(501) })])).status).toBe(400);
+    expect((await push("/v1/sync/list-items", bearer, [item(uuid(), T0, { title: wave.repeat(500) })])).status).toBe(200);
+    expect((await push("/v1/sync/calendar-links", bearer, [link(uuid(), T0, { name: wave.repeat(101) })])).status).toBe(400);
+    expect((await push("/v1/sync/sites", bearer, [await site("https://caps.example.com/", T0, { category: wave.repeat(51) })])).status).toBe(400);
+    // An address: 25 ASCII units of prefix plus emoji, against 2048 units.
+    const prefix = "https://news.example.com/";
+    expect(await savedAt({}, prefix + wave.repeat(1012))).toBe(400); // 1037 code points, 2049 units
+    expect(await savedAt({}, prefix + wave.repeat(1011))).toBe(200); // 2047 units
   });
 
   it("refuses hidden characters in text and addresses: C1 controls, line and paragraph separators, bidi controls, zero-width characters, lone surrogates (task 233)", async () => {
@@ -966,7 +991,7 @@ describe("bounds", () => {
     }
     expect(pages).toBeGreaterThan(1);
     expect(seen).toEqual(ids);
-    expect((await pull("/v1/sync/list-items", bearer, cursor)).body).toEqual({ rows: [], cursor, more: false, reset: false });
+    expect((await pull("/v1/sync/list-items", bearer, cursor)).body).toEqual({ rows: [], cursor, more: false, reset: false, resetReason: null, epoch: "0" });
   });
 
   it("rowsWithinBudget keeps whole rows up to the budget, and always the first", () => {
@@ -1088,6 +1113,7 @@ describe("settings: each key merged by its own time", () => {
       zip: { value: "10001", updatedAt: T0 },
       hudHue: { value: 200, updatedAt: T0 + 1 },
       hudLightness: { value: null, updatedAt: T0 },
+      epoch: "0",
     });
   });
 
@@ -1095,6 +1121,6 @@ describe("settings: each key merged by its own time", () => {
     const { bearer } = await account();
     await call("POST", "/v1/sync/settings", bearer, { zip: { value: "10001", updatedAt: T0 } });
     await call("POST", "/v1/sync/settings", bearer, { zip: { value: null, updatedAt: T0 + 1 } });
-    expect(await (await call("GET", "/v1/sync/settings", bearer)).json()).toEqual({ zip: { value: null, updatedAt: T0 + 1 } });
+    expect(await (await call("GET", "/v1/sync/settings", bearer)).json()).toEqual({ zip: { value: null, updatedAt: T0 + 1 }, epoch: "0" });
   });
 });

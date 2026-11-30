@@ -65,9 +65,15 @@ afterEach(() => {
 });
 
 const settings = (bearer: string, body: unknown, envBindings = bindings()) => call("POST", "/v1/sync/settings", bearer, body, envBindings);
+/** GET /v1/sync/settings; a 200's `epoch` (task 241, "0" here: the runbook never ran) is checked and left out of `body`. */
 const pullSettings = async (bearer: string, envBindings = bindings()) => {
   const response = await call("GET", "/v1/sync/settings", bearer, undefined, envBindings);
-  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  const body = (await response.json()) as Record<string, unknown>;
+  if (response.status === 200) {
+    expect(body.epoch).toBe("0");
+    delete body.epoch;
+  }
+  return { status: response.status, body };
 };
 const storedSettings = (userId: string) => db().select().from(syncSettings).where(eq(syncSettings.userId, userId));
 
@@ -238,20 +244,23 @@ describe("aiInterests: encrypted at rest, never logged", () => {
     const again = JSON.parse((await storedSettings(userId)).find((row) => row.key === "aiInterests")!.value) as string;
     expect(again).not.toBe(ciphertext);
 
-    // Moved to another account, or into another setting's row, it does not decrypt: the fixed 503.
+    // Moved to another account, or into another setting's row, it does not
+    // decrypt: left out and named unreadable (task 241; was a 503), the
+    // other settings still answered.
     const other = await account();
-    await settings(other.bearer, { aiInterests: { value: "something else", updatedAt: T0 } });
+    await settings(other.bearer, { zip: { value: "10001", updatedAt: T0 }, aiInterests: { value: "something else", updatedAt: T0 } });
     await env.DB.prepare("UPDATE sync_settings SET value = ?1 WHERE user_id = ?2 AND key = 'aiInterests'").bind(JSON.stringify(again), other.userId).run();
     const moved = await pullSettings(other.bearer);
-    expect(moved).toEqual({ status: 503, body: SYNC_UNAVAILABLE });
-    // A damaged value, or plain text where ciphertext belongs, is the same 503.
+    expect(moved).toEqual({ status: 200, body: { zip: { value: "10001", updatedAt: T0 }, unreadable: ["aiInterests"] } });
+    expect(JSON.stringify(moved.body)).not.toContain("v1.");
+    // A damaged value, or plain text where ciphertext belongs, is the same.
     await env.DB.prepare("UPDATE sync_settings SET value = ?1 WHERE user_id = ?2 AND key = 'aiInterests'").bind(JSON.stringify(INTERESTS), other.userId).run();
-    expect(await pullSettings(other.bearer)).toEqual({ status: 503, body: SYNC_UNAVAILABLE });
+    expect(await pullSettings(other.bearer)).toEqual({ status: 200, body: { zip: { value: "10001", updatedAt: T0 }, unreadable: ["aiInterests"] } });
     // The owner still reads its own.
     expect((await pullSettings(a)).body.aiInterests).toEqual({ value: INTERESTS, updatedAt: T0 + 1 });
   });
 
-  it("without the key, or with another: a push carrying interests and a pull while they are stored are 503; the other settings still sync", async () => {
+  it("without the key, or with another: a push carrying interests is 503; a pull leaves them out, names them unreadable and answers the other settings (task 241)", async () => {
     const { a, userId } = await twoPhones();
     for (const bad of [undefined, "", "short", btoa("x".repeat(31)), `${btoa("y".repeat(32))}!`]) {
       const envBindings = bindings({ SYNC_ENCRYPTION_KEY: bad });
@@ -264,9 +273,18 @@ describe("aiInterests: encrypted at rest, never logged", () => {
       // Nothing of the refused push was stored, not even the mode.
       expect((await storedSettings(userId)).map((row) => row.key)).toEqual(["zip"]);
     }
-    await settings(a, { aiInterests: { value: INTERESTS, updatedAt: T0 } });
-    expect(await pullSettings(a, bindings({ SYNC_ENCRYPTION_KEY: undefined }))).toEqual({ status: 503, body: SYNC_UNAVAILABLE });
-    expect(await pullSettings(a, bindings({ SYNC_ENCRYPTION_KEY: btoa("z".repeat(32)) }))).toEqual({ status: 503, body: SYNC_UNAVAILABLE });
+    await settings(a, { aiMode: { value: "ai_search", updatedAt: T0 + 1 }, aiInterests: { value: INTERESTS, updatedAt: T0 } });
+    // zip, hudHue, hudLightness and aiMode still sync; aiInterests is named, never its ciphertext.
+    const expected = { status: 200, body: { zip: { value: "10001", updatedAt: T0 }, aiMode: { value: "ai_search", updatedAt: T0 + 1 }, unreadable: ["aiInterests"] } };
+    for (const bad of [undefined, "short", btoa("z".repeat(32))]) {
+      const pulled = await pullSettings(a, bindings({ SYNC_ENCRYPTION_KEY: bad }));
+      expect(pulled, String(bad)).toEqual(expected);
+      expect(JSON.stringify(pulled.body)).not.toContain("v1.");
+    }
+    // With the key back, the interests are answered again and nothing is flagged.
+    expect((await pullSettings(a)).body).toEqual({ zip: { value: "10001", updatedAt: T0 }, aiMode: { value: "ai_search", updatedAt: T0 + 1 }, aiInterests: { value: INTERESTS, updatedAt: T0 } });
+    // A push carrying interests is still refused without the key.
+    expect((await settings(a, { aiInterests: { value: "lake ice", updatedAt: T0 + 5 } }, bindings({ SYNC_ENCRYPTION_KEY: undefined }))).status).toBe(503);
     // A push of other settings still works without the key.
     expect((await settings(a, { hudHue: { value: 10, updatedAt: T0 } }, bindings({ SYNC_ENCRYPTION_KEY: undefined }))).status).toBe(200);
   });

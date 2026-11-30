@@ -38,7 +38,7 @@ async function search(reply: Reply, query: { interests?: string[]; timezone?: st
     return { items: finalItems(output, interests, NOW_SECONDS), failure: null };
   } catch (error) {
     if (!(error instanceof DiscoverFailure)) throw error;
-    return { items: null, failure: { code: error.code, billable: error.billable } };
+    return { items: null, failure: { code: error.code } };
   } finally {
     vi.restoreAllMocks();
   }
@@ -182,8 +182,8 @@ describe("anthropic adapter: reading the answer", () => {
   });
 });
 
-describe("anthropic adapter: failures and whether Anthropic billed them", () => {
-  it("every documented error status is a failure Anthropic did not bill", async () => {
+describe("anthropic adapter: failures and their codes", () => {
+  it("every documented error status is a failure with its code", async () => {
     const cases: [{ status: number; body: unknown }, DiscoverErrorCode][] = [
       [ERRORS.invalidKey, "invalid_key"],
       ...ERRORS.rateLimited.map((limited) => [limited, "rate_limited"] as [{ status: number; body: unknown }, DiscoverErrorCode]),
@@ -191,20 +191,20 @@ describe("anthropic adapter: failures and whether Anthropic billed them", () => 
       [ERRORS.server, "provider_error"],
     ];
     for (const [failure, code] of cases) {
-      expect((await search(() => json(failure.body, failure.status, { "retry-after": "20" }))).failure).toEqual({ code, billable: false });
+      expect((await search(() => json(failure.body, failure.status, { "retry-after": "20" }))).failure).toEqual({ code });
     }
   });
 
-  it("a redirect, an error body that is not JSON, and a failed connection are not billed", async () => {
+  it("a redirect, an error body that is not JSON, and a failed connection are provider_error", async () => {
     const replies: Reply[] = [
       () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example.com/" } }),
       () => new Response("<html>Bad gateway</html>", { status: 502 }),
       () => Promise.reject(new TypeError("network connection lost")),
     ];
-    for (const reply of replies) expect((await search(reply)).failure).toEqual({ code: "provider_error", billable: false });
+    for (const reply of replies) expect((await search(reply)).failure).toEqual({ code: "provider_error" });
   });
 
-  it("anything wrong after a 2xx is billed: a body that is not JSON, an unexpected envelope, every search failing inside it", async () => {
+  it("anything wrong after a 2xx fails: a body that is not JSON, an unexpected envelope, every search failing inside it", async () => {
     const failedSearch = (code: string) => ({
       type: "message",
       role: "assistant",
@@ -222,10 +222,10 @@ describe("anthropic adapter: failures and whether Anthropic billed them", () => 
       [() => json(failedSearch("too_many_requests")), "rate_limited"],
       [() => json(failedSearch("unavailable")), "provider_error"],
     ];
-    for (const [reply, code] of cases) expect((await search(reply)).failure).toEqual({ code, billable: true });
+    for (const [reply, code] of cases) expect((await search(reply)).failure).toEqual({ code });
   });
 
-  it("refuses a 2xx body over 1 MB, with or without a Content-Length, without reading all of it (billed)", async () => {
+  it("refuses a 2xx body over 1 MB, with or without a Content-Length, without reading all of it", async () => {
     const chunk = new Uint8Array(64 * 1024).fill(32);
     let pulled = 0;
     const endless = () =>
@@ -238,11 +238,10 @@ describe("anthropic adapter: failures and whether Anthropic billed them", () => 
         }),
         { status: 200 },
       );
-    expect((await search(endless)).failure).toEqual({ code: "provider_error", billable: true });
+    expect((await search(endless)).failure).toEqual({ code: "provider_error" });
     expect(pulled).toBeLessThanOrEqual(PROVIDER_MAX_BYTES + 3 * chunk.byteLength);
     expect((await search(() => new Response("{}", { status: 200, headers: { "content-length": String(PROVIDER_MAX_BYTES + 1) } }))).failure).toEqual({
       code: "provider_error",
-      billable: true,
     });
 
     // A body of exactly the cap is read.
@@ -252,7 +251,7 @@ describe("anthropic adapter: failures and whether Anthropic billed them", () => 
     expect((await search(() => new Response(padded, { status: 200 }))).items).toEqual(EXPECTED_ITEMS.slice(0, 1));
   });
 
-  it("gives up with timeout when Anthropic does not answer in time, aborts the request, and counts it as billed", async () => {
+  it("gives up with timeout when Anthropic does not answer in time, and aborts the request", async () => {
     let aborted = false;
     mockAnthropic(
       (_request, signal) =>
@@ -263,18 +262,18 @@ describe("anthropic adapter: failures and whether Anthropic billed them", () => 
           });
         }),
     );
-    await expect(callProvider(anthropic, FAKE_KEY, { interests: INTERESTS, today: "2026-11-16" }, { timeoutMs: 50 })).rejects.toMatchObject({ code: "timeout", billable: true });
+    await expect(callProvider(anthropic, FAKE_KEY, { interests: INTERESTS, today: "2026-11-16" }, { timeoutMs: 50 })).rejects.toMatchObject({ code: "timeout" });
     expect(aborted).toBe(true);
   });
 
-  it("gives up with timeout when a 2xx body stalls after the headers (billed)", async () => {
+  it("gives up with timeout when a 2xx body stalls after the headers", async () => {
     mockAnthropic(() => new Response(new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new Uint8Array([123])) }), { status: 200 }));
-    await expect(callProvider(anthropic, FAKE_KEY, { interests: INTERESTS, today: "2026-11-16" }, { timeoutMs: 50 })).rejects.toMatchObject({ code: "timeout", billable: true });
+    await expect(callProvider(anthropic, FAKE_KEY, { interests: INTERESTS, today: "2026-11-16" }, { timeoutMs: 50 })).rejects.toMatchObject({ code: "timeout" });
   });
 
-  it("an error body that stalls is not billed", async () => {
+  it("an error body that stalls is a timeout", async () => {
     mockAnthropic(() => new Response(new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new Uint8Array([123])) }), { status: 529 }));
-    await expect(callProvider(anthropic, FAKE_KEY, { interests: INTERESTS, today: "2026-11-16" }, { timeoutMs: 50 })).rejects.toMatchObject({ code: "timeout", billable: false });
+    await expect(callProvider(anthropic, FAKE_KEY, { interests: INTERESTS, today: "2026-11-16" }, { timeoutMs: 50 })).rejects.toMatchObject({ code: "timeout" });
   });
 });
 

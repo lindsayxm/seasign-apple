@@ -12,24 +12,15 @@ export type DiscoverErrorCode = (typeof DISCOVER_ERRORS)[number];
 
 /**
  * A call to Anthropic failed. The message is the code: nothing from Anthropic
- * and nothing of the key.
- *
- * `billable` says whether Anthropic may have charged for the call. It is false
- * only when no 2xx status line ever arrived: the connection failed before any
- * answer, or Anthropic answered with an error status (non-2xx). A deadline
- * that passed while waiting, and anything that went wrong after a 2xx (a body
- * too large, stalled, unreadable, or every web search failed inside it), are
- * billable. Since task 243 the route no longer acts on it: any call uses the
- * account's day, billed or not. It is kept as information about the failure.
+ * and nothing of the key. (Its `billable` flag was removed by task 241: since
+ * task 243 any call uses the account's day, billed or not, and nothing read it.)
  */
 export class DiscoverFailure extends Error {
   readonly code: DiscoverErrorCode;
-  readonly billable: boolean;
-  constructor(code: DiscoverErrorCode, billable = true) {
+  constructor(code: DiscoverErrorCode) {
     super(code);
     this.name = "DiscoverFailure";
     this.code = code;
-    this.billable = billable;
   }
 }
 

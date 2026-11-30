@@ -202,7 +202,8 @@ describe("DELETE /v1/account: what is deleted", () => {
     expect(world.calls).toEqual([]);
 
     // Every table, found from the database itself, so a table added later without a rule fails here.
-    const known = new Set(["user", "calendar_channels", "verification", "ai_search_marks", ...USER_TABLES]);
+    // sync_epoch (task 241) is one database-wide value with no user data.
+    const known = new Set(["user", "calendar_channels", "verification", "ai_search_marks", "sync_epoch", ...USER_TABLES]);
     for (const { name, hasUserId } of await tables()) expect(known.has(name) || hasUserId, `table ${name} has no deletion rule in task 223`).toBe(true);
     const after = await holdings(first.userId, DEVICE);
     for (const [table, count] of Object.entries(after)) expect(count, table).toBe(0);

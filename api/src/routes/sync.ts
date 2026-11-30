@@ -16,7 +16,9 @@ import {
   MAX_PUSH_ROWS,
   SYNCED_SETTING_KEYS,
   SYNC_TABLES,
+  START_CURSOR,
   formatCursor,
+  formatEpoch,
   heldToServerClock,
   parseCursor,
   pullRows,
@@ -59,9 +61,10 @@ import {
 // lapsed subscription) and takes its interests from its own request body. The
 // interests are the person's own words: encrypted at rest with the calendar
 // links' key (src/lib/sync-crypto.ts, their own additional data), never
-// logged, never quoted in an error. Without the key, a settings push that
-// carries them, or a settings pull while they are stored, is 503
-// sync_unavailable; the other settings still sync otherwise.
+// logged, never quoted in an error. Without the key (or with another one), a
+// settings push that carries them is 503 sync_unavailable; a settings pull
+// leaves them out and names them in `unreadable`, and the other settings
+// still sync (task 241).
 //
 // NOT SYNCED, on purpose:
 // - Google Calendar: the refresh token stays in the phone's Keychain, the
@@ -109,7 +112,7 @@ const SyncErrorSchema = z
   .openapi("SyncError");
 
 const CALENDAR_KEY_NOTE = ", or calendar links cannot be encrypted or read on this server now";
-const INTERESTS_KEY_NOTE = ", or the interests cannot be encrypted or read on this server now (a push that carries aiInterests, or a pull while interests are stored)";
+const INTERESTS_KEY_NOTE = ", or the interests cannot be encrypted on this server now (a push that carries aiInterests)";
 
 const errorResponse = (description: string) => ({ description, content: { "application/json": { schema: SyncErrorSchema } } });
 
@@ -164,10 +167,30 @@ const isCleanText = (value: string) => hasNoHiddenCharacters(value, { lineBreaks
  * passes unless most of its characters take more than two units (emoji
  * sequences, some Indic clusters). The phone must still clip what it pushes to
  * these caps (counted in UTF-16, `String.utf16.count`), or that push is a 400.
+ *
+ * Zod's `.max()` (4.6) counts code points, not UTF-16 units, so a text of
+ * astral characters (emoji) could reach twice the cap; the `.length` check
+ * (UTF-16 units in JavaScript) makes the cap mean what it says (task 241).
+ * `.max()` stays for the spec's maxLength. The minimum (0 or 1) means the
+ * same in either count.
  */
-const text = (min: number, max: number) => z.string().min(min).max(max).regex(PLAIN).refine(isCleanText);
-/** An address of at most 2048 UTF-16 units: `pattern` and the hidden-character rule. */
-const address = (pattern: RegExp) => z.string().min(1).max(2048).regex(pattern).refine(isCleanAddress);
+const text = (min: number, max: number) =>
+  z
+    .string()
+    .min(min)
+    .max(max)
+    .refine((value) => value.length <= max)
+    .regex(PLAIN)
+    .refine(isCleanText);
+/** An address of at most 2048 UTF-16 units (`.length`, as in `text`): `pattern` and the hidden-character rule. */
+const address = (pattern: RegExp) =>
+  z
+    .string()
+    .min(1)
+    .max(2048)
+    .refine((value) => value.length <= 2048)
+    .regex(pattern)
+    .refine(isCleanAddress);
 const time = () => z.number().int().min(MIN_TIME).max(MAX_TIME);
 const rowId = () =>
   z.string().regex(UUID_PATTERN).openapi({ description: "The row's UUID, either case (answers use lower case)", example: "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974" });
@@ -346,16 +369,31 @@ function pullRowSchema(collection: Collection) {
   return z.object(shape).openapi(`Sync${collection.title}`);
 }
 
+/**
+ * The words of `resetReason` (task 241), the contract for the phone, also
+ * written in memory/architecture.md (task 241 entry).
+ */
+const RESET_REASON_DESCRIPTION =
+  "Why the cursor cannot be continued; null when reset is false. tombstones_dropped: deletions this phone has not seen were dropped (it has been away longer than they are kept, 90 days, or past the limit on kept deletions); pull from \"0\" to the end, then remove every synced row of this collection the full pull did not return. restored: the server's data is not the data this cursor came from (the database was restored to an earlier point); pull from \"0\" to the end, remove NOTHING because it is missing, and upload again every row this phone holds as synced that the full pull did not return. Remove rows by absence only after a full pull started by a tombstones_dropped reset whose every page showed the epoch of that reset answer; treat any other value, or a null on a reset, as restored";
+
+const EPOCH_DESCRIPTION =
+  "The server's sync epoch, an opaque string compared only for equality. It changes only when the server's database was restored to an earlier point (and the operator ran the restore runbook)";
+
 function pullAnswerSchema(collection: Collection) {
   return z
     .object({
       rows: z.array(pullRowSchema(collection)).openapi({ description: `Rows changed after the cursor, in the server's order of writes: at most limit rows and, past the first row, at most ${MAX_PULL_PAGE_BYTES} bytes of row JSON` }),
-      cursor: z.string().openapi({ description: "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed", example: "42.0" }),
+      cursor: z.string().openapi({
+        description: "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed. \"0\" only on a reset; every other answer, an empty collection's too, carries the epoch it was given under",
+        example: "42.0.1795900000000",
+      }),
       more: z.boolean().openapi({ description: `True when there may be more rows after this page (it holds limit rows, or it stopped early at the page's byte budget of ${MAX_PULL_PAGE_BYTES} bytes of rows): ask again at once with the new cursor` }),
       reset: z.boolean().openapi({
         description:
-          "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay",
+          "True when the cursor cannot be continued (see resetReason): no rows, cursor \"0\"; pull again from \"0\" to the end. A full pull from \"0\" that no tombstones_dropped reset started (the first one, or one the phone starts on its own) removes nothing by absence",
       }),
+      resetReason: z.string().nullable().openapi({ description: RESET_REASON_DESCRIPTION }),
+      epoch: z.string().openapi({ description: EPOCH_DESCRIPTION, example: "1795900000000" }),
     })
     .openapi(`Sync${collection.title}Page`);
 }
@@ -444,9 +482,12 @@ for (const collection of COLLECTIONS) {
     const userId = sessionUser(c);
     if (!userId) return c.json(UNAUTHORIZED, 401);
     const query = c.req.valid("query") as { cursor?: string; limit?: string };
-    const cursor = parseCursor(query.cursor ?? "0");
+    const given = query.cursor ?? START_CURSOR;
+    const parsed = parseCursor(given);
     const limit = Number(query.limit ?? String(DEFAULT_PULL_ROWS));
-    if (!cursor || !Number.isInteger(limit) || limit < 1 || limit > MAX_PULL_ROWS) return c.json(INVALID_REQUEST, 400);
+    if (!parsed || !Number.isInteger(limit) || limit < 1 || limit > MAX_PULL_ROWS) return c.json(INVALID_REQUEST, 400);
+    // Only "0" itself is the start; "0.0.<epoch>" (an empty collection pulled before) is checked.
+    const cursor = given === START_CURSOR ? ("start" as const) : parsed;
     let key: CryptoKey | null = null;
     if (collection.encrypted) {
       key = await calendarLinkKey(c.env);
@@ -471,11 +512,14 @@ for (const collection of COLLECTIONS) {
     }
     // The byte budget (task 233): stop before the row that would pass it, keeping at least one.
     const kept = rowsWithinBudget(rows, MAX_PULL_PAGE_BYTES);
+    const epoch = formatEpoch(page.epoch);
     if (kept < rows.length) {
       const last = page.rows[kept - 1]!;
-      return c.json({ rows: rows.slice(0, kept), cursor: formatCursor({ revision: last.revision, floor: page.cursor.floor }), more: true, reset: false } as never, 200);
+      return c.json({ rows: rows.slice(0, kept), cursor: formatCursor({ ...page.cursor, revision: last.revision }), more: true, reset: false, resetReason: null, epoch } as never, 200);
     }
-    return c.json({ rows, cursor: formatCursor(page.cursor), more: page.more, reset: page.reset } as never, 200);
+    // A reset answers "0" (the phone starts again); every other cursor carries the epoch.
+    const cursorText = page.reset ? START_CURSOR : formatCursor(page.cursor);
+    return c.json({ rows, cursor: cursorText, more: page.more, reset: page.reset, resetReason: page.resetReason, epoch } as never, 200);
   });
 
   sync.openapi(pushRoute, async (c) => {
@@ -601,11 +645,8 @@ const SETTING_VALUES: Record<SyncedSettingKey, z.ZodType> = {
     description:
       "The AI pill's stored choice: my_list (Use My List, the phone's default) or ai_search (Let AI Search). Data only: it never starts or permits a search; POST /v1/discover checks the account itself, and a phone shows AI search only while it may run there",
   }),
-  // `.max` alone counts code points in this Zod (4.6: a string over the cap in
-  // UTF-16 units is measured again by code points), so the units are checked too.
-  aiInterests: text(0, INTERESTS_MAX_UTF16)
-    .refine((value: string) => value.length <= INTERESTS_MAX_UTF16)
-    .openapi({
+  // UTF-16 units: `text` checks `.length` besides Zod's code-point `.max`.
+  aiInterests: text(0, INTERESTS_MAX_UTF16).openapi({
     description: `The interests exactly as typed (comma-separated; empty for none), at most ${INTERESTS_MAX_UTF16} UTF-16 units, no hidden characters (tab and line breaks allowed). Stored encrypted, never logged`,
   }),
 };
@@ -623,8 +664,23 @@ const SettingsPushSchema = z
   .openapi("SyncSettingsPush", { description: "Any of the synced settings, each with its own updatedAt; at least one" });
 
 const SettingsSchema = z
-  .object(settingsShape)
-  .openapi("SyncSettings", { description: "Every synced setting the account has stored; one left out has never been synced (use the phone's own)" });
+  .object({
+    ...settingsShape,
+    epoch: z.string().openapi({
+      description: `${EPOCH_DESCRIPTION}. Settings have no cursor: when it differs from the epoch this phone kept from its last settings pull, the server may have lost changes, so push every setting this phone holds as synced again (each with its own updatedAt) instead of taking older values from this answer`,
+      example: "1795900000000",
+    }),
+    unreadable: z
+      .array(z.string())
+      .optional()
+      .openapi({
+        description:
+          "Settings the server holds but cannot read now (today only aiInterests: the server's key for it is missing or changed); left out of this answer. Not \"never synced\": keep this phone's own value as it is, and do not push it just because of this. A push that carries one of them may answer 503 sync_unavailable",
+      }),
+  })
+  .openapi("SyncSettings", {
+    description: "Every synced setting the account has stored, plus epoch (and unreadable when needed); a setting left out and not listed in unreadable has never been synced (use the phone's own)",
+  });
 
 const SettingsPushAnswerSchema = z
   .object({
@@ -653,7 +709,7 @@ sync.openapi(
     middleware: gate(),
     responses: {
       200: { description: "The stored settings", content: { "application/json": { schema: SettingsSchema } } },
-      ...commonResponses(INTERESTS_KEY_NOTE),
+      ...commonResponses(""),
     },
   }),
   async (c) => {
@@ -667,27 +723,33 @@ sync.openapi(
       console.error("sync: reading settings failed");
       return c.json(SYNC_UNAVAILABLE, 503);
     }
-    const out: Record<string, { value: unknown; updatedAt: number }> = {};
-    for (const entry of stored) {
+    const out: Record<string, unknown> = {};
+    const unreadable: SyncedSettingKey[] = [];
+    for (const entry of stored.settings) {
       let value = entry.value;
       if (entry.key === ENCRYPTED_SETTING) {
-        // Stored interests that cannot be read are a fixed 503, as a calendar
-        // link is: left out, the phone would take them for never synced.
+        // Stored interests that cannot be read now are left out and named in
+        // `unreadable` (task 241), so the other settings still sync and the
+        // phone does not take them for never synced.
         const key = await syncEncryptionKey(c.env);
         if (!key) {
           console.error("sync: SYNC_ENCRYPTION_KEY is not set or not 32 bytes");
-          return c.json(SYNC_UNAVAILABLE, 503);
+          unreadable.push(entry.key);
+          continue;
         }
         try {
           value = await decryptSyncSetting(key, userId, ENCRYPTED_SETTING, String(value));
         } catch {
           console.error("sync: stored interests could not be decrypted");
-          return c.json(SYNC_UNAVAILABLE, 503);
+          unreadable.push(entry.key);
+          continue;
         }
       }
       // Only values that pass today's rule are answered.
       if (SETTING_VALUES[entry.key].safeParse(value).success) out[entry.key] = { value, updatedAt: entry.updatedAt };
     }
+    out.epoch = formatEpoch(stored.epoch);
+    if (unreadable.length > 0) out.unreadable = unreadable;
     return c.json(out as never, 200);
   },
 );

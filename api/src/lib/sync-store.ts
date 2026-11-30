@@ -44,10 +44,22 @@
 //   `sync_state` rises to the highest revision dropped. A phone's cursor
 //   carries the floor it was given; when the floor has risen past the
 //   phone's revision since (it has been away longer than the tombstones
-//   last), the phone is told `reset` and pulls the table again from "0". After
-//   EVERY full pull from "0" (a first pull, one after a reset, or any other),
-//   the phone removes every synced row it holds that the pull did not return:
-//   dropped tombstones are not in it, so a row deleted elsewhere would stay.
+//   last), the phone is told `reset` with the reason `tombstones_dropped` and
+//   pulls the table again from "0"; only after such a full pull does it
+//   remove the synced rows the pull did not return (task 241).
+//
+// RESTORES (task 241)
+//
+// - A restore of the database to an earlier point (D1 Time Travel) rolls
+//   everything back, this file's counters included, so a phone cannot tell
+//   from rows alone whether a row it misses was deleted long ago or lost.
+//   The one sync epoch (`sync_epoch`, src/db/schema.ts) is carried in every
+//   cursor; the restore runbook (memory/notes/sync-restore-runbook.md) sets
+//   it to a value no cursor holds (api/scripts/sync-epoch-bump.sql). A cursor
+//   of another epoch, one ahead of the account's counter, or one whose floor
+//   is above the table's (floors only rise) is told `reset` with the reason
+//   `restored`: the phone pulls again from "0", removes nothing and uploads
+//   what the server lacks.
 // - At most 100 rows per push (and the 64 KB body cap in app.ts), at most 200
 //   rows and MAX_PULL_PAGE_BYTES of row JSON per pull page (the route cuts a
 //   page at the budget). Field sizes are checked by the route (src/routes/
@@ -212,66 +224,110 @@ export async function pushRows(d1: D1Database, name: SyncTableName, userId: stri
 }
 
 /**
- * Where a phone is in one table: the highest revision it has pulled, and the
- * table's floor when it pulled it. Sent and answered as one opaque string,
- * `<revision>.<floor>` ("0" to start).
+ * Where a phone is in one table: the highest revision it has pulled, the
+ * table's floor when it pulled it, and the sync epoch it pulled under (task
+ * 241). Sent and answered as one opaque string, `<revision>.<floor>.<epoch>`;
+ * "0" alone is the start. Cursors given before task 241 (`<revision>.<floor>`,
+ * or a bare revision) are read with epoch 0, the epoch of a database whose
+ * runbook step has never run, so they carry on until a restore.
  */
-export type PullCursor = { revision: number; floor: number };
+export type PullCursor = { revision: number; floor: number; epoch: number };
 
-const CURSOR_PATTERN = /^(0|[1-9]\d{0,14})(?:\.(0|[1-9]\d{0,14}))?$/;
+/** The start of a full pull: no position, nothing to check. */
+export const START_CURSOR = "0";
 
-/** The cursor in a request, or null when it is not one. "0" and a bare revision mean floor 0. */
+// Each part a whole number of at most 16 digits with no leading zero, at most
+// three parts; anything else is not a cursor (400). An epoch is a time in
+// Unix ms (13 digits until the year 2286).
+const CURSOR_PATTERN = /^(0|[1-9]\d{0,15})(?:\.(0|[1-9]\d{0,15})(?:\.(0|[1-9]\d{0,15}))?)?$/;
+
+/** The cursor in a request, or null when it is not one. A bare revision means floor 0; two parts mean epoch 0. */
 export function parseCursor(text: string): PullCursor | null {
+  if (text.length > 50) return null;
   const match = CURSOR_PATTERN.exec(text);
   if (!match) return null;
   const revision = Number(match[1]);
   const floor = Number(match[2] ?? "0");
-  return Number.isSafeInteger(revision) && Number.isSafeInteger(floor) ? { revision, floor } : null;
+  const epoch = Number(match[3] ?? "0");
+  return Number.isSafeInteger(revision) && Number.isSafeInteger(floor) && Number.isSafeInteger(epoch) ? { revision, floor, epoch } : null;
 }
 
-export const formatCursor = (cursor: PullCursor) => (cursor.revision === 0 && cursor.floor === 0 ? "0" : `${cursor.revision}.${cursor.floor}`);
+/**
+ * Always the three parts, also for an empty table ("0.0.<epoch>", never "0"):
+ * a phone's next pull then names the epoch it pulled under and is checked,
+ * so a restore that lands between its pull and its push is noticed.
+ */
+export const formatCursor = (cursor: PullCursor) => `${cursor.revision}.${cursor.floor}.${cursor.epoch}`;
+
+/** The epoch as the API shows it: an opaque string, compared only for equality. */
+export const formatEpoch = (epoch: number) => String(epoch);
 
 /**
- * One page of `userId`'s rows changed after `cursor`, oldest first.
- *
- * `reset` when the cursor cannot be continued: no rows, cursor "0", and the
- * phone pulls the table again from "0". That is when the cursor is ahead of
- * anything this account has written, or when tombstones the phone has not
- * seen were dropped since its cursor was given: its revision is below the
- * table's floor AND the floor has risen since (the floor in the cursor
- * differs). A cursor below an unchanged floor is fine: it comes from a pull
- * that started at "0" after those tombstones were dropped (the pages of such
- * a pull, and its last cursor, are below the floor whenever the newest rows
- * are older than the dropped tombstones), and such a pull already holds
- * everything that is left. Never throws anything but SyncStoreError.
+ * Why a cursor cannot be continued (task 241):
+ * - `tombstones_dropped`: deletions this phone has not seen were dropped
+ *   (90 days, or past the table's cap) since its cursor was given. After a
+ *   full pull from "0" the phone removes the synced rows it did not get.
+ * - `restored`: the server's data is not the data the cursor came from (the
+ *   runbook changed the epoch after a restore, or the account's counter or
+ *   the table's floor is below what the cursor says, which only a restore
+ *   does). The phone removes nothing and uploads what the server lacks.
  */
-export async function pullRows(
-  d1: D1Database,
-  name: SyncTableName,
-  userId: string,
-  cursor: PullCursor,
-  limit: number,
-): Promise<{ reset: boolean; rows: StoredRow[]; cursor: PullCursor; more: boolean }> {
+export type ResetReason = "tombstones_dropped" | "restored";
+
+export type PullPage = { reset: boolean; resetReason: ResetReason | null; rows: StoredRow[]; cursor: PullCursor; more: boolean; epoch: number };
+
+/** The current sync epoch: 0 when the runbook's statement has never run. */
+const EPOCH_QUERY = "SELECT epoch FROM sync_epoch WHERE id = 1";
+
+/**
+ * Decides whether `cursor` (not the start) can be continued against the
+ * account's `revision`, the table's `floor` and the database's `epoch`.
+ * `restored` wins over `tombstones_dropped`.
+ */
+export function resetReasonFor(cursor: PullCursor, state: { revision: number; floor: number; epoch: number }): ResetReason | null {
+  if (cursor.epoch !== state.epoch || cursor.revision > state.revision || cursor.floor > state.floor) return "restored";
+  // The floor has risen since the cursor was given and passed its revision.
+  // A cursor below an unchanged floor is fine: it comes from a pull that
+  // started at "0" after those tombstones were dropped (its pages sit below
+  // the floor whenever the newest rows are older than the dropped
+  // tombstones), and such a pull already holds everything that is left.
+  if (cursor.floor < state.floor && cursor.revision < state.floor) return "tombstones_dropped";
+  return null;
+}
+
+/**
+ * One page of `userId`'s rows changed after `cursor`, oldest first. `start`
+ * is a pull from "0": nothing to check, never a reset.
+ *
+ * `reset` when the cursor cannot be continued (see `resetReasonFor`): no
+ * rows, cursor "0", a reason, and the phone pulls the table again from "0".
+ * Never throws anything but SyncStoreError.
+ */
+export async function pullRows(d1: D1Database, name: SyncTableName, userId: string, cursor: PullCursor | "start", limit: number): Promise<PullPage> {
   const spec = SYNC_TABLES[name];
+  const from = cursor === "start" ? 0 : cursor.revision;
   let state: D1Result<{ revision: number; floor: number }>;
+  let epochRow: D1Result<{ epoch: number }>;
   let found: D1Result<Record<string, SqlValue>>;
   try {
-    // One batch, so the state and the rows are read at one moment.
-    [state, found] = (await d1.batch([
+    // One batch, so the epoch, the state and the rows are read at one moment.
+    [epochRow, state, found] = (await d1.batch([
+      d1.prepare(EPOCH_QUERY),
       d1.prepare(`SELECT revision, ${spec.floor} AS floor FROM sync_state WHERE user_id = ?1`).bind(userId),
       d1
         .prepare(`SELECT id, updated_at, deleted_at, revision, ${spec.columns.join(", ")} FROM ${spec.table} WHERE user_id = ?1 AND revision > ?2 ORDER BY revision LIMIT ?3`)
-        .bind(userId, cursor.revision, limit),
-    ])) as [D1Result<{ revision: number; floor: number }>, D1Result<Record<string, SqlValue>>];
+        .bind(userId, from, limit),
+    ])) as [D1Result<{ epoch: number }>, D1Result<{ revision: number; floor: number }>, D1Result<Record<string, SqlValue>>];
   } catch {
     throw new SyncStoreError();
   }
+  const epoch = readEpoch(epochRow);
   const current = state.results[0];
   const revision = current?.revision ?? 0;
   const floor = current?.floor ?? 0;
-  const start = cursor.revision === 0;
-  if (cursor.revision > revision || (!start && cursor.revision < floor && cursor.floor !== floor)) {
-    return { reset: true, rows: [], cursor: { revision: 0, floor: 0 }, more: false };
+  if (cursor !== "start") {
+    const reason = resetReasonFor(cursor, { revision, floor, epoch });
+    if (reason) return { reset: true, resetReason: reason, rows: [], cursor: { revision: 0, floor: 0, epoch }, more: false, epoch };
   }
   const rows: StoredRow[] = found.results.map((row) => ({
     id: String(row.id),
@@ -281,7 +337,16 @@ export async function pullRows(
     values: Object.fromEntries(spec.columns.map((column) => [column, row[column] ?? null])),
   }));
   const last = rows.at(-1);
-  return { reset: false, rows, cursor: { revision: last ? last.revision : cursor.revision, floor }, more: rows.length === limit };
+  return { reset: false, resetReason: null, rows, cursor: { revision: last ? last.revision : from, floor, epoch }, more: rows.length === limit, epoch };
+}
+
+/** The epoch in a read of `EPOCH_QUERY`; a value that is not a safe whole number fails the read. */
+function readEpoch(result: D1Result<{ epoch: number }>): number {
+  const row = result.results[0];
+  if (row === undefined) return 0;
+  const epoch = Number(row.epoch);
+  if (!Number.isSafeInteger(epoch) || epoch < 0) throw new SyncStoreError();
+  return epoch;
 }
 
 // ───────────────────────── settings ─────────────────────────
@@ -316,14 +381,23 @@ export async function pushSettings(d1: D1Database, userId: string, writes: reado
   return writes.map((write, i) => ({ key: write.key, outcome: (results[i]?.results?.length ?? 0) > 0 ? "applied" : "stale" }));
 }
 
-/** Every synced setting `userId` has, with its time. Keys this build does not know are left out. */
-export async function pullSettings(d1: D1Database, userId: string): Promise<{ key: SyncedSettingKey; value: unknown; updatedAt: number }[]> {
+/**
+ * Every synced setting `userId` has, with its time, and the sync epoch read
+ * at the same moment (task 241: settings have no cursor, so the epoch is
+ * answered on its own). Keys this build does not know are left out.
+ */
+export async function pullSettings(d1: D1Database, userId: string): Promise<{ settings: { key: SyncedSettingKey; value: unknown; updatedAt: number }[]; epoch: number }> {
   let found: D1Result<{ key: string; value: string; updated_at: number }>;
+  let epochRow: D1Result<{ epoch: number }>;
   try {
-    found = await d1.prepare("SELECT key, value, updated_at FROM sync_settings WHERE user_id = ?1").bind(userId).all();
+    [epochRow, found] = (await d1.batch([d1.prepare(EPOCH_QUERY), d1.prepare("SELECT key, value, updated_at FROM sync_settings WHERE user_id = ?1").bind(userId)])) as [
+      D1Result<{ epoch: number }>,
+      D1Result<{ key: string; value: string; updated_at: number }>,
+    ];
   } catch {
     throw new SyncStoreError();
   }
+  const epoch = readEpoch(epochRow);
   const out: { key: SyncedSettingKey; value: unknown; updatedAt: number }[] = [];
   for (const row of found.results) {
     if (!(SYNCED_SETTING_KEYS as readonly string[]).includes(row.key)) continue;
@@ -335,5 +409,5 @@ export async function pullSettings(d1: D1Database, userId: string): Promise<{ ke
     }
     out.push({ key: row.key as SyncedSettingKey, value, updatedAt: row.updated_at });
   }
-  return out;
+  return { settings: out, epoch };
 }

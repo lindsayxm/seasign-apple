@@ -20,10 +20,11 @@
 // matching: at most two days of carried use are lost (fails open, by design
 // of the short life).
 //
-// Any row of the day counts as use, also one whose reservation was given back
-// (state "released"): the mark carries "this day was touched", not the
-// give-back count, so a person who deletes and relinks after a failed search
-// waits until the next UTC day. Failing closed here is the cheap side.
+// Any row of the day counts as use: since task 243 every reservation uses the
+// day whatever the call did (nothing gives a day back), and a leftover
+// "released" row from before task 243 counts too. So a person who deletes and
+// relinks after a failed search waits until the next UTC day, as they would
+// without deleting. Failing closed here is the cheap side.
 import { utcDay } from "./ai-searches.ts";
 
 const DAY_MS = 86_400_000;

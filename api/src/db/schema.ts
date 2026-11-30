@@ -297,10 +297,16 @@ export type AiSearch = typeof aiSearches.$inferSelect;
 // - A deletion is a tombstone: `deleted_at` set and every content column
 //   null (the calendar link's ciphertext included). Tombstones are dropped
 //   after 90 days or past the per-table cap, oldest first; the table's floor in
-//   `sync_state` then rises, and a phone whose cursor is below it pulls again
-//   from the start.
+//   `sync_state` then rises, and a phone whose cursor is below it is told to
+//   pull again from the start, with the reason `tombstones_dropped` (task 241).
+// - `sync_epoch` (task 241) is one value for the whole database, carried in
+//   every cursor. The operator changes it after restoring the database to an
+//   earlier point (memory/notes/sync-restore-runbook.md); a cursor from
+//   another epoch is told to pull again with the reason `restored`, and the
+//   phone then removes nothing and uploads again.
 //
-// Written and read only by src/lib/sync-store.ts.
+// Written and read only by src/lib/sync-store.ts (and the runbook's
+// api/scripts/sync-epoch-bump.sql).
 
 /** One row per account that has ever pushed: the account's revision counter and each table's purge floor. */
 export const syncState = sqliteTable("sync_state", {
@@ -314,6 +320,25 @@ export const syncState = sqliteTable("sync_state", {
   sitesFloor: integer("sites_floor").notNull().default(0),
   savedItemsFloor: integer("saved_items_floor").notNull().default(0),
   listItemsFloor: integer("list_items_floor").notNull().default(0),
+});
+
+/**
+ * The sync epoch (task 241): at most one row, `id` 1, holding no user data.
+ * No row means epoch 0, the value every cursor given before task 241 carries.
+ * Never written by the Worker: only the restore runbook's statement
+ * (api/scripts/sync-epoch-bump.sql), run after a restore, sets it, to the
+ * wall-clock time of that run in Unix ms (or one more than the stored value,
+ * if that is later). A restore rolls this row back with everything else, so
+ * the runbook's step, not the restore, is what makes phones notice. Global,
+ * not per account: a restore is of the whole database, and a per-account
+ * value in `sync_state` would come back at its default for an account whose
+ * row the restore removed.
+ */
+export const syncEpoch = sqliteTable("sync_epoch", {
+  id: integer("id").primaryKey(),
+  epoch: integer("epoch").notNull(),
+  /** When the runbook's statement last ran, Unix ms. */
+  changedAt: integer("changed_at").notNull(),
 });
 
 /** The synced settings, one row per key (src/lib/sync-store.ts lists the keys), each with its own time, so two phones changing different settings both keep their change. */
