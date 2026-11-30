@@ -295,6 +295,34 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
         #expect(serverNotes() == notes)
     }
 
+    /// The echo of the lost answer is pulled after the trim and not merged
+    /// back; the trim's own push then gets a 503, and a newer remote edit
+    /// comes: the row is still never synced, so the trim is merged with the
+    /// remote text, never replaced by it.
+    @Test func aTrimWhosePushFailsAfterTheEchoMeetsANewerRemoteEdit() async throws {
+        let link = "https://news.example.com/t242-echo-then-503"
+        let (phone, saved) = try phoneWithMine(link, excerpt: nil)
+        clock.advance(120)
+        server.write(.savedItems, savedRow(link, notes: "Theirs", at: ms(clock.now)))
+        server.loseAnswerNext(path: SyncFakeServer.path(.savedItems))
+        await phone.sync()
+        #expect(serverNotes() == "Theirs\n\nMine")
+        clock.advance(60)
+        let id = try #require(saved.entries.first).id
+        saved.editNotes("Mine only", for: id)
+        #expect(saved.flushNotes())
+        server.failNext(503, path: SyncFakeServer.path(.savedItems), skipping: 1)
+        await phone.sync()
+        #expect(phone.savedItems().first?.notes == "Mine only", "echo merged back")
+        #expect(serverNotes() == "Theirs\n\nMine", "premise: the trim's push failed")
+        clock.advance(3600)
+        server.write(.savedItems, savedRow(link, notes: "Theirs, edited", at: ms(clock.now)))
+        await phone.sync()
+        await phone.sync()
+        #expect(phone.savedItems().first?.notes == "Theirs, edited\n\nMine only")
+        #expect(serverNotes() == "Theirs, edited\n\nMine only")
+    }
+
     // MARK: Store migration
 
     /// The store as task 237 round 5 left it (`SyncMark` without
