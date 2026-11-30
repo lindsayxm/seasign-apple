@@ -120,7 +120,7 @@ private final class RuleClock: @unchecked Sendable {
         switch standing {
         case .free: "AI search needs a subscription."
         case .lapsed: "AI search is off because your subscription isn't active."
-        case .base: "AI search is part of the plan with AI search."
+        case .base: "AI search needs the plan with AI search."
         case .unknown, .ai: "AI search waits until your subscription can be checked."
         }
     }

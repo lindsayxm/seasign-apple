@@ -320,9 +320,10 @@ enum AIPrecondition: Equatable, Sendable {
 enum AISharingNotice {
     /// Always shown in the AI section (the user's wording).
     static let line = "AI search sends your interests to Anthropic's Claude."
-    /// The confirmation's title, buttons and message.
+    /// The confirmation's title, buttons and message (approved by the user
+    /// on 2026-11-30).
     static let title = "Send your interests to Anthropic?"
-    static let message = "AI search sends your interests to Anthropic's Claude, which searches the web for new articles on them. Seasign asks you once."
+    static let message = "AI search sends your interests to Anthropic's Claude, which searches the web for new articles on them. Your interests are kept in your Seasign account. Seasign asks you once."
     static let confirm = "Turn on AI search"
     static let decline = "Not now"
 }

@@ -123,7 +123,7 @@ final class FeedModel {
     }
 
     /// Under a site Settings lists past the first `maxSites` (task 237
-    /// rework; wording for the user's approval).
+    /// rework; wording approved by the user on 2026-11-30).
     nonisolated static let notInUseNote = "Not in use: Today reads the first 50 sites. Remove a site to use this one."
 
     /// False for a site past the first `maxSites`: listed in Settings so it

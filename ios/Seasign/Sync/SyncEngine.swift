@@ -1239,8 +1239,7 @@ final class SyncEngine {
     #endif
 }
 
-/// The words sync shows (task 237): the implementer's draft for the user to
-/// approve.
+/// The words sync shows (task 237), approved by the user on 2026-11-30.
 enum SyncWords {
     static func limitNote(_ table: SyncTable) -> String {
         switch table {

@@ -774,7 +774,7 @@ enum AccountNote: Equatable, Sendable {
 }
 
 /// Every string the account shows (task 14). The row's title is the plan's
-/// own words; the rest is the implementer's draft for the user to approve.
+/// own words; the rest was approved by the user on 2026-11-30.
 enum AccountWords {
     // The row at the top of Settings, and the sheet after a purchase
     static let finishTitle = "Finish setting up your account"
@@ -817,7 +817,7 @@ enum AccountWords {
     static let notSignedOut = "You couldn't be signed out on this iPhone. Try again."
     static let deletionUnconfirmed = "We couldn't confirm that your account was deleted. Try again."
     static let deletionFailed = "Your account couldn't be deleted right now. Try again."
-    /// Task 239: the implementer's draft for the user to approve.
+    /// Task 239; approved by the user on 2026-11-30.
     static let signedOutDeletionUnconfirmed = "You've been signed out. We couldn't confirm that your account was deleted."
 }
 

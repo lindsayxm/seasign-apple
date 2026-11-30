@@ -258,14 +258,21 @@ final class SavedModel {
 
     /// The line under the notes field, nil when there is room enough. It
     /// counts by whichever cap binds (characters, or UTF-16 units for text
-    /// such as conjuncts and emoji) and never shows a negative number.
+    /// such as conjuncts and emoji) and never shows a negative number. The
+    /// wording was approved by the user on 2026-11-30.
     nonisolated static func notesCounter(_ text: String) -> (text: String, warning: Bool)? {
         let characters = notesLimit - text.count
         let units = SyncCaps.savedNotes - text.utf16.count
         let left = max(0, min(characters, units))
         guard left <= 200 else { return nil }
         if left > 0 { return (left == 1 ? "1 character left" : "\(left) characters left", false) }
-        return (characters <= units ? "Notes are full (\(notesLimit) characters)" : "Notes are full", true)
+        return (characters <= units ? "Notes are full (\(groupedNotesLimit) characters)" : "Notes are full", true)
+    }
+
+    /// `notesLimit` with a grouping comma ("2,000"), the same in every
+    /// region, since the line around it is English.
+    private nonisolated static var groupedNotesLimit: String {
+        notesLimit.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
     }
 
     /// Writes every draft now. Returns true when nothing is left unwritten.

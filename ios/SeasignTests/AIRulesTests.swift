@@ -186,6 +186,11 @@ import Testing
     @Test func theSharingLineIsTheUsersWording() {
         #expect(AISharingNotice.line == "AI search sends your interests to Anthropic's Claude.")
     }
+
+    /// The one-time confirmation's message as the user approved it (2026-11-30).
+    @Test func theConfirmationMessageIsTheUsersWording() {
+        #expect(AISharingNotice.message == "AI search sends your interests to Anthropic's Claude, which searches the web for new articles on them. Your interests are kept in your Seasign account. Seasign asks you once.")
+    }
 }
 
 @Suite struct SearchDayTests {

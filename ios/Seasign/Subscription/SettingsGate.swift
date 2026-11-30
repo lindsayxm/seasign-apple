@@ -315,7 +315,7 @@ enum UpgradeNote: Equatable, Sendable {
 
 /// Every string the gate, the popup, the zip sheet and read-only Settings
 /// show, in one place (task 217). The first line of the Free popup is the
-/// user's own; the rest is the lead's draft for the user to approve.
+/// user's own; the rest was approved by the user on 2026-11-30.
 enum UpgradeWords {
     // The popup
     static let popupTitle = "Subscription"
@@ -361,9 +361,9 @@ enum UpgradeWords {
     static func aiPlanLine(_ displayPrice: String) -> String {
         "AI search is part of the \(displayPrice) plan."
     }
-    /// The implementer's fallback (not approved by the user) for when the AI
-    /// product's price did not load, so no price is shown.
-    static let aiPlanLineWithoutPrice = "AI search is part of the plan with AI search."
+    /// For when the AI product's price did not load, so no price is shown
+    /// (the user's wording, 2026-11-30).
+    static let aiPlanLineWithoutPrice = "AI search needs the plan with AI search."
     static let addAISearch = "Add AI search"
 
     // The zip code sheet

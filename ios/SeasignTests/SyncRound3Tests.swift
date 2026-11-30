@@ -132,10 +132,10 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
         let unitsFull = SavedModel.notesCounter(String(repeating: conjunct, count: 1333) + "a")
         #expect(unitsFull?.text == "Notes are full")
         #expect(unitsFull?.warning == true)
-        #expect(SavedModel.notesCounter(String(repeating: "a", count: 2000))?.text == "Notes are full (2000 characters)")
+        #expect(SavedModel.notesCounter(String(repeating: "a", count: 2000))?.text == "Notes are full (2,000 characters)")
         // Over a cap (a merged note, an old one): full, never negative.
         let merged = String(repeating: "a", count: 1500) + "\n\n" + String(repeating: "b", count: 1500)
-        #expect(SavedModel.notesCounter(merged)?.text == "Notes are full (2000 characters)")
+        #expect(SavedModel.notesCounter(merged)?.text == "Notes are full (2,000 characters)")
         #expect(SavedModel.notesCounter(String(repeating: conjunct, count: 1500))?.text == "Notes are full")
     }
 

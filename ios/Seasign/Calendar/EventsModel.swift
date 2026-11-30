@@ -139,7 +139,7 @@ final class EventsModel {
     }
 
     /// Under a calendar Settings lists past the first `maxLinks` (task 237
-    /// rework; wording for the user's approval).
+    /// rework; wording approved by the user on 2026-11-30).
     nonisolated static let notInUseNote = "Not in use: Today shows the first 10 calendars. Remove a calendar to use this one."
 
     /// False for a link past the first `maxLinks`: listed in Settings so it
