@@ -33,8 +33,13 @@
 // Apple's key list is fetched with a fixed host, no redirects followed, a 5 s
 // deadline and a 64 KB cap, and kept per isolate for an hour. Apple is never
 // asked more than once a minute per isolate, whether the last ask failed or
-// its list lacked the token's `kid` (meanwhile such notices are answered
-// 503), so forged tokens cost Apple one request a minute at most.
+// its list lacked the token's `kid`, so forged tokens cost Apple one request
+// a minute at most (task 248). Notices arriving while the list is being
+// fetched wait for that same fetch (one shared promise per isolate), each
+// with its own deadline of the same length, so a fetch that never settles
+// cannot hang them. When a fetch is held back by that minute, fails or runs
+// out of time, the key list already held is used, even past its hour; only
+// a `kid` it lacks is answered 503 (Apple's page does not say it resends).
 import { readCapped } from "./apple-revoke.ts";
 
 export const APPLE_ISSUER = "https://appleid.apple.com";
@@ -120,11 +125,14 @@ type KeyCache = { keys: Map<string, CryptoKey>; fetchedAt: number };
 let cache: KeyCache | null = null;
 /** When the list was last asked for, successfully or not. */
 let lastFetchAt = Number.NEGATIVE_INFINITY;
+/** The fetch in flight, shared by every notice that needs it; it never rejects. */
+let inFlight: Promise<Map<string, CryptoKey> | null> | null = null;
 
-/** For the tests: forget the kept keys and when they were fetched. */
+/** For the tests: forget the kept keys, when they were fetched, and any fetch in flight. */
 export function resetAppleKeyCache(): void {
   cache = null;
   lastFetchAt = Number.NEGATIVE_INFINITY;
+  inFlight = null;
 }
 
 /** Apple's key list as verify keys by `kid`, or null when it could not be read. Never throws. */
@@ -172,23 +180,49 @@ async function fetchKeys(): Promise<Map<string, CryptoKey> | null> {
 
 /** The key for `kid`: a CryptoKey, "unknown" (the current list lacks it) or "unavailable". */
 async function appleKey(kid: string, now: number): Promise<CryptoKey | "unknown" | "unavailable"> {
-  if (cache && now - cache.fetchedAt < KEY_CACHE_MS) {
-    const kept = cache.keys.get(kid);
-    if (kept) return kept;
+  // The key from the list already held, whatever its age; used when no newer list can be had.
+  const held = cache?.keys.get(kid);
+  if (held && cache && now - cache.fetchedAt < KEY_CACHE_MS) return held;
+  let pending = inFlight;
+  if (!pending) {
+    if (now - lastFetchAt < KEY_REFETCH_MIN_MS) {
+      // The list was asked for moments ago and either lacks this key or could
+      // not be read. Apple is asked again a minute on; until then the held key
+      // if there is one, else unavailable (not invalid). This holds while
+      // Apple's list is failing too, so forgeries never cause more than one
+      // fetch a minute per isolate.
+      return held ?? "unavailable";
+    }
+    lastFetchAt = now;
+    const fetching: Promise<Map<string, CryptoKey> | null> = fetchKeys()
+      .then((keys) => {
+        if (keys) cache = { keys, fetchedAt: now };
+        return keys;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (inFlight === fetching) inFlight = null;
+      });
+    inFlight = fetching;
+    pending = fetching;
   }
-  if (now - lastFetchAt < KEY_REFETCH_MIN_MS) {
-    // The list was asked for moments ago and either lacks this key or could
-    // not be read. Apple is asked again within a minute; until then,
-    // unavailable (not invalid), so the notice can be sent again. This holds
-    // while Apple's list is failing too, so forgeries never cause more than
-    // one fetch a minute per isolate.
-    return "unavailable";
+  // Every notice, the one that started the fetch included, waits at most the
+  // fetch's own deadline: a promise from another request that never settles
+  // (that request cancelled, say) cannot hang this one.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), appleKeysDeadline.ms);
+  });
+  const keys = await Promise.race([pending, timedOut]);
+  clearTimeout(timer);
+  if (keys === "timeout") {
+    // Dropped so the next notice, after the minute, starts a fresh fetch; lastFetchAt stays.
+    if (inFlight === pending) inFlight = null;
+    return held ?? "unavailable";
   }
-  lastFetchAt = now;
-  const keys = await fetchKeys();
-  if (!keys) return "unavailable";
-  cache = { keys, fetchedAt: now };
-  return keys.get(kid) ?? "unknown";
+  // A new list answers alone: a key Apple has dropped is not used again.
+  if (keys) return keys.get(kid) ?? "unknown";
+  return held ?? "unavailable";
 }
 
 // ───────────────────────── the notice ─────────────────────────

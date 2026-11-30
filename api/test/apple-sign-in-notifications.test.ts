@@ -5,7 +5,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app.ts";
-import { APPLE_KEYS_URL, KEY_REFETCH_MIN_MS, appleKeysDeadline, resetAppleKeyCache } from "../src/lib/apple-sign-in-notice.ts";
+import { APPLE_KEYS_URL, KEY_CACHE_MS, KEY_REFETCH_MIN_MS, appleKeysDeadline, resetAppleKeyCache } from "../src/lib/apple-sign-in-notice.ts";
 import { RATE_LIMITS } from "../src/lib/rate-limit.ts";
 import { APPLE_SIGN_IN_NOTIFICATIONS_PATH } from "../src/routes/apple-sign-in-notifications.ts";
 import { signInAs } from "./apple-sign-in.ts";
@@ -363,6 +363,123 @@ describe("Apple's key list", () => {
     const phone = await signInAs(sub);
     const { response } = await post(await notice("consent-revoked", sub), () => new Response(JSON.stringify({ keys: [{ ...appleJwk, use: "enc" }] }), { status: 200 }));
     expect(response.status).toBe(400);
+    expect((await getSession(phone.bearer))?.user.id).toBe(phone.userId);
+  });
+});
+
+describe("notices arriving together (task 248)", () => {
+  /** Stubs Apple's key list for the rest of the test (restored in afterEach); returns the URLs fetched. */
+  function stubKeys(answer: () => Response | Promise<Response>) {
+    const fetched: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const request = new Request(url, init);
+      fetched.push(request.url);
+      if (request.url !== APPLE_KEYS_URL) return new Response("unexpected", { status: 500 });
+      return answer();
+    });
+    return fetched;
+  }
+  const send = (body: string) =>
+    app.request(`${BASE}${APPLE_SIGN_IN_NOTIFICATIONS_PATH}`, { method: "POST", headers: { "content-type": "application/json" }, body }, env as unknown as CloudflareBindings);
+  /** Apple's list, answered only once `release` is called. */
+  function gated() {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const answer = async () => {
+      await gate;
+      return new Response(JSON.stringify({ keys: [appleJwk] }), { status: 200 });
+    };
+    return { answer, release };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+  it("two valid notices on a cold cache: both 200 with one fetch, both people signed out", async () => {
+    const a = nextSub();
+    const b = nextSub();
+    const phoneA = await signInAs(a);
+    const phoneB = await signInAs(b);
+    const bodyA = await notice("consent-revoked", a);
+    const bodyB = await notice("consent-revoked", b);
+    const { answer, release } = gated();
+    const fetched = stubKeys(answer);
+    const first = send(bodyA);
+    await vi.waitFor(() => expect(fetched.length).toBe(1));
+    const second = send(bodyB);
+    await settle();
+    release();
+    const [responseA, responseB] = await Promise.all([first, second]);
+    expect([responseA.status, responseB.status]).toEqual([200, 200]);
+    expect(fetched).toEqual([APPLE_KEYS_URL]);
+    expect(await getSession(phoneA.bearer)).toBeNull();
+    expect(await getSession(phoneB.bearer)).toBeNull();
+  });
+
+  it("a forged unknown kid's fetch in flight on a cold cache: a real notice waits for it and gets 200", async () => {
+    const sub = nextSub();
+    const phone = await signInAs(sub);
+    const forgedBody = await notice("consent-revoked", sub, { header: { kid: "ATTACK0248" } });
+    const realBody = await notice("consent-revoked", sub);
+    const { answer, release } = gated();
+    const fetched = stubKeys(answer);
+    const forged = send(forgedBody);
+    await vi.waitFor(() => expect(fetched.length).toBe(1));
+    const real = send(realBody);
+    await settle();
+    release();
+    const [forgedResponse, realResponse] = await Promise.all([forged, real]);
+    expect(forgedResponse.status).toBe(400);
+    expect(realResponse.status).toBe(200);
+    expect(fetched).toEqual([APPLE_KEYS_URL]);
+    expect(await getSession(phone.bearer)).toBeNull();
+  });
+
+  it("a fetch that never settles (ignoring its abort): every waiter gets 503 by the deadline; a minute on, one new fetch", async () => {
+    appleKeysDeadline.ms = 50;
+    const sub = nextSub();
+    const phone = await signInAs(sub);
+    const body = await notice("consent-revoked", sub);
+    const hung = stubKeys(() => new Promise<Response>(() => {}));
+    const started = Date.now();
+    const responses = await Promise.all([send(body), send(body), send(body)]);
+    expect(responses.map((response) => response.status)).toEqual([503, 503, 503]);
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(hung).toEqual([APPLE_KEYS_URL]);
+    vi.restoreAllMocks();
+    // Within the minute: no new fetch, still 503.
+    const held = stubKeys(() => new Response(JSON.stringify({ keys: [appleJwk] }), { status: 200 }));
+    expect((await send(body)).status).toBe(503);
+    expect(held).toEqual([]);
+    vi.restoreAllMocks();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + KEY_REFETCH_MIN_MS + 1);
+    const later = stubKeys(() => new Response(JSON.stringify({ keys: [appleJwk] }), { status: 200 }));
+    expect((await send(body)).status).toBe(200);
+    expect(later).toEqual([APPLE_KEYS_URL]);
+    expect(await getSession(phone.bearer)).toBeNull();
+  }, 15_000);
+
+  it("past the hour with Apple failing: the held list is used; a kid it lacks is 503", async () => {
+    const sub = nextSub();
+    const phone = await signInAs(sub);
+    expect((await post(await notice("email-enabled", sub))).response.status).toBe(200);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + KEY_CACHE_MS + 1);
+    const fetched = stubKeys(() => new Response("busy", { status: 503 }));
+    expect((await send(await notice("consent-revoked", sub))).status).toBe(200);
+    expect(fetched).toEqual([APPLE_KEYS_URL]);
+    expect(await getSession(phone.bearer)).toBeNull();
+    // Within the minute, held back: the held key still works with no fetch; an unknown kid is 503.
+    expect((await send(await notice("email-enabled", sub))).status).toBe(200);
+    expect((await send(await notice("consent-revoked", sub, { header: { kid: "UNKNOWN248" } }))).status).toBe(503);
+    expect(fetched).toEqual([APPLE_KEYS_URL]);
+  });
+
+  it("past the hour, a new list without the held kid: that key is not used again", async () => {
+    const sub = nextSub();
+    const phone = await signInAs(sub);
+    expect((await post(await notice("email-enabled", sub))).response.status).toBe(200);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + KEY_CACHE_MS + 1);
+    const fetched = stubKeys(() => new Response(JSON.stringify({ keys: [{ ...appleJwk, kid: "ROTATED248" }] }), { status: 200 }));
+    expect((await send(await notice("consent-revoked", sub))).status).toBe(400);
+    expect(fetched).toEqual([APPLE_KEYS_URL]);
     expect((await getSession(phone.bearer))?.user.id).toBe(phone.userId);
   });
 });
