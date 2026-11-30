@@ -1,11 +1,11 @@
 ---
 id: 235
 title: API morning refresh: follow-ups from the task 225 review
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-6
 depends_on: []
 created: 2026-11-27T19:42:18Z
-updated: 2026-11-30T22:42:44Z
+updated: 2026-11-30T22:52:29Z
 ---
 
 ## Goal
@@ -31,3 +31,5 @@ From task 225's review (passed; all low). (1) morning-refresh.ts 141-142 and 233
 - 2026-11-27T19:42:18Z [lead] created (backlog)
 - 2026-11-28T01:22:57Z [lead] Lead, from task 237's review: the sync hidden-character rule (api/src/routes/sync.ts) refuses LRM, RLM and ALM (U+200E, U+200F, U+061C), which legitimate mixed Hebrew/Arabic text uses; allow them in text fields (not URLs), in step with the phone's SyncText copy. Also: the same calendar link pasted on two phones becomes two rows and its events show twice; consider a stable ID for calendar links (a keyed hash of the link, never the link itself).
 - 2026-11-30T22:42:44Z [li] LEAD 2026-11-30: the user decided the refresh window (10:00 to 16:30 UTC) and the 30-minute feed cache both stay. The Alaska/Hawaii and cache questions are closed; the other follow-ups in this task remain.
+- 2026-11-30T22:52:28Z [li] status: backlog → todo
+- 2026-11-30T22:52:29Z [implementer-6] status: todo → in-progress — claimed by implementer-6

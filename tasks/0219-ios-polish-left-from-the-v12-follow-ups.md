@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-11-24T19:57:05Z
-updated: 2026-11-24T19:57:05Z
+updated: 2026-11-30T22:52:27Z
 ---
 
 ## Goal
@@ -26,3 +26,4 @@ Left from task 198 and its review, none urgent. (1) The HUD color block's two Vo
 ## Log
 
 - 2026-11-24T19:57:05Z [li] created (backlog)
+- 2026-11-30T22:52:27Z [li] LEAD 2026-11-30: the user said polish waits. Stays in backlog.

@@ -1,11 +1,11 @@
 ---
 id: 242
 title: iOS sync: saved-article notes repeat when merged (one copy per remote edit while a row has never synced; a trim comes back after a lost push answer)
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-5
 depends_on: []
 created: 2026-11-28T06:08:55Z
-updated: 2026-11-28T06:08:55Z
+updated: 2026-11-30T22:52:28Z
 ---
 
 ## Goal
@@ -26,3 +26,5 @@ From the fifth review of task 237 (probes in scratchpad t237r5-rv1795844866/ios/
 ## Log
 
 - 2026-11-28T06:08:55Z [li] created (backlog)
+- 2026-11-30T22:52:28Z [li] status: backlog → todo
+- 2026-11-30T22:52:28Z [implementer-5] status: todo → in-progress — claimed by implementer-5
