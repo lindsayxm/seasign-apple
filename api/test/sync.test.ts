@@ -784,8 +784,9 @@ describe("bounds", () => {
       ["/v1/sync/settings", { zip: { value: "1234", updatedAt: T0 } }],
       ["/v1/sync/settings", { voiceIdentifier: { value: "x", updatedAt: T0 } }],
       ["/v1/sync/settings", { hudHue: { value: 400, updatedAt: T0 } }],
-      ["/v1/sync/settings", { aiMode: { value: "ai_search", updatedAt: T0 } }],
-      ["/v1/sync/settings", { aiInterests: { value: "tide pools", updatedAt: T0 } }],
+      ["/v1/sync/settings", { aiMode: { value: "on", updatedAt: T0 } }],
+      ["/v1/sync/settings", { aiInterests: { value: "tide pools\u200b", updatedAt: T0 } }],
+      ["/v1/sync/settings", { aiSharingConfirmed: { value: true, updatedAt: T0 } }],
     ];
     for (const [path, body] of cases) {
       const response = await call("POST", path, bearer, body);

@@ -12,8 +12,15 @@
 //   anything else, the calendar-link sync routes answer 503 and nothing is
 //   read or written (src/routes/sync.ts).
 //
+// The same key and form encrypt the synced interests text (task 244): the
+// person's own words, kept at rest only because they asked for AI mode and
+// interests to follow them across phones (memory/decisions/2026-11-30-user-
+// decisions.md). Its additional data is `seasign-sync-setting:v1:<user ID>:
+// <setting key>`, a different domain from the calendar links', so neither
+// ciphertext opens as the other, nor in another account or under another key.
+//
 // Nothing here logs. Errors are fixed values with no cause, so neither the
-// link nor the key can reach a log line or an answer.
+// link, the interests nor the key can reach a log line or an answer.
 
 const PREFIX = "v1.";
 const IV_BYTES = 12;
@@ -62,13 +69,16 @@ export async function calendarLinkKey(env: Partial<CloudflareBindings>): Promise
   }
 }
 
-const additionalData = (userId: string, rowId: string) => new TextEncoder().encode(`seasign-sync-calendar-link:v1:${userId}:${rowId}`);
+/** The key for every encrypted sync value (the same secret as the calendar links'). */
+export const syncEncryptionKey = calendarLinkKey;
 
-/** The stored form of `link` for this account and row. Throws SyncCryptoError only. */
-export async function encryptCalendarLink(key: CryptoKey, userId: string, rowId: string, link: string): Promise<string> {
+const calendarLinkData = (userId: string, rowId: string) => `seasign-sync-calendar-link:v1:${userId}:${rowId}`;
+const settingData = (userId: string, settingKey: string) => `seasign-sync-setting:v1:${userId}:${settingKey}`;
+
+async function seal(key: CryptoKey, additionalData: string, plain: string): Promise<string> {
   try {
     const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: additionalData(userId, rowId) }, key, new TextEncoder().encode(link)));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(additionalData) }, key, new TextEncoder().encode(plain)));
     const out = new Uint8Array(IV_BYTES + sealed.length);
     out.set(iv, 0);
     out.set(sealed, IV_BYTES);
@@ -78,15 +88,27 @@ export async function encryptCalendarLink(key: CryptoKey, userId: string, rowId:
   }
 }
 
-/** The link back from its stored form, for this account and row. Throws SyncCryptoError on any failure (another key, another row, a damaged value). */
-export async function decryptCalendarLink(key: CryptoKey, userId: string, rowId: string, stored: string): Promise<string> {
+async function open(key: CryptoKey, additionalData: string, stored: string): Promise<string> {
   try {
     if (!stored.startsWith(PREFIX)) throw new SyncCryptoError();
     const bytes = fromBase64(stored.slice(PREFIX.length));
-    if (!bytes || bytes.length <= IV_BYTES + 16) throw new SyncCryptoError();
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, IV_BYTES), additionalData: additionalData(userId, rowId) }, key, bytes.slice(IV_BYTES));
+    // IV and tag at least: empty text (interests cleared) seals to exactly that.
+    if (!bytes || bytes.length < IV_BYTES + 16) throw new SyncCryptoError();
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, IV_BYTES), additionalData: new TextEncoder().encode(additionalData) }, key, bytes.slice(IV_BYTES));
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(plain);
   } catch {
     throw new SyncCryptoError();
   }
 }
+
+/** The stored form of `link` for this account and row. Throws SyncCryptoError only. */
+export const encryptCalendarLink = (key: CryptoKey, userId: string, rowId: string, link: string): Promise<string> => seal(key, calendarLinkData(userId, rowId), link);
+
+/** The link back from its stored form, for this account and row. Throws SyncCryptoError on any failure (another key, another row, a damaged value). */
+export const decryptCalendarLink = (key: CryptoKey, userId: string, rowId: string, stored: string): Promise<string> => open(key, calendarLinkData(userId, rowId), stored);
+
+/** The stored form of a synced setting's text (the interests) for this account and setting key. Throws SyncCryptoError only. */
+export const encryptSyncSetting = (key: CryptoKey, userId: string, settingKey: string, text: string): Promise<string> => seal(key, settingData(userId, settingKey), text);
+
+/** A synced setting's text back from its stored form. Throws SyncCryptoError on any failure (another key, another account, another setting, a damaged value). */
+export const decryptSyncSetting = (key: CryptoKey, userId: string, settingKey: string, stored: string): Promise<string> => open(key, settingData(userId, settingKey), stored);

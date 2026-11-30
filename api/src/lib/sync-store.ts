@@ -288,12 +288,14 @@ export async function pullRows(
 
 /**
  * The settings that sync, by key. Anything else on the phone stays on the
- * phone (see src/routes/sync.ts). The AI mode and the interests text are left
- * out until the user decides (the conservative choice: the server does not
- * hold the person's interests at rest); adding one is an entry here and a
- * value rule in the route.
+ * phone (see src/routes/sync.ts). The AI mode and the interests text sync
+ * since task 244 (the user's decision of 2026-11-30); they are data only:
+ * nothing in the API reads them to decide or start an AI search. The route
+ * encrypts the interests before they reach this store, so `value` holds
+ * their ciphertext (a JSON string), never the text. Adding a key is an entry
+ * here and a value rule in the route.
  */
-export const SYNCED_SETTING_KEYS = ["zip", "hudHue", "hudLightness"] as const;
+export const SYNCED_SETTING_KEYS = ["zip", "hudHue", "hudLightness", "aiMode", "aiInterests"] as const;
 export type SyncedSettingKey = (typeof SYNCED_SETTING_KEYS)[number];
 
 export type SettingWrite = { key: SyncedSettingKey; value: unknown; updatedAt: number };

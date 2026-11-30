@@ -6,7 +6,7 @@ import { retryAfterHeader } from "../lib/rate-limit.ts";
 import { recheckLapsedRenewal } from "../lib/renewal-recheck.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
-import { SyncCryptoError, calendarLinkKey, decryptCalendarLink, encryptCalendarLink } from "../lib/sync-crypto.ts";
+import { SyncCryptoError, calendarLinkKey, decryptCalendarLink, decryptSyncSetting, encryptCalendarLink, encryptSyncSetting, syncEncryptionKey } from "../lib/sync-crypto.ts";
 import { STARTER_UPDATED_AT, UUID_PATTERN, uuidV5 } from "../lib/sync-ids.ts";
 import {
   DEFAULT_PULL_ROWS,
@@ -51,13 +51,23 @@ import {
 // never logged, never in an error answer (every error body is fixed). The
 // calendar-link routes answer 503 sync_unavailable without the key.
 //
+// The AI mode and the interests sync as the settings `aiMode` and
+// `aiInterests` (task 244; the user's decision of 2026-11-30). They are data
+// only: nothing in the API reads them, and no sync route starts or permits an
+// AI search; POST /v1/discover keeps its own checks (THE HARD RULE: no AI on a
+// lapsed subscription) and takes its interests from its own request body. The
+// interests are the person's own words: encrypted at rest with the calendar
+// links' key (src/lib/sync-crypto.ts, their own additional data), never
+// logged, never quoted in an error. Without the key, a settings push that
+// carries them, or a settings pull while they are stored, is 503
+// sync_unavailable; the other settings still sync otherwise.
+//
 // NOT SYNCED, on purpose:
 // - Google Calendar: the refresh token stays in the phone's Keychain, the
 //   connection state and the chosen calendars stay on the phone (each phone
 //   connects itself; a token on the server would be a credential to Google).
-// - The settings `aiModeRaw` and `aiInterestsText`, until the user decides
-//   (the conservative choice: the server does not keep the person's
-//   interests at rest; AI search sends them with each search instead).
+// - `aiSharingConfirmed`, the person's confirmation on a phone that AI search
+//   sends their interests to Anthropic: asked on each phone.
 // - The settings `voiceIdentifier` (voices are installed per phone),
 //   `aiLastSentAt`, `aiKeyRefused`, `aiLastProblemRaw` (this phone's own
 //   search state), and `aiProviderRaw` and `aiDailyCap` (gone with AI search
@@ -97,15 +107,18 @@ const SyncErrorSchema = z
   })
   .openapi("SyncError");
 
+const CALENDAR_KEY_NOTE = ", or calendar links cannot be encrypted or read on this server now";
+const INTERESTS_KEY_NOTE = ", or the interests cannot be encrypted or read on this server now (a push that carries aiInterests, or a pull while interests are stored)";
+
 const errorResponse = (description: string) => ({ description, content: { "application/json": { schema: SyncErrorSchema } } });
 
-const commonResponses = (calendar: boolean) => ({
+const commonResponses = (keyNote: string) => ({
   401: errorResponse("unauthorized: no session, or one that has ended; sign in again"),
   403: errorResponse("subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows"),
   429: { ...errorResponse("rate_limited: too many requests from this network"), headers: retryAfterHeader(true) },
   500: errorResponse("internal_error: something went wrong in the API"),
   503: errorResponse(
-    `auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written${calendar ? ", or calendar links cannot be encrypted or read on this server now" : ""}. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later`,
+    `auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written${keyNote}. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later`,
   ),
 });
 
@@ -425,7 +438,7 @@ for (const collection of COLLECTIONS) {
     responses: {
       200: { description: "One page of changes", content: { "application/json": { schema: PullAnswer } } },
       400: errorResponse("invalid_request: a cursor that is not one the server gives, or a limit that is not a whole number from 1 to 200"),
-      ...commonResponses(collection.encrypted === true),
+      ...commonResponses(collection.encrypted ? CALENDAR_KEY_NOTE : ""),
     },
   });
 
@@ -443,7 +456,7 @@ for (const collection of COLLECTIONS) {
       400: errorResponse(
         `invalid_request: a body that is not JSON or not sent as application/json, no rows or more than ${MAX_PUSH_ROWS}, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content${collection.idFrom ? `, or an id that is not the UUIDv5 of ${collection.idFrom}` : ""}. Nothing was stored`,
       ),
-      ...commonResponses(collection.encrypted === true),
+      ...commonResponses(collection.encrypted ? CALENDAR_KEY_NOTE : ""),
     },
   });
 
@@ -583,6 +596,20 @@ async function toApiRow(collection: Collection, row: StoredRow, userId: string, 
 
 // ───────────────────────── settings ─────────────────────────
 
+/**
+ * The interests text's cap in UTF-16 units (task 244). The phone keeps the
+ * text exactly as typed, with no cap of its own, and uses at most 20
+ * interests of at most 400 UTF-16 units each as sent (InterestList in
+ * ios/Seasign/AISearch/AIRules.swift; 80 code points after cleaning): 8000
+ * holds twenty of those with room for their commas, and any text the phone
+ * can use cleaned and joined with ", " (at most 20 x 160 units plus 38).
+ * About 24 KB of JSON at worst, inside the 64 KB body cap.
+ */
+export const INTERESTS_MAX_UTF16 = 8000;
+
+/** The setting that is encrypted at rest. */
+const ENCRYPTED_SETTING: SyncedSettingKey = "aiInterests";
+
 const SETTING_VALUES: Record<SyncedSettingKey, z.ZodType> = {
   zip: z
     .string()
@@ -591,6 +618,17 @@ const SETTING_VALUES: Record<SyncedSettingKey, z.ZodType> = {
     .openapi({ description: "The 5-digit US zip Today follows; null when the person removed it" }),
   hudHue: z.number().min(0).max(360).nullable().openapi({ description: "The HUD accent's hue in degrees (0 to 360); null is the default orange-red" }),
   hudLightness: z.number().min(0).max(1).nullable().openapi({ description: "How far the accent is mixed toward white, 0 to 1; null is 0" }),
+  aiMode: z.enum(["my_list", "ai_search"]).openapi({
+    description:
+      "The AI pill's stored choice: my_list (Use My List, the phone's default) or ai_search (Let AI Search). Data only: it never starts or permits a search; POST /v1/discover checks the account itself, and a phone shows AI search only while it may run there",
+  }),
+  // `.max` alone counts code points in this Zod (4.6: a string over the cap in
+  // UTF-16 units is measured again by code points), so the units are checked too.
+  aiInterests: text(0, INTERESTS_MAX_UTF16)
+    .refine((value: string) => value.length <= INTERESTS_MAX_UTF16)
+    .openapi({
+    description: `The interests exactly as typed (comma-separated; empty for none), at most ${INTERESTS_MAX_UTF16} UTF-16 units, no hidden characters (tab and line breaks allowed). Stored encrypted, never logged`,
+  }),
 };
 
 const settingEntry = (key: SyncedSettingKey) =>
@@ -623,7 +661,7 @@ const SettingsPushAnswerSchema = z
   .openapi("SyncSettingsPushAnswer");
 
 const SETTINGS_DESCRIPTION =
-  "The settings that follow the person across phones: zip, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced, nor (until decided) the AI mode and interests";
+  "The settings that follow the person across phones: zip, hudHue, hudLightness, aiMode, aiInterests. Each is merged by its own updatedAt (the later change wins). aiMode and aiInterests are data only: syncing them never starts or permits an AI search. aiInterests is stored encrypted. Device-only settings (the voice, the confirmation that AI search shares interests, this phone's AI search state) are not synced";
 
 sync.openapi(
   createRoute({
@@ -636,7 +674,7 @@ sync.openapi(
     middleware: gate(),
     responses: {
       200: { description: "The stored settings", content: { "application/json": { schema: SettingsSchema } } },
-      ...commonResponses(false),
+      ...commonResponses(INTERESTS_KEY_NOTE),
     },
   }),
   async (c) => {
@@ -652,8 +690,24 @@ sync.openapi(
     }
     const out: Record<string, { value: unknown; updatedAt: number }> = {};
     for (const entry of stored) {
+      let value = entry.value;
+      if (entry.key === ENCRYPTED_SETTING) {
+        // Stored interests that cannot be read are a fixed 503, as a calendar
+        // link is: left out, the phone would take them for never synced.
+        const key = await syncEncryptionKey(c.env);
+        if (!key) {
+          console.error("sync: SYNC_ENCRYPTION_KEY is not set or not 32 bytes");
+          return c.json(SYNC_UNAVAILABLE, 503);
+        }
+        try {
+          value = await decryptSyncSetting(key, userId, ENCRYPTED_SETTING, String(value));
+        } catch {
+          console.error("sync: stored interests could not be decrypted");
+          return c.json(SYNC_UNAVAILABLE, 503);
+        }
+      }
       // Only values that pass today's rule are answered.
-      if (SETTING_VALUES[entry.key].safeParse(entry.value).success) out[entry.key] = { value: entry.value, updatedAt: entry.updatedAt };
+      if (SETTING_VALUES[entry.key].safeParse(value).success) out[entry.key] = { value, updatedAt: entry.updatedAt };
     }
     return c.json(out as never, 200);
   },
@@ -671,8 +725,8 @@ sync.openapi(
     request: { body: { required: true, content: { "application/json": { schema: SettingsPushSchema } } } },
     responses: {
       200: { description: "What happened to each setting sent", content: { "application/json": { schema: SettingsPushAnswerSchema } } },
-      400: errorResponse("invalid_request: a body that is not JSON or not sent as application/json, no setting, a setting not listed, or a value of the wrong shape. Nothing was stored"),
-      ...commonResponses(false),
+      400: errorResponse("invalid_request: a body that is not JSON or not sent as application/json, no setting, a setting not listed, or a value of the wrong shape, too long or with a hidden character. Nothing was stored"),
+      ...commonResponses(INTERESTS_KEY_NOTE),
     },
   }),
   async (c) => {
@@ -689,6 +743,21 @@ sync.openapi(
       if (entry) writes.push({ key, value: entry.value, updatedAt: heldToServerClock(entry.updatedAt, now) });
     }
     if (writes.length === 0) return c.json(INVALID_REQUEST, 400);
+    // The interests reach the store only as ciphertext; without the key nothing of the push is stored.
+    const interests = writes.find((write) => write.key === ENCRYPTED_SETTING);
+    if (interests) {
+      const key = await syncEncryptionKey(c.env);
+      if (!key) {
+        console.error("sync: SYNC_ENCRYPTION_KEY is not set or not 32 bytes");
+        return c.json(SYNC_UNAVAILABLE, 503);
+      }
+      try {
+        interests.value = await encryptSyncSetting(key, userId, ENCRYPTED_SETTING, String(interests.value));
+      } catch {
+        console.error("sync: interests could not be encrypted");
+        return c.json(SYNC_UNAVAILABLE, 503);
+      }
+    }
     try {
       return c.json({ results: await pushSettings(c.env.DB, userId, writes, now) }, 200);
     } catch {
