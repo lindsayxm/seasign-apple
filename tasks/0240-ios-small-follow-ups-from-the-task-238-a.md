@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-11-27T23:48:40Z
-updated: 2026-11-30T23:11:00Z
+updated: 2026-11-30T23:24:48Z
 ---
 
 ## Goal
@@ -31,3 +31,4 @@ Collects low findings left after reviews; none breaks the hard rule. (1) From ta
 - 2026-11-28T04:22:25Z [li] LEAD 2026-11-27, from the third review of task 237: in a note over its cap, deleting a joiner or a virama raises the character count and the edit is refused (SavedModel.fittedNotes); rare (undo, a keyboard deleting by scalar). Also: with no starter site left, the starter list lines are not re-keyed, so two phones can each hold an untouched starter line.
 - 2026-11-28T05:20:57Z [li] LEAD 2026-11-27, from the fourth review of task 237 (probes in scratchpad t237r4-rv1795841351): (a) SavedModel.fittedNotes locates inserted text by the longest common scalar prefix, so an insertion at the cap can split an old character (dangling virama, lone accent): snap split points to character boundaries of the old text; (b) refusing a 6000-character paste takes about 0.3 s on the main actor; (c) excerpts are clipped to 600 characters but the server cap is 1200 UTF-16 units, so a Devanagari or emoji excerpt holds the row: consider trimming site-derived fields (title, source, excerpt) in the pushed copy; (d) deletions made before a first-ever sign-in that fails on iOS 18.3 can be dropped at the retry (rows come back, no typed text lost).
 - 2026-11-30T23:11:00Z [li] LEAD 2026-11-30, from task 232's report: consider calling ASAuthorizationAppleIDProvider.getCredentialState(forUserID:) at launch and treating revoked as signed out (Apple sends the phone no notification when the Apple Account is deleted); the phone already treats a 401 as signed out. Only if the phone keeps the Apple user ID; do not add storage for it without saying so.
+- 2026-11-30T23:24:48Z [li] LEAD 2026-11-30, from task 235's report (exact vectors in the task 235 log): (e) SyncText.hiddenIndices in ios/Seasign/Sync/SyncRules.swift: allow the direction marks U+200E, U+200F, U+061C in the pushed copy (the server now accepts them in sync text), still counted as format characters for the joiner check; move the vectors in ios/SeasignTests/SyncTests.swift. (f) Calendar-link dedupe on the phone, no server change: after a pull, among live rows with the same link (trimmed, webcal read as https) keep the earliest createdAt (ties to the smaller ID) and push tombstones for the others, so two phones converge. Mind the task 237 invariants.
