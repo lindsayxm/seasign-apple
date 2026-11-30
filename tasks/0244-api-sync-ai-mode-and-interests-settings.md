@@ -1,11 +1,11 @@
 ---
 id: 244
 title: API: sync AI mode and interests (settings keys)
-status: review
+status: done
 owner: implementer-3
 depends_on: []
 created: 2026-11-30T22:42:44Z
-updated: 2026-11-30T23:05:03Z
+updated: 2026-11-30T23:12:23Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ The user decided on 2026-11-30 (memory/decisions/2026-11-30-user-decisions.md) t
 
 ## Acceptance criteria
 
-- [ ] Tests: both keys round-trip between two phones, validation and caps, account deletion removes them, interests not readable in the stored row if encrypted, the hard-rule test
-- [ ] npm test and npx tsc --noEmit pass
+- [x] Tests: both keys round-trip between two phones, validation and caps, account deletion removes them, interests not readable in the stored row if encrypted, the hard-rule test
+- [x] npm test and npx tsc --noEmit pass
 
 ## Relevant files
 
@@ -36,3 +36,7 @@ The user decided on 2026-11-30 (memory/decisions/2026-11-30-user-decisions.md) t
 - 2026-11-30T23:01:11Z [implementer-3] tried: Encrypting empty interests with the calendar-link decrypt check (bytes.length <= IV+16) failed: an empty plaintext seals to exactly IV+tag, so cleared interests came back as 503. Relaxed the check to < IV+16. Also: Zod 4.6 .max() counts code points, not UTF-16 units, so text(0, 8000) alone let 4001 emoji (8002 units) through; added a .length refine for aiInterests.
 - 2026-11-30T23:05:03Z [implementer-3] Verified: npx tsc --noEmit clean. test/sync-ai-settings.test.ts 18 tests pass; test/sync.test.ts 60 pass. Full npm test under load average 54-113 (other implementers running): 2136 passed, 5 failed + 5 files with 60 s hook timeouts (calendar-day, calendar, discover-adapters, feed, google-create, rate-limit, one sync.test bounds test at 5 s); all 8 of those files rerun together: 537/537 pass, so timeouts from load, none from this task. No migration. Commit 4180f72.
 - 2026-11-30T23:05:03Z [implementer-3] status: in-progress → review
+- 2026-11-30T23:11:45Z [implementer-3] criterion 1 met: Tests: both keys round-trip between two phones, validation and caps, account deletion removes them, interests not readable in the stored row if encrypted, the hard-rule test
+- 2026-11-30T23:11:45Z [implementer-3] criterion 2 met: npm test and npx tsc --noEmit pass
+- 2026-11-30T23:11:45Z [implementer-3] review: PASS (reviewer, clean export of 4180f72, fresh npm ci). tsc --noEmit clean. npm test: 2482/2483 passed, 31 files; the 1 failure was a 5 s timeout (7.8 s, load) in sync.test.ts 'the gate ... refuses every route ... 403'; sync.test.ts + sync-ai-settings.test.ts rerun alone: 78/78 pass. 12 own probes, all pass (kept outside the repo): calendar-link ciphertext in aiInterests and interests ciphertext under calendar-link/other-key/other-user AD all refused; decrypt of exactly IV+tag accepted only when authentic (forged 28 bytes, moved row, 27 bytes, flipped tag refused) and the calendar-link push still 400s an empty url next to a 200 control, so no weakening; active AI-tier account pushing/pulling ai_search+interests makes no outbound request with the stub installed first; positive control: an active AI account does reach Anthropic's host, so the hard-rule tests' 'no call' assertions have teeth; lapsed and free accounts 403 on push and pull, nothing stored; A's undecryptable interests do not change B's answers and B cannot touch A's rows; 8000 units mixed BMP+astral pass, 8001 refused, whole push refused; 503 body fixed, no interests in any log. Nothing in api/src reads sync_settings beyond the sync route/store and account deletion; discover untouched. Findings: (medium, decision for the lead) once interests are stored, a missing or changed SYNC_ENCRYPTION_KEY makes GET /v1/sync/settings 503 for zip, hud and aiMode too (P-stuck): a push of interests with a newer time recovers, an older/equal one is stale and stays 503, a zip-only push is 200 but the pull stays 503; DELETE /v1/account works with or without the key. Not stuck forever, but recovery needs an interests edit; alternative would be to omit or flag only aiInterests. (low) Confirmed Zod 4.6 .max counts code points (z.string().max(3) accepts 4 units), so other sync text() caps are looser than the task 222 entry says; pre-existing, worth its own task. (low) the phone has no cap on typed interests, so >8000 units is held tooLong on the phone (implementer's note covers it). (info) spec not regenerated, as the task says.
+- 2026-11-30T23:12:23Z [implementer-3] status: review → done
