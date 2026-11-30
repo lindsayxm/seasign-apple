@@ -9,6 +9,7 @@ import {
   syncCalendarLinks,
   syncListItems,
   syncSavedItems,
+  syncEpoch,
   syncSettings,
   syncSites,
   syncState,
@@ -47,6 +48,7 @@ beforeEach(async () => {
   await db().delete(syncListItems);
   await db().delete(syncSettings);
   await db().delete(syncState);
+  await db().delete(syncEpoch);
   await db().delete(entitlements);
   await db().delete(verification);
   await db().delete(session);

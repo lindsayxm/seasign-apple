@@ -43,7 +43,7 @@ Run from `api/` (the database name is `seasign`, from `api/wrangler.jsonc`).
 
    Expect one row with `id` 1 and `epoch` about the current time in Unix milliseconds (13 digits).
 
-Do 2 and 3 straight after 1. Between the restore and step 3, phones may still pull and push; that is harmless, because step 3 resets every cursor given out in that window too.
+Do 2 and 3 at once after 1, with nothing in between. Between the restore and step 3 phones still pull and push. Step 3 resets every cursor given out in that window too, but it cannot undo what a phone did in the window: a phone answered `tombstones_dropped` against the restored data (its cursor's floor below the restored floor) may finish a full pull there and remove rows the restore lost before step 3 runs. The shorter the window, the less likely.
 
 The same steps apply to any other way of putting older data back (importing an export, a new database filled from a backup): restore, migrations, step 3.
 

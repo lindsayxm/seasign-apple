@@ -322,6 +322,20 @@ describe("dropped deletions: the reason tombstones_dropped, and a normal phone g
     });
   }
 
+  it("a full pull under way can itself be answered tombstones_dropped (the phone must not take that as a licence to remove: the reason answers the page cursor, not the phone's stored one)", async () => {
+    const { bearer } = await account();
+    const doomed = uuid();
+    await push("/v1/sync/list-items", bearer, [item(uuid(), T0, "a"), item(uuid(), T0, "b"), tombstone(doomed, T0)]);
+    // Page 1 of a full pull from "0" (say, after a restored reset).
+    const first = await pull("/v1/sync/list-items", bearer, "0", 1);
+    expect(first.more).toBe(true);
+    // Another phone's push drops the tombstone meanwhile.
+    await ageTombstone(doomed);
+    await push("/v1/sync/list-items", bearer, [item(uuid(), T0 + 1, "c")]);
+    const second = await pull("/v1/sync/list-items", bearer, first.cursor, 1);
+    expect(second).toMatchObject({ reset: true, resetReason: "tombstones_dropped", epoch: "0" });
+  });
+
   it("deletions past a table's cap are tombstones_dropped too", async () => {
     const { bearer } = await account();
     await push("/v1/sync/calendar-links", bearer, [link(uuid(), T0)]);
