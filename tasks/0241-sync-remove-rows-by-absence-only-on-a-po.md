@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-11-28T02:59:54Z
-updated: 2026-11-30T23:12:23Z
+updated: 2026-11-30T23:12:38Z
 ---
 
 ## Goal
@@ -28,3 +28,4 @@ From the second review of task 237. Today the phone guesses from sizes whether a
 - 2026-11-28T02:59:54Z [li] created (backlog)
 - 2026-11-30T23:05:40Z [li] LEAD 2026-11-30, from task 244's report: Zod's .max() counts code points, so the sync text caps in api/src/routes/sync.ts are looser than the UTF-16 units documented; add a .length check in the text() helper as part of this task (unless task 235 already did).
 - 2026-11-30T23:12:23Z [li] LEAD 2026-11-30, from task 244's review (medium, accepted for now as consistent with calendar links): once interests are stored, a missing or changed sync encryption key makes the whole GET /v1/sync/settings a 503 (api/src/routes/sync.ts:694-707). In this task: the pull leaves out only aiInterests (or flags it) so zip, HUD and aiMode still sync; a push carrying interests may still answer 503. With tests.
+- 2026-11-30T23:12:38Z [li] LEAD 2026-11-30, small API cleanups from task 243's review to do in this task if cheap: the stale give-back comment at api/src/lib/ai-use-marks.ts:23-26; the unused DiscoverFailure.billable flag and its adapter tests.
