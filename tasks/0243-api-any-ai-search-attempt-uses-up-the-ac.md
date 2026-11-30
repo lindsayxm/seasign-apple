@@ -1,11 +1,11 @@
 ---
 id: 243
 title: API: any AI search attempt uses up the account's day (no give-back)
-status: in-progress
+status: review
 owner: implementer-2
 depends_on: []
 created: 2026-11-30T22:42:44Z
-updated: 2026-11-30T22:42:48Z
+updated: 2026-11-30T22:50:14Z
 ---
 
 ## Goal
@@ -30,3 +30,6 @@ The user decided on 2026-11-30 (memory/decisions/2026-11-30-user-decisions.md): 
 
 - 2026-11-30T22:42:44Z [li] created (todo)
 - 2026-11-30T22:42:48Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-11-30T22:48:59Z [implementer-2] Removed the give-back: reserveDailySearch is INSERT ... ON CONFLICT DO NOTHING RETURNING again; releaseDailySearch and MAX_GIVE_BACKS deleted; runSearch no longer reads DiscoverFailure.billable (flag kept, comments updated in llm/types.ts and llm/http.ts). give_backs column and the 'released' state left in place (dropping a column is not additive; no migration). A leftover released row counts as used. 502 message now 'The search could not be completed. It counts as today's search; try again tomorrow'. Route descriptions for 429/500/502 updated (spec not regenerated). Tests: give-back tests replaced by task 243 tests (sequential failures 1 call, six concurrent with a failing call 1 call, ten concurrent reservations one winner, legacy released row 429 no call, failure under waitUntil, refusals before the call use nothing, hard rule across two days). npm test: 2442 pass, 1 fail in sync.test.ts (task 244's uncommitted sync.ts work); tsc errors only in src/routes/sync.ts (same).
+- 2026-11-30T22:50:14Z [implementer-2] Checked delete-and-relink: ai-use-marks.ts:79 marks any ai_searches row of the day whatever its state, so a failed search (state reserved) carries across account deletion too. Concurrency: the reservation is one INSERT ... ON CONFLICT DO NOTHING RETURNING, so of N requests at once exactly one wins (tested with 10 at the store level and 6 at the route level). Disconnect: call and keep run under ctx.waitUntil; a success is kept and answered kept:true later, a failure leaves the day used; a retry while the call is still running is 429.
+- 2026-11-30T22:50:14Z [implementer-2] status: in-progress → review
