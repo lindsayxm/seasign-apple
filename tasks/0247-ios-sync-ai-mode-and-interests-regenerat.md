@@ -1,11 +1,11 @@
 ---
 id: 247
 title: iOS: sync AI mode and interests; regenerate the spec and client for the API changes of 2026-11-30
-status: backlog
-owner: 
-depends_on: [242, 246, 235, 241]
+status: in-progress
+owner: implementer-3
+depends_on: []
 created: 2026-11-30T23:12:23Z
-updated: 2026-11-30T23:12:23Z
+updated: 2026-11-30T23:57:51Z
 ---
 
 ## Goal
@@ -29,3 +29,6 @@ Phone side of task 244 (read its log and its entry in memory/architecture.md for
 ## Log
 
 - 2026-11-30T23:12:23Z [li] created (backlog)
+- 2026-11-30T23:57:51Z [li] depends on: #242, #246, #235, #241 → none
+- 2026-11-30T23:57:51Z [li] status: backlog → todo
+- 2026-11-30T23:57:51Z [implementer-3] status: todo → in-progress — claimed by implementer-3

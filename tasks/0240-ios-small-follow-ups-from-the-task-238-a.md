@@ -1,11 +1,11 @@
 ---
 id: 240
 title: iOS: small follow-ups from the task 238 and 239 reviews
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-4
 depends_on: []
 created: 2026-11-27T23:48:40Z
-updated: 2026-11-30T23:24:48Z
+updated: 2026-11-30T23:57:52Z
 ---
 
 ## Goal
@@ -32,3 +32,6 @@ Collects low findings left after reviews; none breaks the hard rule. (1) From ta
 - 2026-11-28T05:20:57Z [li] LEAD 2026-11-27, from the fourth review of task 237 (probes in scratchpad t237r4-rv1795841351): (a) SavedModel.fittedNotes locates inserted text by the longest common scalar prefix, so an insertion at the cap can split an old character (dangling virama, lone accent): snap split points to character boundaries of the old text; (b) refusing a 6000-character paste takes about 0.3 s on the main actor; (c) excerpts are clipped to 600 characters but the server cap is 1200 UTF-16 units, so a Devanagari or emoji excerpt holds the row: consider trimming site-derived fields (title, source, excerpt) in the pushed copy; (d) deletions made before a first-ever sign-in that fails on iOS 18.3 can be dropped at the retry (rows come back, no typed text lost).
 - 2026-11-30T23:11:00Z [li] LEAD 2026-11-30, from task 232's report: consider calling ASAuthorizationAppleIDProvider.getCredentialState(forUserID:) at launch and treating revoked as signed out (Apple sends the phone no notification when the Apple Account is deleted); the phone already treats a 401 as signed out. Only if the phone keeps the Apple user ID; do not add storage for it without saying so.
 - 2026-11-30T23:24:48Z [li] LEAD 2026-11-30, from task 235's report (exact vectors in the task 235 log): (e) SyncText.hiddenIndices in ios/Seasign/Sync/SyncRules.swift: allow the direction marks U+200E, U+200F, U+061C in the pushed copy (the server now accepts them in sync text), still counted as format characters for the joiner check; move the vectors in ios/SeasignTests/SyncTests.swift. (f) Calendar-link dedupe on the phone, no server change: after a pull, among live rows with the same link (trimmed, webcal read as https) keep the earliest createdAt (ties to the smaller ID) and push tombstones for the others, so two phones converge. Mind the task 237 invariants.
+- 2026-11-30T23:57:51Z [li] status: backlog → todo
+- 2026-11-30T23:57:52Z [implementer-4] status: todo → in-progress — claimed by implementer-4
+- 2026-11-30T23:57:52Z [implementer-4] LEAD 2026-11-30, scope for this pass: only the items outside ios/Seasign/Sync (another implementer is in Sync for task 247): the notes editor items (a) and (b) in Saved/, the original items from the task 238 and 239 reviews, the deletion that raises the character count in an over-cap note, and the getCredentialState check if cheap. The Sync items (c) site-derived trimming, (e) direction marks in SyncText, (f) calendar-link dedupe, and the starter-line re-key note move to the phone side of task 241. Test on iPhone 17 / iOS 27.2 only (the user's instruction for this session).
