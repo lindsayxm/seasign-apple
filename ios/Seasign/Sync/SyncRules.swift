@@ -5,12 +5,14 @@ import Foundation
 // `api/src/lib/sync-ids.ts` and `api/src/routes/sync.ts`, task 222 and 233).
 // Nothing here touches a store or the network.
 
-/// The four synced collections, by the server's names.
+/// The synced collections, by the server's names (Listen links since task
+/// 252).
 enum SyncTable: String, CaseIterable, Sendable, Codable {
     case calendarLinks
     case sites
     case savedItems
     case listItems
+    case listenLinks
 
     /// The server's live-row limit per account (`SYNC_TABLES` in
     /// `api/src/lib/sync-store.ts`); past it a new row is `limit_reached`.
@@ -20,18 +22,20 @@ enum SyncTable: String, CaseIterable, Sendable, Codable {
         case .sites: 50
         case .savedItems: 1000
         case .listItems: 500
+        case .listenLinks: 20
         }
     }
 
     /// The order a sync cycle takes them in.
-    static let cycleOrder: [SyncTable] = [.calendarLinks, .sites, .savedItems, .listItems]
+    static let cycleOrder: [SyncTable] = [.calendarLinks, .sites, .savedItems, .listItems, .listenLinks]
 }
 
 /// Row IDs for sync (`api/src/lib/sync-ids.ts`).
 ///
 /// A site's ID is the UUIDv5 (RFC 9562, SHA-1) of its page address exactly
 /// as stored; a saved article's is the UUIDv5 of its link; both in
-/// `namespace`, so one page or article on two phones is one row. Calendar
+/// `namespace`, so one page or article on two phones is one row; a Listen
+/// link's is the UUIDv5 of its canonical form (task 249). Calendar
 /// links and list items take any UUID; the two starter list items have fixed
 /// ones. The server compares IDs in lower case.
 enum SyncIDs {
@@ -61,6 +65,9 @@ enum SyncIDs {
 
     /// A saved article's ID: the UUIDv5 of its link.
     static func saved(link: String) -> UUID { v5(link) }
+
+    /// A Listen link's ID: the UUIDv5 of its canonical form, bare.
+    static func listen(canonical: String) -> UUID { v5(canonical) }
 
     /// How an ID travels: lower case.
     static func wire(_ id: UUID) -> String { id.uuidString.lowercased() }
@@ -106,6 +113,41 @@ enum SyncCaps {
     static let listTitle = 1000
     /// The interests setting (`INTERESTS_MAX_UTF16`, task 244).
     static let aiInterests = 8000
+    /// A Listen link's name (task 249): third-party text, trimmed in the
+    /// pushed copy like a site's title.
+    static let listenName = 240
+    /// A Listen link's canonical form.
+    static let listenCanonical = 2048
+}
+
+/// A Listen link's kind and canonical form as the server takes them
+/// (`listenLinkFits` and `LISTEN_CANONICAL` in `api/src/routes/sync.ts`, task
+/// 249). Only the cheap shape is checked here: a channel ID, a playlist ID,
+/// or an https address with nothing hidden; whether a podcast's host is one
+/// the server reads (public, no port, not YouTube's) is the server's to say,
+/// and a push it refuses is held by the engine (400: never sent again
+/// unchanged), not looped.
+enum SyncListenShape {
+    static func fits(kind: String, canonical: String, opensIn: String?) -> Bool {
+        guard canonical.utf16.count >= 1, canonical.utf16.count <= SyncCaps.listenCanonical else { return false }
+        switch kind {
+        case "youtube_channel":
+            return opensIn == nil && canonical.wholeMatch(of: /UC[A-Za-z0-9_-]{22}/) != nil
+        case "youtube_playlist":
+            guard opensIn == nil || opensIn == "youtube" || opensIn == "youtube_music" else { return false }
+            return !canonical.hasPrefix("UC") && canonical.wholeMatch(of: /[A-Za-z0-9_-]{2,64}/) != nil
+        case "podcast":
+            guard opensIn == nil, canonical.lowercased().hasPrefix("https://"), canonical.unicodeScalars.count > 8 else { return false }
+            // `[^\s\u0000-\u001f\u007f-\u009f]+` after the scheme, and the
+            // address rule every synced address passes.
+            let hidden = canonical.unicodeScalars.contains {
+                $0.properties.isWhitespace || $0.value <= 0x1F || (0x7F...0x9F).contains($0.value)
+            }
+            return !hidden && SyncAddress.isWebAddress(canonical)
+        default:
+            return false
+        }
+    }
 }
 
 /// Synced text by the server's hidden-character rule (`hasNoHiddenCharacters`

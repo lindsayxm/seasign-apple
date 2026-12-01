@@ -191,7 +191,7 @@ enum SyncLedger {
     /// saves one before a row's first push is sent, so a row deleted while
     /// that push is out, or after a push whose answer was lost, is covered),
     /// or one whose ID any phone makes the same (a site, a saved article, a
-    /// starter list item). A row with a random ID that sync never touched
+    /// Listen link, a starter list item). A row with a random ID that sync never touched
     /// needs no tombstone: nothing else can hold it.
     static func recordDeletion(_ table: SyncTable, id: UUID, at date: Date, in context: ModelContext) {
         let rowID = SyncIDs.wire(id)
@@ -213,7 +213,8 @@ enum SyncLedger {
     /// IDs every phone gives the same thing.
     static func sharedID(_ table: SyncTable, _ id: UUID) -> Bool {
         switch table {
-        case .sites, .savedItems: true
+        // A Listen link's ID is the UUIDv5 of its canonical form (task 252).
+        case .sites, .savedItems, .listenLinks: true
         case .listItems: id == SyncIDs.goOutside || id == SyncIDs.concertTickets
         case .calendarLinks: false
         }

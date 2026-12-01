@@ -46,8 +46,13 @@ final class ListenModel {
     /// The longest link sent to resolve (the API's canonical cap).
     nonisolated static let maxLinkLength = 2048
 
-    /// Every link, oldest first.
+    /// The links in use, oldest first: the first `maxLinks` of `allLinks`.
+    /// Listen shows and reads only these.
     private(set) var links: [ListenEntry] = []
+    /// Every stored link, oldest first, for Settings (task 252): sync can
+    /// leave more than `maxLinks` (this phone's own beside an account's
+    /// twenty, as for sites); those past the first are not read.
+    private(set) var allLinks: [ListenEntry] = []
     /// The rows and statuses from the last answers.
     private(set) var state = ListenState()
     /// True while a refresh is in flight.
@@ -72,11 +77,22 @@ final class ListenModel {
         self.store = ListenStore(context: context)
         self.now = now
         loadLinks()
-        state = store.state()?.keeping(links: Set(links.map(\.id))) ?? ListenState()
+        state = store.state()?.keeping(links: Set(allLinks.map(\.id))) ?? ListenState()
     }
 
     var canAdd: Bool {
-        links.count < Self.maxLinks
+        allLinks.count < Self.maxLinks
+    }
+
+    /// Under a link Settings lists past the first `maxLinks` (task 252, in
+    /// the words of `FeedModel.notInUseNote`; wording for the user's
+    /// approval).
+    nonisolated static let notInUseNote = "Not in use: Listen reads the first 20 links. Remove a link to use this one."
+
+    /// False for a link past the first `maxLinks`: listed in Settings so it
+    /// can be removed, not read or shown on Listen.
+    func isInUse(_ id: UUID) -> Bool {
+        links.contains { $0.id == id }
     }
 
     func row(for id: UUID) -> ListenRow? {
@@ -125,7 +141,7 @@ final class ListenModel {
 
     private func apply(_ answer: [ListenAnswer.FeedRow?], sent ids: [UUID], at time: Date) {
         // A link removed while the request was in flight gets nothing.
-        let current = Set(links.map(\.id))
+        let current = Set(allLinks.map(\.id))
         var next = state
         for (index, id) in ids.enumerated() where current.contains(id) {
             switch answer.indices.contains(index) ? answer[index] : nil {
@@ -192,19 +208,34 @@ final class ListenModel {
         setState(next)
     }
 
-    /// Removes a link and its row at once.
+    /// Removes a link and its row at once. Sync pushes the removal (a
+    /// tombstone in the same save).
     func remove(id: UUID) {
-        guard store.delete(id: id) else { return }
+        guard store.delete(id: id, now: now()) else { return }
         loadLinks()
-        setState(state.keeping(links: Set(links.map(\.id))))
+        setState(state.keeping(links: Set(allLinks.map(\.id))))
         onRemoved?(id)
+    }
+
+    /// Sync changed the links in the store (task 252): read them again at
+    /// once, in the same main-actor turn as the save (no removed link is
+    /// held a moment longer), drop the rows of links no longer there, and
+    /// stop the episode of a link sync removed (`onRemoved`). The caller
+    /// then refreshes, so new links are read.
+    func reloadFromStore() {
+        guard !isFrozen else { return }
+        let before = Set(allLinks.map(\.id))
+        loadLinks()
+        let after = Set(allLinks.map(\.id))
+        setState(state.keeping(links: after))
+        for id in before.subtracting(after) { onRemoved?(id) }
     }
 
     /// Whether a link with this canonical form is already held (by its
     /// UUIDv5, and a feed address ignoring letter case).
     private func holds(kind: ListenKind, canonical: String) -> Bool {
         let id = ListenLink.id(canonical: canonical)
-        return links.contains { entry in
+        return allLinks.contains { entry in
             entry.id == id
                 || (kind == .podcast && entry.kind == .podcast
                     && entry.canonical.caseInsensitiveCompare(canonical) == .orderedSame)
@@ -224,7 +255,8 @@ final class ListenModel {
     }
 
     private func loadLinks() {
-        links = store.allLinks().map(ListenEntry.init)
+        allLinks = store.allLinks().map(ListenEntry.init)
+        links = Array(allLinks.prefix(Self.maxLinks))
     }
 
     private func setState(_ value: ListenState) {

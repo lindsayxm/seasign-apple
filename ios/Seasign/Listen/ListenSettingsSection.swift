@@ -4,7 +4,8 @@ import SwiftUI
 /// paste another, and the explanation of the two kinds (the user's approved
 /// wording, `ListenWords`). Behind the subscription like Sites: adding is
 /// `SettingsAction.addListenLink` (locked when read-only), Remove is
-/// `.removeListenLink` (usable when read-only). At most 20 links.
+/// `.removeListenLink` (usable when read-only). At most 20 links are added
+/// here; sync can leave more (task 252), listed with Remove and a note.
 ///
 /// Names come from YouTube and from feeds and are shown only verbatim;
 /// labels that include one are built as plain `String`s.
@@ -29,7 +30,9 @@ struct ListenSettingsSection: View {
         VStack(alignment: .leading, spacing: 12) {
             HUDSectionHeader(title: ListenWords.sectionTitle)
 
-            ForEach(model.links) { entry in
+            // Every stored link (task 252: sync can leave more than 20),
+            // each with Remove; one past the first 20 says it is not in use.
+            ForEach(model.allLinks) { entry in
                 row(entry, model: model)
             }
 
@@ -83,7 +86,9 @@ struct ListenSettingsSection: View {
                 .accessibilityLabel("Remove " + entry.name)
                 .settingsAction(.removeListenLink)
             }
-            if let line = Self.statusText(model.status(for: entry.id), title: model.row(for: entry.id)?.title) {
+            if !model.isInUse(entry.id) {
+                HUDNote(text: ListenModel.notInUseNote, warning: true)
+            } else if let line = Self.statusText(model.status(for: entry.id), title: model.row(for: entry.id)?.title) {
                 HUDNote(text: line, warning: model.status(for: entry.id)?.problem != nil)
             }
             HUDRule()

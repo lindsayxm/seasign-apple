@@ -43,7 +43,12 @@ import OpenAPIRuntime
 ///   `epoch` (task 241);
 /// - every push result carries the `updatedAt` the server holds after the
 ///   push (task 241 round 2): the time stored when applied (held to the
-///   server's clock), the stored one when stale, none for `limit_reached`.
+///   server's clock), the stored one when stale, none for `limit_reached`;
+/// - Listen links (task 249, phone side task 252): limit 20, the ID the
+///   UUIDv5 of `canonical`, the kind and canonical form checked by the
+///   phone's own `SyncListenShape` (pinned to the API's patterns in
+///   `SyncListenTests`), and podcast hosts in `refusedPodcastHosts` refused
+///   as the real server's `parseSafeUrl` would.
 ///
 /// WHERE IT MAY DIFFER FROM THE REAL SERVER. The hidden-character rule is
 /// the app's own Swift port (`SyncText.isClean`), pinned separately against
@@ -271,6 +276,7 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         case .sites: "/v1/sync/sites"
         case .savedItems: "/v1/sync/saved-items"
         case .listItems: "/v1/sync/list-items"
+        case .listenLinks: "/v1/sync/listen-links"
         }
     }
 
@@ -284,6 +290,8 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         case int(min: Int, max: Int)
         case word([String])
         case bool
+        /// `LISTEN_CANONICAL` and the address rule (task 249).
+        case listenCanonical
     }
 
     private struct Field {
@@ -326,7 +334,25 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             Field(name: "isDone", kind: .bool),
             Field(name: "createdAt", kind: .time),
         ], 500, nil),
+        // Task 249: the kind and canonical form must fit (`listenLinkFits`,
+        // checked in `valid`), opensIn may be left out.
+        "/v1/sync/listen-links": ([
+            Field(name: "kind", kind: .word(["youtube_channel", "youtube_playlist", "podcast"])),
+            Field(name: "canonical", kind: .listenCanonical),
+            Field(name: "opensIn", kind: .word(["youtube", "youtube_music"]), nullable: true, required: false),
+            Field(name: "name", kind: .text(min: 0, max: 240)),
+            Field(name: "createdAt", kind: .time),
+        ], 20, "canonical"),
     ]
+
+    /// Podcast feed hosts the real server refuses beyond the shape
+    /// (`parseSafeUrl`: private and local hosts, ports, YouTube's), for
+    /// tests: a canonical form on one of these is a 400.
+    var refusedPodcastHosts: Set<String> {
+        get { lock.withLock { refusedHosts } }
+        set { lock.withLock { refusedHosts = newValue } }
+    }
+    private var refusedHosts: Set<String> = ["localhost", "10.0.0.1", "www.youtube.com"]
 
     // MARK: ClientTransport
 
@@ -426,6 +452,14 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             }
             guard Self.check(value, field.kind) else { return false }
         }
+        if path == "/v1/sync/listen-links" {
+            // `listenLinkFits`: the canonical form is the shape its kind
+            // reads, and only a playlist says where it opens.
+            guard let kind = row["kind"] as? String, let canonical = row["canonical"] as? String else { return false }
+            let opensIn = row["opensIn"] as? String
+            guard SyncListenShape.fits(kind: kind, canonical: canonical, opensIn: opensIn) else { return false }
+            if kind == "podcast", let host = URL(string: canonical)?.host()?.lowercased(), refusedHosts.contains(host) { return false }
+        }
         if let from = spec.idFrom, let address = row[from] as? String {
             return id.lowercased() == SyncIDs.wire(SyncIDs.v5(address))
         }
@@ -455,6 +489,11 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             return words.contains(text)
         case .bool:
             return value is Bool && !isNumberNotBool(value)
+        case .listenCanonical:
+            guard let text = value as? String else { return false }
+            return SyncListenShape.fits(kind: "youtube_channel", canonical: text, opensIn: nil)
+                || SyncListenShape.fits(kind: "youtube_playlist", canonical: text, opensIn: nil)
+                || SyncListenShape.fits(kind: "podcast", canonical: text, opensIn: nil)
         }
     }
 

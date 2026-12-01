@@ -16,18 +16,22 @@ struct ListenStore {
     }
 
     /// Saves a new link. Returns false, with nothing stored, if it could not
-    /// be written.
+    /// be written. A deletion of the same link still waiting for sync is
+    /// dropped (task 252, as `FeedStore.insert`): the link is there again.
     func insert(_ link: ListenLink) -> Bool {
+        SyncLedger.forgetDeletion(.listenLinks, id: link.id, in: context)
         context.insert(link)
         return save()
     }
 
     /// Deletes the link with this ID. Returns false, with the link still
-    /// stored, if that could not be written. (No sync tombstone yet: Listen
-    /// is not synced until the later sync task.)
-    func delete(id: UUID) -> Bool {
+    /// stored, if that could not be written. The deletion is kept for sync
+    /// in the same save (`SyncLedger`, task 252): a Listen link's ID is the
+    /// same on every phone, so another phone or the server may hold it.
+    func delete(id: UUID, now: Date = Date()) -> Bool {
         let rows = allLinks().filter { $0.id == id }
         guard !rows.isEmpty else { return true }
+        SyncLedger.recordDeletion(.listenLinks, id: id, at: now, in: context)
         for row in rows { context.delete(row) }
         return save()
     }

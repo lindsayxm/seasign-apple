@@ -2,10 +2,10 @@ import Foundation
 import HTTPTypes
 import OpenAPIRuntime
 
-// The ten sync operations (`/v1/sync/*`, task 222) in the app's own types
-// (task 237). Rows travel as `SyncRow`: one shape for the four collections,
-// field names as the API's, so the engine and the tests' fake server need
-// one code path. Calendar links are credentials: no type here prints a
+// The twelve sync operations (`/v1/sync/*`, task 222; Listen links since
+// task 252) in the app's own types (task 237). Rows travel as `SyncRow`: one
+// shape for every collection, field names as the API's, so the engine and
+// the tests' fake server need one code path. Calendar links are credentials: no type here prints a
 // row's fields, and no failure carries anything from a request or answer.
 
 /// One field's value as it travels.
@@ -220,6 +220,18 @@ extension SeasignAPI: SyncTransport {
                 case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
                 default: return .failure(.unavailable)
                 }
+            case .listenLinks:
+                let output = try await client.getSyncListenLinks(query: .init(cursor: cursor, limit: limit))
+                switch output {
+                case .ok(let response):
+                    guard let body = try? response.body.json else { return .failure(.unavailable) }
+                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
+                case .badRequest: return .failure(.invalidRequest)
+                case .unauthorized: return .failure(.sessionEnded)
+                case .forbidden: return .failure(.subscriptionRequired)
+                case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
+                default: return .failure(.unavailable)
+                }
             }
         } catch {
             return .failure(Self.failure(error))
@@ -290,6 +302,23 @@ extension SeasignAPI: SyncTransport {
                         )
                 })
                 return try await client.postSyncListItems(body: .json(body)).syncOutcomes
+            case .listenLinks:
+                let body = Components.Schemas.SyncListenLinkPush(rows: rows.map { row in
+                    row.deleted
+                        ? .init(id: row.id, updatedAt: row.updatedAt, deleted: true)
+                        : .init(
+                            id: row.id,
+                            updatedAt: row.updatedAt,
+                            kind: row.fields["kind"]?.text.flatMap(Components.Schemas.SyncListenLinkChange.kindPayload.init(rawValue:)),
+                            canonical: row.fields["canonical"]?.text,
+                            // nil (not a playlist's) is left out: the server
+                            // reads a missing opensIn as none.
+                            opensIn: row.fields["opensIn"]?.text,
+                            name: row.fields["name"]?.text,
+                            createdAt: row.fields["createdAt"]?.int
+                        )
+                })
+                return try await client.postSyncListenLinks(body: .json(body)).syncOutcomes
             }
         } catch {
             return .failure(Self.failure(error))
@@ -408,6 +437,16 @@ extension SeasignAPI: SyncTransport {
         ])
     }
 
+    private static func row(_ page: Components.Schemas.SyncListenLink) -> SyncRow {
+        SyncRow(id: page.id, updatedAt: page.updatedAt, deleted: page.deleted, fields: [
+            "kind": page.kind.map(SyncValue.text) ?? .null,
+            "canonical": page.canonical.map(SyncValue.text) ?? .null,
+            "opensIn": page.opensIn.map(SyncValue.text) ?? .null,
+            "name": page.name.map(SyncValue.text) ?? .null,
+            "createdAt": page.createdAt.map(SyncValue.int) ?? .null,
+        ])
+    }
+
     private static func row(_ page: Components.Schemas.SyncListItem) -> SyncRow {
         SyncRow(id: page.id, updatedAt: page.updatedAt, deleted: page.deleted, fields: [
             "kind": page.kind.map(SyncValue.text) ?? .null,
@@ -418,7 +457,7 @@ extension SeasignAPI: SyncTransport {
     }
 }
 
-/// The four push operations' outputs, read the same way.
+/// The five push operations' outputs, read the same way.
 private func syncPushOutcomes(_ answer: Components.Schemas.SyncPushAnswer?) -> Result<[String: SyncPushed], SyncFailure> {
     guard let answer else { return .failure(.unavailable) }
     var out: [String: SyncPushed] = [:]
@@ -473,6 +512,19 @@ extension Operations.postSyncSavedItems.Output {
 }
 
 extension Operations.postSyncListItems.Output {
+    fileprivate var syncOutcomes: Result<[String: SyncPushed], SyncFailure> {
+        switch self {
+        case .ok(let response): syncPushOutcomes(try? response.body.json)
+        case .badRequest: .failure(.invalidRequest)
+        case .unauthorized: .failure(.sessionEnded)
+        case .forbidden: .failure(.subscriptionRequired)
+        case .tooManyRequests(let response): .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
+        default: .failure(.unavailable)
+        }
+    }
+}
+
+extension Operations.postSyncListenLinks.Output {
     fileprivate var syncOutcomes: Result<[String: SyncPushed], SyncFailure> {
         switch self {
         case .ok(let response): syncPushOutcomes(try? response.body.json)

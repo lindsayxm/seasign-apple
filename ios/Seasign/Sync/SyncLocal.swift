@@ -33,6 +33,8 @@ struct SyncLocal {
             for row in fetch(SavedItem.self) { out[SyncIDs.wire(row.id)] = time(row.updatedAt) }
         case .listItems:
             for row in fetch(ListItem.self) { out[SyncIDs.wire(row.id)] = time(row.updatedAt) }
+        case .listenLinks:
+            for row in fetch(ListenLink.self) { out[SyncIDs.wire(row.id)] = time(row.updatedAt) }
         }
         return out
     }
@@ -45,6 +47,7 @@ struct SyncLocal {
         case .sites: return site(uuid).map { time($0.updatedAt ?? $0.createdAt) }
         case .savedItems: return saved(uuid).map { time($0.updatedAt) }
         case .listItems: return item(uuid).map { time($0.updatedAt) }
+        case .listenLinks: return listen(uuid).map { time($0.updatedAt) }
         }
     }
 
@@ -60,7 +63,11 @@ struct SyncLocal {
     /// is trimmed in the copy at whole characters to its cap instead
     /// (`SyncLocal.siteText`, task 241 item (c)); the person's own text
     /// (notes, list titles, calendar names, categories, interests) is never
-    /// cut.
+    /// cut. A Listen link's name is third-party text (resolve's answer, or a
+    /// starter's), trimmed the same way (task 252); a kind this build does
+    /// not know, an ID not the UUIDv5 of the canonical form, or a canonical
+    /// form not the shape its kind reads (`SyncListenShape`) makes it
+    /// `.invalid`.
     func outgoing(_ table: SyncTable, id: String) -> SyncOutgoing {
         guard let uuid = UUID(uuidString: id) else { return .invalid }
         var invalid = false
@@ -125,6 +132,22 @@ struct SyncLocal {
                 "isDone": .bool(row.isDone),
                 "createdAt": .int(time(row.createdAt)),
             ]))
+        case .listenLinks:
+            // The stored kind itself, never `ListenLink.kind`'s fallback.
+            // `opensIn` always travels (null unless a playlist's), so the
+            // pulled echo compares equal (`matches`).
+            guard let row = listen(uuid), let kind = ListenKind(rawValue: row.kindRaw),
+                  row.id == SyncIDs.listen(canonical: row.canonical)
+            else { return .invalid }
+            let opensIn = kind == .youtubePlaylist ? row.opensInRaw.flatMap(ListenOpensIn.init(rawValue:))?.rawValue : nil
+            guard SyncListenShape.fits(kind: kind.rawValue, canonical: row.canonical, opensIn: opensIn) else { return .invalid }
+            return result(SyncRow(id: id, updatedAt: time(row.updatedAt), fields: [
+                "kind": .text(kind.rawValue),
+                "canonical": .text(row.canonical),
+                "opensIn": opensIn.map(SyncValue.text) ?? .null,
+                "name": .text(siteText(row.name, SyncCaps.listenName)),
+                "createdAt": .int(time(row.createdAt)),
+            ]))
         }
     }
 
@@ -155,6 +178,7 @@ struct SyncLocal {
         case .sites: if let row = site(uuid), row.updatedAt != date { row.updatedAt = date }
         case .savedItems: if let row = saved(uuid), row.updatedAt != date { row.updatedAt = date }
         case .listItems: if let row = item(uuid), row.updatedAt != date { row.updatedAt = date }
+        case .listenLinks: if let row = listen(uuid), row.updatedAt != date { row.updatedAt = date }
         }
     }
 
@@ -265,6 +289,22 @@ struct SyncLocal {
                 item.updatedAt = updated
                 context.insert(item)
             }
+        case .listenLinks:
+            guard let kind = fields["kind"]?.text.flatMap(ListenKind.init(rawValue:)), let canonical = fields["canonical"]?.text,
+                  let name = fields["name"]?.text, let created = fields["createdAt"]?.int,
+                  uuid == SyncIDs.listen(canonical: canonical)
+            else { return false }
+            let opensIn = kind == .youtubePlaylist ? fields["opensIn"]?.text.flatMap(ListenOpensIn.init(rawValue:)) : nil
+            if let local = listen(uuid) {
+                if local.kindRaw != kind.rawValue { local.kindRaw = kind.rawValue }
+                if local.canonical != canonical { local.canonical = canonical }
+                if local.opensInRaw != opensIn?.rawValue { local.opensInRaw = opensIn?.rawValue }
+                if local.name != name { local.name = typed(local.name, name, cap: SyncCaps.listenName) }
+                local.createdAt = SyncTime.date(created)
+                local.updatedAt = updated
+            } else {
+                context.insert(ListenLink(kind: kind, canonical: canonical, opensIn: opensIn, name: name, createdAt: SyncTime.date(created), updatedAt: updated))
+            }
         }
         return true
     }
@@ -295,6 +335,7 @@ struct SyncLocal {
         case .sites: if let row = site(uuid) { context.delete(row) }
         case .savedItems: if let row = saved(uuid) { context.delete(row) }
         case .listItems: if let row = item(uuid) { context.delete(row) }
+        case .listenLinks: if let row = listen(uuid) { context.delete(row) }
         }
     }
 
@@ -430,6 +471,10 @@ struct SyncLocal {
 
     private func item(_ id: UUID) -> ListItem? {
         first(FetchDescriptor<ListItem>(predicate: #Predicate { $0.id == id }))
+    }
+
+    private func listen(_ id: UUID) -> ListenLink? {
+        first(FetchDescriptor<ListenLink>(predicate: #Predicate { $0.id == id }))
     }
 
     private func first<T: PersistentModel>(_ descriptor: FetchDescriptor<T>) -> T? {

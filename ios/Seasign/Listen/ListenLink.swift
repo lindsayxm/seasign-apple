@@ -21,9 +21,10 @@ enum ListenOpensIn: String, Codable, Sendable {
 
 /// A YouTube channel, a YouTube (Music) playlist or a podcast feed the person
 /// added in Settings › Listen (task 250, plan `plans/2026-11-30-listen.md`).
-/// Lives in the user store. Not synced yet: the fields are the ones the
-/// sync collection `/v1/sync/listen-links` carries (task 249), so the later
-/// sync task adds no column.
+/// Lives in the user store. Synced through `/v1/sync/listen-links` (task
+/// 252, the API's task 249) like a followed site: `SyncLocal` pushes kind,
+/// canonical form, opensIn (playlists only) and the name (trimmed in the
+/// pushed copy); a removal leaves a tombstone (`ListenStore.delete`).
 ///
 /// `name` is resolve's answer (the channel's name, the playlist owner's or
 /// the podcast's title; a starter row's is the user's own wording) and is
@@ -45,7 +46,8 @@ final class ListenLink {
     /// The name shown before " - " on the row.
     var name: String
     var createdAt: Date
-    /// When it was added or last changed, for sync's merge rule later.
+    /// When it was added or last changed (sync's merge rule; a starter's
+    /// is `SyncTime.starter`).
     var updatedAt: Date
 
     var kind: ListenKind {

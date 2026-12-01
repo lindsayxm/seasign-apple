@@ -49,7 +49,7 @@ struct SyncChanges: Equatable, Sendable {
 }
 
 /// Syncs the phone's settings, calendar links, followed sites, saved
-/// articles and Do/Get items with the server (task 237; the server's contract
+/// articles, Do/Get items and Listen links (task 252) with the server (task 237; the server's contract
 /// is the task 222 and 233 entries in `memory/architecture.md`).
 ///
 /// WHEN IT RUNS. Only while `permit` is `.allowed` and the app is in the
@@ -77,7 +77,7 @@ struct SyncChanges: Equatable, Sendable {
 /// most 100 rows and about 60 KB per push), then, when the server applied
 /// any of it, pull once more, so the stored cursor passes this phone's own
 /// pushes (a server restore in between is then seen as a reset). So a quiet
-/// cycle is 5 requests. A cycle started by a change made here covers only
+/// cycle is 6 requests. A cycle started by a change made here covers only
 /// what has something to push (usually 3 requests: pull, push, pull). Requests are paced:
 /// after `unpacedRequests` in a cycle, `pace` apart; a cycle sends at most
 /// `maxRequestsPerCycle`, except the further pages of a pull under way,
@@ -1664,6 +1664,8 @@ enum SyncWords {
         case .sites: "Your account holds up to 50 sites, so some on this iPhone aren't synced."
         case .savedItems: "Your account holds up to 1,000 saved articles, so some on this iPhone aren't synced."
         case .listItems: "Your account holds up to 500 list items, so some on this iPhone aren't synced."
+        // Task 252, wording for the user's approval.
+        case .listenLinks: "Your account holds up to 20 Listen links, so some on this iPhone aren't synced."
         }
     }
 
@@ -1686,6 +1688,12 @@ enum SyncWords {
         case .listItems:
             return one ? "1 list item is too long to sync. Shorten it to sync it."
                 : "\(count) list items are too long to sync. Shorten them to sync them."
+        case .listenLinks:
+            // Never shown: a Listen link's only text is its name, which is
+            // trimmed in the pushed copy, never held (task 252). Wording for
+            // the user's approval all the same.
+            return one ? "1 Listen link can't be synced. It stays on this iPhone."
+                : "\(count) Listen links can't be synced. They stay on this iPhone."
         }
     }
 

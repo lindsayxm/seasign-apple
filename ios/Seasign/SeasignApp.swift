@@ -224,7 +224,7 @@ struct SeasignApp: App {
                 account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
                 sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
                 wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
-                    today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai
+                    today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai, listen: listen.model
                 ))
             }
             RemotePushRelay.shared.attach(google)
@@ -243,7 +243,7 @@ struct SeasignApp: App {
             let account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
             let sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
             wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
-                today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai
+                today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai, listen: listen.model
             ))
             RemotePushRelay.shared.attach(liveGoogle)
             return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account, sync, listen)
@@ -312,6 +312,10 @@ struct SeasignApp: App {
         /// Reads the AI mode and interests again after a pull took them
         /// (task 247); nothing else.
         var ai: AISearchModel? = nil
+        /// The Listen links (task 252): read again after a pull changed
+        /// them, then refreshed. A `-debugListen` sample is frozen and
+        /// ignores both.
+        var listen: ListenModel? = nil
     }
 
     /// Sync (task 237) follows the REAL subscription (never the gate's debug
@@ -367,6 +371,10 @@ struct SeasignApp: App {
             }
             // Memory only: no search, no refresh.
             if changes.ai { models.ai?.reloadFromStore() }
+            if changes.tables.contains(.listenLinks), let listen = models.listen {
+                listen.reloadFromStore()
+                Task { await listen.refresh() }
+            }
         }
     }
 

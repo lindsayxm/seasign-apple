@@ -243,6 +243,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(server.live(.sites).count == 4)
         #expect(server.live(.savedItems).count == 1)
         #expect(server.live(.calendarLinks).count == 1)
+        // The three Listen starters (task 252).
+        #expect(server.live(.listenLinks).count == 3)
         // A links-mode site goes with feedUrl null (`SyncExplicitNulls`).
         #expect(server.live(.sites)[SyncIDs.wire(SyncIDs.site(url: "https://lakes.example.com/"))]?.values["feedUrl"] is NSNull)
         // Starters carry the untouched time and fixed IDs.
@@ -256,7 +258,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         server.clearRequests()
         await phone.sync()
         #expect(server.requests.allSatisfy { $0.method == .get })
-        #expect(server.requests.count == 5)
+        // Settings and five collections (Listen links since task 252).
+        #expect(server.requests.count == 6)
     }
 
     // Two phones
