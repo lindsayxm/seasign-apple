@@ -6,9 +6,9 @@ The user's request (2026-12-01): "Let's go back to requiring the user to add the
 
 | | before | now |
 |---|---|---|
-| Price | two subscriptions (2.99, 5.99 with AI search) | none. No in-app purchase, no paywall. Everything in Settings is open to everyone |
-| AI search | Seasign's Claude key on the server, 5.99 tier, one search per account per UTC day | the person's own key, Anthropic or OpenAI, kept in the iPhone's Keychain, sent per request in `X-LLM-Key`; the phone's cap slider is back; no account needed |
-| Accounts and sync | only after a purchase; sync needs an active subscription | free: Sign in with Apple from Settings, sync needs only a session. Limits per account unchanged (10 calendar links, 50 sites, 500 list items, 1000 saved items, 20 Listen links) |
+| Price | two subscriptions (2.99, 5.99 with AI search) | none. No in-app purchase, no paywall. Everything in Settings is open to anyone with a (free) account; the zip code needs none |
+| AI search | Seasign's Claude key on the server, 5.99 tier, one search per account per UTC day | the person's own key, Anthropic or OpenAI, kept in the iPhone's Keychain, sent per request in `X-LLM-Key`; the phone's cap is back. The server needs no account for a search; the phone sends one only while signed in (see the section added later) |
+| Accounts and sync | only after a purchase; sync needs an active subscription | free: Sign in with Apple, offered on first open and wherever a signed-out person tries to change settings (see the section added later); sync needs only a session. Limits per account unchanged (10 calendar links, 50 sites, 500 list items, 1000 saved items, 20 Listen links) |
 | Morning refresh | sites of accounts with an active subscription | sites of any account, still at most 12 sites a run, never AI |
 
 ## The hard rule, replaced
