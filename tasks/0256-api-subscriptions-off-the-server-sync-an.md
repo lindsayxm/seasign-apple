@@ -1,11 +1,11 @@
 ---
 id: 256
 title: API: subscriptions off the server; sync and the morning refresh need only an account
-status: in-progress
+status: review
 owner: implementer-3
 depends_on: [255]
 created: 2026-12-01T14:28:30Z
-updated: 2026-12-01T15:04:52Z
+updated: 2026-12-01T15:21:25Z
 ---
 
 ## Goal
@@ -36,3 +36,6 @@ Follow plans/2026-12-01-free-app-own-ai-key.md, API item 2. The app is free: del
 
 - 2026-12-01T14:28:30Z [li] created (todo)
 - 2026-12-01T15:04:52Z [implementer-3] status: todo → in-progress — claimed by implementer-3
+- 2026-12-01T15:19:22Z [implementer-3] Deleted src/lib/{appstore,apple-recheck,renewal-recheck,entitlements}.ts, src/routes/{subscription,apple-notifications}.ts and test/{subscription,apple-notifications,entitlements}.test.ts after a search showed no other users (signEs256Jwt/pemBytes stay in apns.ts for APNs and Apple revocation). Sync gate is requireSession alone; DELETE /v1/account drops subscriptionMayRenew and the entitlements read (its pre-batch read is now one .first() statement), USER_TABLES unchanged. Morning refresh: followedSitesPage (no entitlement join, no clock arg), clearExpiredUseMarks and its scheduled call deleted. wrangler.jsonc: removed RATE_LIMIT_SUBSCRIPTION 19009, RATE_LIMIT_APPLE_SUBSCRIPTION 19011, RATE_LIMIT_APPLE_CHECKS 19012, RATE_LIMIT_APPLE_USER 19013; kept RATE_LIMIT_APPLE_NOTIFY (Sign in with Apple notifications); cron comment reworded; worker-configuration.d.ts regenerated with npm run cf-typegen (only those 4 lines and the hash changed). The three In-App Purchase secret names removed from env.d.ts and the example environment file (edited with the Edit tool).
+- 2026-12-01T15:19:22Z [implementer-3] Tests: sync-world/discover-world no longer set App Store secrets or a per-user limiter; account() in sync-world writes no entitlement row; stubApple became stubOutbound (any outbound request is a problem). New test/no-subscriptions.test.ts: removed paths 404 with and without a session; SIWA route still mounted; no removed binding or secret left. sync.test.ts gate: session-only, a D1 that throws on any entitlements query still syncs, old rows of any state change nothing. Morning refresh: every account's sites (bounds test uses accounts with no row, cap 12), import test now only site-reader.ts. drizzle-kit generate: no schema changes. npx tsc --noEmit OK; npm test 35 files, 2309 tests passed.
+- 2026-12-01T15:21:25Z [implementer-3] status: in-progress → review
