@@ -135,8 +135,10 @@ struct TodayView: View {
         // pasted-link events (5 minutes, `EventsModel.refreshInterval`)
         // have gone stale. These scheduled checks never send `fresh`, so
         // the API may answer events from its 5-minute cache. The loop stops
-        // while another page shows and starts again, checking at once, when
-        // Today comes back (`TodayActivity.refreshLoopRuns`).
+        // while another page shows or the app is not active (a podcast may
+        // keep it alive in the background, task 252) and starts again,
+        // checking at once, when Today comes back
+        // (`TodayActivity.refreshLoopRuns`).
         .task(id: activity.refreshLoopRuns) {
             guard activity.refreshLoopRuns else { return }
             while !Task.isCancelled {

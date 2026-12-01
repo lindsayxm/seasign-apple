@@ -153,39 +153,42 @@ final class SystemListenAudioOutput: ListenAudioOutput {
 /// a podcast plays with the ring switch on silent and the screen locked
 /// (the `audio` background mode, approved by the user on 2026-11-30).
 ///
-/// The calls run on one serial queue, never the main thread: on the main
+/// The calls run on `AudioSessionQueue`, never the main thread: on the main
 /// thread `setCategory` and `setActive` logged an "AVAudioSession Hang Risk"
 /// runtime issue on every play, resume and stop (task 250's live check).
-/// One queue keeps a stop's deactivation after the activation before it.
+/// The queue is the one the microphone and the reading aloud use too (task
+/// 252), so a stop's deactivation runs after the activation before it, and
+/// an activation still queued when the microphone starts runs before the
+/// microphone's `setCategory(.record)`, never after it.
 @MainActor
 final class SystemListenAudioSession: ListenAudioSession {
-    private nonisolated static let queue = DispatchQueue(label: "technology.artisan.seasign.listen-session", qos: .userInitiated)
+    private let calls: any AudioSessionCalls
+
+    init(calls: any AudioSessionCalls = SystemAudioSessionCalls()) {
+        self.calls = calls
+    }
 
     func activate(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
-        Self.queue.async(execute: Self.activation(done))
+        AudioSessionQueue.enqueue(Self.activation(calls, done))
     }
 
     func deactivate() {
-        Self.queue.async(execute: Self.deactivation())
+        let calls = calls
+        AudioSessionQueue.enqueue { try? calls.setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
-    private nonisolated static func activation(_ done: @escaping @MainActor @Sendable (Bool) -> Void) -> @Sendable () -> Void {
+    private nonisolated static func activation(_ calls: any AudioSessionCalls, _ done: @escaping @MainActor @Sendable (Bool) -> Void) -> @Sendable () -> Void {
         {
-            let session = AVAudioSession.sharedInstance()
             var isOn = true
             do {
-                try session.setCategory(.playback, mode: .spokenAudio, options: [])
-                try session.setActive(true)
+                try calls.setCategory(.playback, mode: .spokenAudio, options: [])
+                try calls.setActive(true, options: [])
             } catch {
                 isOn = false
             }
             let answer = isOn
             Task { @MainActor in done(answer) }
         }
-    }
-
-    private nonisolated static func deactivation() -> @Sendable () -> Void {
-        { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 }
 

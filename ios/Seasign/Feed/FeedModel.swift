@@ -99,6 +99,12 @@ final class FeedModel {
 
     @ObservationIgnored private let api: SeasignAPI
     @ObservationIgnored private let store: FeedStore
+    /// The store's container, kept alive as long as this model (task 252
+    /// item 6): a refresh in flight (one sync's `onApplied` starts, say)
+    /// reads and writes the store after its await; had the container gone
+    /// meanwhile (a test's in-memory one, at the test's end), SwiftData
+    /// destroys the models still held and the next read of one traps.
+    @ObservationIgnored private let container: ModelContainer
     @ObservationIgnored private let now: @Sendable () -> Date
     /// Set for the DEBUG sample: nothing is fetched.
     @ObservationIgnored private var isFrozen = false
@@ -110,6 +116,7 @@ final class FeedModel {
     ) {
         self.api = api
         self.store = FeedStore(context: context)
+        self.container = context.container
         self.now = now
         loadSites()
         let followed = Set(sites.map(\.id))

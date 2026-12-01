@@ -52,6 +52,10 @@ final class FakeListener: SpeechListening {
     private(set) var starts: [[String]] = []
     private(set) var finishes = 0
     private(set) var stops = 0
+    /// Task 252: `start` waits for `releaseStart()`, as the real one waits
+    /// for the record session to be on.
+    var holdsStart = false
+    private var heldStart: CheckedContinuation<Void, Never>?
     private var continuation: AsyncStream<SpeechEvent>.Continuation?
     private var latest = ""
 
@@ -63,6 +67,17 @@ final class FakeListener: SpeechListening {
         continuation != nil
     }
 
+    /// A start is waiting for `releaseStart()`.
+    var isStarting: Bool {
+        heldStart != nil
+    }
+
+    func releaseStart() {
+        let held = heldStart
+        heldStart = nil
+        held?.resume()
+    }
+
     func availability() -> SpeechAvailability { current }
 
     func requestPermission() async -> SpeechAvailability {
@@ -72,7 +87,8 @@ final class FakeListener: SpeechListening {
         return current
     }
 
-    func start(contextualStrings: [String]) throws -> AsyncStream<SpeechEvent> {
+    func start(contextualStrings: [String]) async throws -> AsyncStream<SpeechEvent> {
+        if holdsStart { await withCheckedContinuation { heldStart = $0 } }
         if failsToStart { throw SpeechFailure.unavailable }
         starts.append(contextualStrings)
         log.entries.append("listen")
@@ -400,6 +416,25 @@ final class FakeSpeaker: SpeechSpeaking {
         #expect(rig.listener.stops >= 1)
         #expect(rig.adder.line == said)
         voice.interrupt()
+    }
+
+    /// Task 252: starting now awaits the record session. A stop (a tap, the
+    /// app leaving) while it starts leaves nothing on: when the start
+    /// answers, the stopped run turns the microphone off again and shows
+    /// nothing as listening.
+    @Test func aStopWhileTheMicrophoneStartsLeavesItOff() async throws {
+        let rig = try await rig()
+        rig.listener.holdsStart = true
+        rig.voice.micTapped()
+        #expect(await eventually { rig.listener.isStarting })
+        rig.voice.interrupt()
+        #expect(rig.voice.phase == .idle)
+        let stopsBefore = rig.listener.stops
+        rig.listener.releaseStart()
+        #expect(await eventually { rig.listener.stops > stopsBefore })
+        #expect(!rig.listener.isListening)
+        #expect(rig.voice.phase == .idle)
+        #expect(!rig.voice.isListening)
     }
 
     @Test func aSecondTapOnTheMicEndsListening() async throws {

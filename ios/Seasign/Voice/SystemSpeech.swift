@@ -4,6 +4,8 @@ import Speech
 
 // The real recognizer and speaker for `VoiceEntryModel` (task 172). Kept
 // thin: everything that decides anything is in the model and tested there.
+// Their audio session calls run on `AudioSessionQueue`, off the main thread
+// and in one order with the podcast player's (task 252).
 // The Simulator cannot exercise either reliably; they are checked by the
 // user on a phone.
 //
@@ -14,10 +16,52 @@ import Speech
 // stream's continuation and the request, whose `append` Apple's own sample
 // calls from the tap.
 
+/// The audio session as the microphone uses it (task 252), behind a
+/// protocol so its clean-up and order are tested without sound.
+@MainActor
+protocol ListenerAudio: AnyObject {
+    /// The record category (measurement mode), on; answers once it is, on
+    /// `AudioSessionQueue` after every session call asked before it (a
+    /// podcast's activation included). Throws when it could not be turned on.
+    func activateRecord() async throws
+    /// The session off, other audio told it can resume; queued after every
+    /// session call asked before it.
+    func deactivate()
+}
+
+@MainActor
+final class SystemListenerAudio: ListenerAudio {
+    private let calls: any AudioSessionCalls
+
+    init(calls: any AudioSessionCalls = SystemAudioSessionCalls()) {
+        self.calls = calls
+    }
+
+    func activateRecord() async throws {
+        let calls = calls
+        let isOn = await AudioSessionQueue.run {
+            do {
+                try calls.setCategory(.record, mode: .measurement, options: [])
+                try calls.setActive(true, options: .notifyOthersOnDeactivation)
+                return true
+            } catch {
+                return false
+            }
+        }
+        if !isOn { throw SpeechFailure.unavailable }
+    }
+
+    func deactivate() {
+        let calls = calls
+        AudioSessionQueue.enqueue { try? calls.setActive(false, options: .notifyOthersOnDeactivation) }
+    }
+}
+
 /// English (US) speech recognised on the phone only.
 @MainActor
 final class SystemSpeechListener: SpeechListening {
     private let locale = Locale(identifier: "en-US")
+    private let audio: any ListenerAudio
     /// Kept while a task runs, as Apple's samples keep theirs.
     private var recognizer: SFSpeechRecognizer?
     private var engine: AVAudioEngine?
@@ -25,9 +69,17 @@ final class SystemSpeechListener: SpeechListening {
     private var task: SFSpeechRecognitionTask?
     private var continuation: AsyncStream<SpeechEvent>.Continuation?
     private var observers: [NSObjectProtocol] = []
+    /// True from the moment the record session is asked for until it is
+    /// given back: a `stop()` while the activation is still queued gives it
+    /// back right behind it (task 252).
     private var sessionActive = false
+    /// Bumped by every `start` and `stop()`: a start whose session answers
+    /// after a newer start or a stop does not go on.
+    private var attempt = 0
 
-    init() {}
+    init(audio: any ListenerAudio = SystemListenerAudio()) {
+        self.audio = audio
+    }
 
     func availability() -> SpeechAvailability {
         // On-device recognition first, before any prompt: `requiresOnDeviceRecognition`
@@ -71,21 +123,30 @@ final class SystemSpeechListener: SpeechListening {
         }
     }
 
-    func start(contextualStrings: [String]) throws -> AsyncStream<SpeechEvent> {
+    func start(contextualStrings: [String]) async throws -> AsyncStream<SpeechEvent> {
         stop()
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.supportsOnDeviceRecognition,
               recognizer.isAvailable
         else { throw SpeechFailure.unavailable }
 
-        let session = AVAudioSession.sharedInstance()
+        // The record session first, off the main thread (task 252: the same
+        // Hang Risk the podcast player logged), and the microphone only once
+        // it is on. Marked as asked before it is queued, so a `stop()` while
+        // it is queued gives it back right behind it.
+        attempt += 1
+        let mine = attempt
+        sessionActive = true
         do {
-            try session.setCategory(.record, mode: .measurement, options: [])
-            try session.setActive(true, options: .notifyOthersOnDeactivation)
-            sessionActive = true
+            try await audio.activateRecord()
         } catch {
-            releaseSession()
+            // Nothing was turned on: nothing to give back (as before). A
+            // stop or a newer start meanwhile already settled the session.
+            if mine == attempt { sessionActive = false }
             throw SpeechFailure.unavailable
         }
+        // Stopped, or started again, while the session was being turned on:
+        // that `stop()` gave it back; this start goes no further.
+        guard mine == attempt else { throw SpeechFailure.unavailable }
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
@@ -128,6 +189,7 @@ final class SystemSpeechListener: SpeechListening {
     }
 
     func stop() {
+        attempt += 1
         stopCapture()
         request?.endAudio()
         task?.cancel()
@@ -151,7 +213,7 @@ final class SystemSpeechListener: SpeechListening {
         observers = []
         guard sessionActive else { return }
         sessionActive = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        audio.deactivate()
     }
 
     private func observeInterruptions(_ continuation: AsyncStream<SpeechEvent>.Continuation) {
@@ -223,9 +285,11 @@ extension SpeechFailure {
 @MainActor
 protocol SpeakerAudio: AnyObject {
     /// The playback category (the ring switch does not silence it), other
-    /// audio ducked, and the session on.
-    func activatePlayback() throws
-    /// The session off, other audio told it can resume.
+    /// audio ducked, and the session on; answers once it is (task 252: on
+    /// `AudioSessionQueue`, after every session call asked before it).
+    func activatePlayback() async throws
+    /// The session off, other audio told it can resume; queued after every
+    /// session call asked before it.
     func deactivate()
 }
 
@@ -243,14 +307,29 @@ extension AVSpeechSynthesizer: SpeechSynthesizing {}
 
 @MainActor
 final class SystemSpeakerAudio: SpeakerAudio {
-    func activatePlayback() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try session.setActive(true)
+    private let calls: any AudioSessionCalls
+
+    init(calls: any AudioSessionCalls = SystemAudioSessionCalls()) {
+        self.calls = calls
+    }
+
+    func activatePlayback() async throws {
+        let calls = calls
+        let isOn = await AudioSessionQueue.run {
+            do {
+                try calls.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                try calls.setActive(true, options: [])
+                return true
+            } catch {
+                return false
+            }
+        }
+        if !isOn { throw SpeechFailure.unavailable }
     }
 
     func deactivate() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let calls = calls
+        AudioSessionQueue.enqueue { try? calls.setActive(false, options: .notifyOthersOnDeactivation) }
     }
 }
 
@@ -277,13 +356,20 @@ final class SystemSpeechSpeaker: SpeechSpeaking {
         stop()
         current += 1
         let reading = current
+        // Marked as asked before the activation is queued (task 252), so a
+        // `stop()` while it is queued gives the session back right behind it.
+        sessionActive = true
         do {
-            try audio.activatePlayback()
-            sessionActive = true
+            try await audio.activatePlayback()
         } catch {
-            release()
+            // Nothing was turned on: nothing to give back (as before).
+            guard reading == current else { return .stopped }
+            sessionActive = false
             return .failed
         }
+        // Stopped or replaced while the session was being turned on: that
+        // `stop()` gave it back, and a newer run may have it now.
+        guard reading == current else { return .stopped }
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = VoiceChoice.voice(for: voiceIdentifier)
         // Bounded: if neither callback comes (no output route, say), the

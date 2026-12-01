@@ -113,6 +113,20 @@ import Testing
         #expect(!tabs.today(coverOpen: false, appActive: true).pollsGoogle(canPoll: false))
     }
 
+    /// Task 252: with the audio background mode the app stays alive while a
+    /// podcast plays; Today's minute loop stops whenever the app is not
+    /// active (in the background, or inactive), under a cover too, and runs
+    /// again once it is.
+    @Test func theMinuteLoopStopsWhenTheAppIsNotActive() {
+        let tabs = MainTabs()
+        #expect(tabs.today(coverOpen: false, appActive: true).refreshLoopRuns)
+        #expect(!tabs.today(coverOpen: false, appActive: false).refreshLoopRuns)
+        #expect(!tabs.today(coverOpen: true, appActive: false).refreshLoopRuns)
+        #expect(tabs.today(coverOpen: true, appActive: true).refreshLoopRuns)
+        tabs.select(.listen)
+        #expect(!tabs.today(coverOpen: false, appActive: false).refreshLoopRuns)
+    }
+
     @Test func theClockTicksEveryTwentySecondsAndStopsWhenPaused() {
         let start = Date(timeIntervalSinceReferenceDate: 1000)
         let running = Array(TodayClockSchedule(paused: false).entries(from: start, mode: .normal).prefix(3))

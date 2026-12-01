@@ -56,8 +56,11 @@ protocol SpeechListening: AnyObject {
     /// here, and only here), then answers as `availability()`.
     func requestPermission() async -> SpeechAvailability
     /// Starts listening (on the phone only). Events arrive until a final
-    /// result or a failure; throws when listening cannot start.
-    func start(contextualStrings: [String]) throws -> AsyncStream<SpeechEvent>
+    /// result or a failure; throws when listening cannot start, or when
+    /// `stop()` or another start came while it was starting. Async since
+    /// task 252: the record session is turned on off the main thread first,
+    /// and the microphone only once it is on.
+    func start(contextualStrings: [String]) async throws -> AsyncStream<SpeechEvent>
     /// No more audio: the final result follows.
     func finish()
     /// Stops at once, drops any result and releases the microphone and

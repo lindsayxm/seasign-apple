@@ -25,6 +25,7 @@ struct SheetScaffold<Content: View>: View {
                     }
                     HUDRule(accent: true)
                     content
+                        .environment(\.sheetScroll, proxy)
                 }
                 .padding(.horizontal, 35)
                 .padding(.top, 24)
@@ -48,6 +49,13 @@ struct SheetScaffold<Content: View>: View {
         .statusBarCover(Palette.hudPlate)
         .preferredColorScheme(.dark)
     }
+}
+
+extension EnvironmentValues {
+    /// The page's scroll view, for a section that brings its own controls
+    /// above the keyboard (`ListenSettingsSection`, task 252). Nil outside
+    /// a `SheetScaffold`.
+    @Entry var sheetScroll: ScrollViewProxy? = nil
 }
 
 extension View {

@@ -12,6 +12,7 @@ import SwiftUI
 struct ListenSettingsSection: View {
     /// Optional, so Settings hosted without Listen (older tests) still draws.
     @Environment(ListenModel.self) private var model: ListenModel?
+    @Environment(\.sheetScroll) private var scroll
 
     @State private var link = ""
     @State private var isChecking = false
@@ -145,9 +146,34 @@ struct ListenSettingsSection: View {
             }
             .buttonStyle(.hudFilled)
             .disabled(!canAdd)
+            .id(Self.addButtonID)
         }
         .padding(.top, 8)
         .onChange(of: link) { problem = nil }
+        .onChange(of: focused) { _, isFocused in
+            if isFocused { revealAddButton() }
+        }
+    }
+
+    static let addButtonID = "listen-add-link"
+
+    /// Task 252 (from task 250's live check): with links in the list the
+    /// keyboard covered Add link, and the system scrolls only the field
+    /// itself into view. Return submits (`onSubmit`); this also brings the
+    /// field, its underline and the button to the middle of the screen,
+    /// which is above the keyboard on every iPhone, as the lists do
+    /// (`DoGetView.reveal`: scrolling to the bottom edge is not reliable,
+    /// on iOS 27 that edge is measured under the keyboard).
+    private func revealAddButton() {
+        guard let scroll else { return }
+        Task { @MainActor in
+            // Wait for the keyboard to be in place.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard focused else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                scroll.scrollTo(Self.addButtonID, anchor: .center)
+            }
+        }
     }
 
     private var canAdd: Bool {

@@ -360,9 +360,12 @@ final class ListenPausingListener: SpeechListening {
 
     func availability() -> SpeechAvailability { inner.availability() }
     func requestPermission() async -> SpeechAvailability { await inner.requestPermission() }
-    func start(contextualStrings: [String]) throws -> AsyncStream<SpeechEvent> {
+    func start(contextualStrings: [String]) async throws -> AsyncStream<SpeechEvent> {
+        // Paused first, so a podcast activation still queued answers into a
+        // paused player and is ignored; the microphone's session is queued
+        // behind it (`AudioSessionQueue`, task 252).
         beforeAudio()
-        return try inner.start(contextualStrings: contextualStrings)
+        return try await inner.start(contextualStrings: contextualStrings)
     }
     func finish() { inner.finish() }
     func stop() { inner.stop() }

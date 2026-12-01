@@ -39,6 +39,12 @@ final class TodayModel {
 
     private let api: SeasignAPI
     private let store: SkyStore
+    /// The store's container, kept alive as long as this model (task 252
+    /// item 6): a refresh in flight (one sync's `onApplied` starts, say)
+    /// reads and writes the store after its await; had the container gone
+    /// meanwhile (a test's in-memory one, at the test's end), SwiftData
+    /// destroys the models still held and the next read of one traps.
+    private let container: ModelContainer
     private let now: @Sendable () -> Date
 
     /// A response younger than this is not fetched again. The API caches
@@ -52,6 +58,7 @@ final class TodayModel {
     ) {
         self.api = api
         self.store = SkyStore(context: context)
+        self.container = context.container
         self.now = now
         zip = store.zip
         if let zip {

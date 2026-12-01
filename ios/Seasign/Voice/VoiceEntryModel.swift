@@ -231,10 +231,21 @@ final class VoiceEntryModel {
         }
         let stream: AsyncStream<SpeechEvent>
         do {
-            stream = try listener.start(contextualStrings: ContextualNames.from(titles: names()))
+            stream = try await listener.start(contextualStrings: ContextualNames.from(titles: names()))
         } catch {
+            // Stopped while starting (task 252: starting now awaits the
+            // record session): `interrupt()` released the microphone, and a
+            // newer run may be using it now.
+            guard run == generation else { return }
             listener.stop()
             phase = .notice(.busy)
+            return
+        }
+        // Stopped while it was starting, yet it started: no stop or newer
+        // start reached the listener meanwhile (either would have ended this
+        // start), so the microphone on now is this run's, and it goes off.
+        guard run == generation else {
+            listener.stop()
             return
         }
         phase = .listening("")
@@ -317,8 +328,20 @@ final class VoiceEntryModel {
         }
         let stream: AsyncStream<SpeechEvent>
         do {
-            stream = try listener.start(contextualStrings: ["confirm", "cancel"])
+            stream = try await listener.start(contextualStrings: ["confirm", "cancel"])
         } catch {
+            guard run == generation else { return }
+            listener.stop()
+            phase = .idle
+            return
+        }
+        // Stopped, or the popup changed, while the microphone was starting:
+        // the microphone on now is this run's (as above), and it goes off.
+        guard run == generation else {
+            listener.stop()
+            return
+        }
+        guard adder.stage == .reviewing(draft) else {
             listener.stop()
             phase = .idle
             return

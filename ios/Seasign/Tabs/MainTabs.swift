@@ -80,8 +80,12 @@ struct TodayActivity: Equatable {
 
     /// The minute loop that refreshes the sky and the pasted-link events.
     /// It keeps running under a cover, as before tabs (the day screen reads
-    /// those events), and stops on another page.
-    var refreshLoopRuns: Bool { isShowing }
+    /// those events), and stops on another page and whenever the app is not
+    /// active (task 252: with the audio background mode the app stays alive
+    /// while a podcast plays, and the loop would go on asking for the sky
+    /// behind the lock screen). Back to active, it starts again and checks
+    /// at once.
+    var refreshLoopRuns: Bool { isShowing && appActive }
 
     /// Today takes taps and pulls (pull to refresh, the star's drag).
     var takesTouches: Bool { isShowing }

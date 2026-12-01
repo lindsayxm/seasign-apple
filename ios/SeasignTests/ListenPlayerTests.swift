@@ -420,7 +420,7 @@ final class PauseProbeSpeaker: SpeechSpeaking {
             order.value.append("pause while \(player.phase)")
             player.yieldToOtherAudio()
         }
-        _ = try listener.start(contextualStrings: [])
+        _ = try await listener.start(contextualStrings: [])
         #expect(order.value == ["pause while playing"])
         #expect(inner.log == ["start"])
         #expect(player.phase == .paused)
