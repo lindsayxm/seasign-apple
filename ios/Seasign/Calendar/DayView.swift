@@ -85,7 +85,9 @@ struct DayView: View {
             }
         }
         .fullScreenCover(isPresented: $showsSettings) {
-            SettingsView()
+            // Through the account gate (task 260): Settings with a session,
+            // the sign-in prompt without (`SettingsEntry.dayOpenSettings`).
+            SettingsCover()
         }
         #if DEBUG
         .onAppear(perform: openDebugEntry)

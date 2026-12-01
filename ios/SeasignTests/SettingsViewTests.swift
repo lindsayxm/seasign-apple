@@ -61,7 +61,8 @@ final class HostedView {
         }
     }
 
-    /// Every accessibility element, depth first.
+    /// Every accessibility element, depth first: the whole window, so a
+    /// cover or sheet the hosted view presents is read too (task 260).
     func elements() -> [HostedElement] {
         var found: [HostedElement] = []
         var seen = Set<ObjectIdentifier>()
@@ -84,7 +85,7 @@ final class HostedView {
                 view.subviews.forEach(visit)
             }
         }
-        visit(controller.view)
+        visit(window)
         return found
     }
 
@@ -110,13 +111,13 @@ final class HostedView {
 }
 
 
-/// Task 257: the app is free. Settings opens straight away with no gate,
-/// popup or read-only mode: every control is usable with no subscription
-/// state anywhere, and the Account section offers Sign in with Apple to a
-/// person who is not signed in, or Sign out and Delete account to one who is.
+/// Task 257: the app is free, so Settings has no read-only mode: every
+/// control is usable. Since task 260 Settings is shown only with a session
+/// (`SettingsCover`); without one the sign-in prompt shows instead
+/// (`AccountGateTests`).
 @Suite(.serialized) @MainActor struct SettingsViewTests {
-    /// Settings over sample models in memory (frozen samples: nothing is
-    /// sent), with the account `signedIn` or not.
+    /// Settings through its cover over sample models in memory (frozen
+    /// samples: nothing is sent), with the account `signedIn` or not.
     private func host(signedIn: Bool) async throws -> HostedView {
         let context = try inMemoryContext()
         // A colour chosen, so Default has something to undo.
@@ -127,7 +128,8 @@ final class HostedView {
         let google = try GoogleCalendarModel.sample()
         let ai = AISearchModel.sample(feed: feed, context: context)
         let listen = try ListenModel.sample(context: context)
-        let view = SettingsView()
+        let view = SettingsCover()
+            .environment(\.firstOpenPromptDefaults, FirstOpenPrompt.Defaults(value: UserDefaults(suiteName: "seasign.tests.settings." + UUID().uuidString)!))
             .environment(today)
             .environment(feed)
             .environment(events)
@@ -142,17 +144,17 @@ final class HostedView {
     }
 
     /// The controls the old read-only Settings locked (task 220), and the
-    /// ones it left usable: all usable now, signed in or not. (Follow site
-    /// waits for an address, so it is not listed.)
-    private static let controls = [
+    /// ones it left usable. (Follow site waits for an address, so it is not
+    /// listed.)
+    static let controls = [
         "Web page address", "Category", "Calendar link",
         "Personal", "Holidays", "New events go to", "Change voice", "AI search",
         "Link", "Default HUD color", "Disconnect Google", "Refresh headlines now",
     ]
 
-    @Test(arguments: [false, true])
-    func everyControlIsUsable(signedIn: Bool) async throws {
-        let hosted = try await host(signedIn: signedIn)
+    /// Signed in: every control is usable.
+    @Test func signedInEveryControlIsUsable() async throws {
+        let hosted = try await host(signedIn: true)
         defer { hosted.close() }
         let elements = hosted.elements()
         #expect(!elements.isEmpty, "no accessibility elements were found")
@@ -172,19 +174,21 @@ final class HostedView {
         }
     }
 
-    /// Not signed in: the Account section's line and Apple's button (its
-    /// label is Apple's own, "Continue with Apple"), and no Sign out or
-    /// Delete account.
-    @Test func signedOutTheAccountSectionOffersSignInWithApple() async throws {
+    /// Not signed in: none of Settings' controls, and none of its Remove
+    /// buttons; the prompt with Apple's button (its label is Apple's own,
+    /// "Continue with Apple") instead.
+    @Test func signedOutNoSettingsControlIsShown() async throws {
         let hosted = try await host(signedIn: false)
         defer { hosted.close() }
-        let labels = hosted.elements().map(\.label)
-        #expect(labels.contains { $0.localizedCaseInsensitiveCompare(AccountWords.sectionTitle) == .orderedSame })
-        #expect(labels.contains(AccountWords.setupLine))
-        let apple = try #require(hosted.control("Continue with Apple"), "\(labels)")
+        let elements = hosted.elements()
+        #expect(!elements.isEmpty, "no accessibility elements were found")
+        for label in Self.controls + ["Zip code", "Sign out", "Delete account"] {
+            #expect(hosted.control(label) == nil, "\(label) is shown without a session")
+        }
+        #expect(elements.filter { $0.label.hasPrefix("Remove ") || $0.label.hasPrefix("Use category ") }.isEmpty)
+        #expect(hosted.element(AccountPromptWords.lockedHeadline) != nil)
+        let apple = try #require(hosted.control("Continue with Apple"), "\(elements.map(\.label))")
         #expect(apple.isEnabled)
-        #expect(hosted.control(AccountWords.signOut) == nil)
-        #expect(hosted.control(AccountWords.deleteAccount) == nil)
     }
 
     /// Signed in: Sign out and Delete account, usable, and no Apple button.

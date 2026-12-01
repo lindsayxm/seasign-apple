@@ -32,8 +32,13 @@ struct TodayView: View {
     @Environment(\.hudAccent) private var accent
     /// The page showing; Today pauses while it is another one.
     @Environment(MainTabs.self) private var tabs
+    /// Where the first-open prompt's flag is kept (task 260).
+    @Environment(\.firstOpenPromptDefaults) private var firstOpen
 
     @State private var destination: Destination?
+    /// The zip code sheet, opened by the zip prompt without a session (task
+    /// 260, as task 220 did without a subscription): the zip is free.
+    @State private var editingZip = false
     /// The headline open in the reading view.
     @State private var reading: FeedEntry?
     /// A calendar pull (events and sky) is running; another one does
@@ -67,15 +72,23 @@ struct TodayView: View {
     @AppStorage("debugPullSpinner") private var debugPullSpinner = 0.0
     /// `-debugOpenSettings YES`: Settings opens over Today at launch, for
     /// screenshots when UI automation cannot reach the always-moving scene.
+    /// It goes through the account gate like a tap (task 260): without a
+    /// session it shows the sign-in prompt; `-debugAccount signedIn` shows
+    /// Settings.
     @AppStorage("debugOpenSettings") private var debugOpenSettings = false
+    /// `-debugAccountPrompt YES`: the first-open sign-in prompt at launch,
+    /// whether or not it was answered before (task 260), for screenshots.
+    @AppStorage("debugAccountPrompt") private var debugAccountPrompt = false
     /// `-debugOpenDay YES`: the day screen opens over Today at launch.
     @AppStorage("debugOpenDay") private var debugOpenDay = false
     #endif
 
     /// The covers Today opens. List, Saved and Listen are pages beside it
-    /// (`MainTabs`), and History opens from Saved.
+    /// (`MainTabs`), and History opens from Saved. `settings` is
+    /// `SettingsCover` (Settings with a session, the sign-in prompt
+    /// without); `accountPrompt` is the first-open prompt (task 260).
     enum Destination: String, Identifiable {
-        case settings, day
+        case settings, day, accountPrompt
         var id: String { rawValue }
     }
 
@@ -100,8 +113,9 @@ struct TodayView: View {
         }
         #if DEBUG
         .onAppear {
-            if debugOpenSettings { destination = .settings }
+            if debugOpenSettings { open(.debugOpenSettings) }
             if debugOpenDay { destination = .day }
+            if debugAccountPrompt { destination = .accountPrompt }
         }
         #endif
         .task {
@@ -113,6 +127,8 @@ struct TodayView: View {
             // not active yet, the change to active below does all of it.
             ai.setAppActive(scenePhase == .active)
             guard scenePhase == .active else { return }
+            // The first-open sign-in prompt (task 260), unless a cover is up.
+            offerAccountIfDue()
             // Headlines at launch and on return to the foreground only (at
             // most every 15 minutes, see `FeedModel.refreshInterval`), not on
             // the minute loop below.
@@ -157,9 +173,32 @@ struct TodayView: View {
         }
         // A star left out by a drag the system cancelled goes back when the
         // app leaves the foreground or a cover opens.
-        .onChange(of: destination) { _, opened in if opened != nil { starFlight.cancel() } }
-        .onChange(of: reading) { _, opened in if opened != nil { starFlight.cancel() } }
-        .onChange(of: tabs.showing) { starFlight.cancel() }
+        .onChange(of: destination) { closed, opened in
+            if opened != nil {
+                starFlight.cancel()
+                return
+            }
+            // A sign-in prompt was answered (Not now, the close mark): the
+            // first-open one is not shown again. Marked here, before the
+            // check below, since the cover's own `onDisappear` comes later.
+            if closed == .accountPrompt || (closed == .settings && account.sessionStatus == .absent) {
+                FirstOpenPrompt.markDone(firstOpen.value)
+            }
+            offerAccountIfDue()
+        }
+        .onChange(of: editingZip) { _, opened in
+            if opened { starFlight.cancel() } else { offerAccountIfDue() }
+        }
+        .onChange(of: reading) { _, opened in
+            if opened != nil { starFlight.cancel() } else { offerAccountIfDue() }
+        }
+        // The Keychain readable at last (unknown to absent), or a session
+        // seen (marks the first-open prompt done).
+        .onChange(of: account.sessionStatus) { offerAccountIfDue() }
+        .onChange(of: tabs.showing) {
+            starFlight.cancel()
+            offerAccountIfDue()
+        }
         .onChange(of: scenePhase) { _, phase in
             // First: while the scene is not active the minute loop's turn
             // sends no events request (`EventsModel.isAppActive`).
@@ -199,6 +238,7 @@ struct TodayView: View {
                 Task { await ForegroundSteps.run(account: account, ai: ai) }
                 // Google push channels with under two days left are replaced.
                 google.appOpened()
+                offerAccountIfDue()
             }
         }
         // Events are asked for in the zip's time zone; when that changes (a
@@ -211,7 +251,10 @@ struct TodayView: View {
         .fullScreenCover(item: $destination) { destination in
             switch destination {
             case .settings:
-                SettingsView()
+                // Settings with a session, the sign-in prompt without (task 260).
+                SettingsCover()
+            case .accountPrompt:
+                SettingsCover(origin: .firstOpen)
             case .day:
                 dayView
             }
@@ -219,6 +262,38 @@ struct TodayView: View {
         .fullScreenCover(item: $reading) { entry in
             ReadingView(item: ReadingItem(entry), timeZone: headlineZone)
         }
+        .sheet(isPresented: $editingZip) {
+            ZipCodeSheet()
+        }
+    }
+
+    /// A tap on a way into Settings (task 260): the cover, which shows
+    /// Settings only with a session, or the zip code alone for the zip
+    /// prompt without one (`SettingsGate.route`).
+    private func open(_ entry: SettingsEntry) {
+        switch SettingsGate.route(entry, session: account.sessionStatus) {
+        case .cover: destination = .settings
+        case .zipSheet: editingZip = true
+        }
+    }
+
+    /// Shows the first-open sign-in prompt when it is due
+    /// (`FirstOpenPrompt.shows`): no session, not answered before, nothing
+    /// over Today, the app active and Today the page showing. A session seen
+    /// marks it done.
+    private func offerAccountIfDue() {
+        if account.sessionStatus == .present {
+            FirstOpenPrompt.markDone(firstOpen.value)
+            return
+        }
+        let due = FirstOpenPrompt.shows(
+            session: account.sessionStatus,
+            done: FirstOpenPrompt.isDone(firstOpen.value),
+            coverOpen: destination != nil || reading != nil || editingZip,
+            appActive: scenePhase == .active,
+            todayShowing: tabs.showing == .day
+        )
+        if due { destination = .accountPrompt }
     }
 
     /// A pull on Today (see `TodayPull`). Neither ever starts an AI
@@ -333,8 +408,8 @@ struct TodayView: View {
                 dateTile(date, layout: layout)
                 EventsColumn(
                     layout: layout,
-                    zipPrompt: showsZipPrompt ? { destination = .settings } : nil,
-                    calendarPrompt: { destination = .settings },
+                    zipPrompt: showsZipPrompt ? { open(.zipPrompt) } : nil,
+                    calendarPrompt: { open(.calendarPrompt) },
                     openDay: { destination = .day }
                 )
                 frame(layout: layout, state: state)
@@ -346,7 +421,7 @@ struct TodayView: View {
                     followsNoSites: feed.sites.isEmpty,
                     starTarget: starFlight.row(bands: bands(shown, layout: layout)),
                     open: { reading = $0 },
-                    openSettings: { destination = .settings },
+                    openSettings: { open(.followSitesPrompt) },
                     save: { saveFromStar($0) },
                     refresh: { startPull(.headlines) }
                 )
@@ -490,7 +565,7 @@ struct TodayView: View {
             }
 
             Button {
-                destination = .settings
+                open(.settingsButton)
             } label: {
                 HUDGlyphView(glyph: .settings, color: accent)
                     .frame(width: 44, height: 44)
@@ -680,7 +755,7 @@ struct TodayView: View {
     /// What Today runs now: its page showing or not, a cover over it or
     /// not (`TodayActivity`).
     private var activity: TodayActivity {
-        tabs.today(coverOpen: destination != nil || reading != nil, appActive: scenePhase == .active)
+        tabs.today(coverOpen: destination != nil || reading != nil || editingZip, appActive: scenePhase == .active)
     }
 
     /// How often Today polls Google now, or nil when it does not

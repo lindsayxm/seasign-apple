@@ -5,7 +5,9 @@ import SwiftUI
 /// (`AccountModel.offersSignIn`). Signed in: who is signed in, sync's notes,
 /// Sign out and Delete account. What a deletion said shows first. With
 /// nothing to show (the Keychain cannot be read now) not even the header
-/// shows.
+/// shows. Since task 260 Settings is on screen only while signed in
+/// (`SettingsCover`): when the session goes, the cover shows the sign-in
+/// prompt at once, with the same notes and button.
 struct AccountSettingsSection: View {
     @Environment(AccountModel.self) private var account
     /// Sync (task 237), for the note shown once when the account had no
@@ -23,21 +25,11 @@ struct AccountSettingsSection: View {
             }
             // What a deletion said comes first: then the offer to sign in
             // again (task 257).
-            if let deletion = account.deletion {
-                HUDNote(text: AccountWords.deleted)
-                if !deletion.appleAccessRevoked {
-                    HUDNote(text: AccountWords.appleAccessStillOn, warning: true)
-                }
-            }
+            AccountSignedOutNotes()
             if account.isSignedIn {
                 signedInRows
-            } else {
-                if let note = account.note, note.isAboutEndedSession {
-                    HUDNote(text: note.text, warning: true)
-                }
-                if account.offersSignIn {
-                    AccountSignInContent()
-                }
+            } else if account.offersSignIn {
+                AccountSignInContent()
             }
         }
         .onAppear {
@@ -101,13 +93,39 @@ struct AccountSettingsSection: View {
     }
 }
 
-/// The line, Apple's button and the last note, for anyone not signed in.
-private struct AccountSignInContent: View {
+/// What a deletion said, and the note about an ended session once signed
+/// out: in Settings' Account section and on the sign-in prompt (task 260),
+/// where they show once Settings has closed.
+struct AccountSignedOutNotes: View {
+    @Environment(AccountModel.self) private var account
+
+    var body: some View {
+        if let deletion = account.deletion {
+            HUDNote(text: AccountWords.deleted)
+            if !deletion.appleAccessRevoked {
+                HUDNote(text: AccountWords.appleAccessStillOn, warning: true)
+            }
+        }
+        if !account.isSignedIn, let note = account.note, note.isAboutEndedSession {
+            HUDNote(text: note.text, warning: true)
+        }
+    }
+}
+
+/// The line, Apple's button and the last note, for anyone not signed in:
+/// in Settings' Account section, and on the sign-in prompt (task 260) with
+/// the prompt's own lines above it (`line` nil). One action for both:
+/// `AccountModel.signIn`.
+struct AccountSignInContent: View {
+    var line: String? = AccountWords.setupLine
+
     @Environment(AccountModel.self) private var account
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HUDNote(text: AccountWords.setupLine)
+            if let line {
+                HUDNote(text: line)
+            }
             AppleSignInButton {
                 Task { await account.signIn() }
             }
@@ -115,7 +133,7 @@ private struct AccountSignInContent: View {
             .frame(maxWidth: 375)
             .disabled(account.busy != nil)
             .opacity(account.busy == .signingIn ? 0.5 : 1)
-            .accessibilityHint(AccountWords.setupLine)
+            .accessibilityHint(line ?? AccountPromptWords.whatItKeeps)
             if account.busy == .signingIn {
                 HUDNote(text: AccountWords.signingIn + "…")
             }

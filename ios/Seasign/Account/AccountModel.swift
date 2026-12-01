@@ -3,9 +3,10 @@ import Observation
 
 /// When Sign in with Apple may be offered. Pure. Since task 257 (the app is
 /// free, `plans/2026-12-01-free-app-own-ai-key.md`) accounts are free: it is
-/// offered in Settings' Account section to anyone with no session on this
-/// phone, but not while the Keychain cannot be read (the person may be
-/// signed in).
+/// offered to anyone with no session on this phone (since task 260 on the
+/// sign-in prompt, `AccountPromptView`, which every way into Settings shows
+/// without a session), but not while the Keychain cannot be read (the
+/// person may be signed in).
 enum AccountRules {
     static func offersSignIn(session: SessionStatus) -> Bool {
         session == .absent
@@ -487,10 +488,10 @@ enum AccountNote: Equatable, Sendable {
 }
 
 /// Every string the account shows (task 14). Approved by the user on
-/// 2026-11-30, except the ones task 257 marks "for approval".
+/// 2026-11-30, and task 257's on 2026-12-01.
 enum AccountWords {
     // The Account section of Settings (task 257)
-    /// For approval (task 257): the section's title.
+    /// Approved by the user on 2026-12-01 (task 257): the section's title.
     static let sectionTitle = "Account"
     static let setupLine = "Your account keeps your settings on all your devices."
     static let signingIn = "Signing in"
@@ -505,7 +506,8 @@ enum AccountWords {
 
     // The deletion confirmation (an alert)
     static let confirmTitle = "Delete your account?"
-    /// For approval (task 257): the sentence about the subscription is gone.
+    /// Approved by the user on 2026-12-01 (task 257), without the sentence
+    /// about the subscription.
     static let confirmMessage = "This deletes your Seasign account and everything stored with it on Seasign's servers. What is on this iPhone stays. You'll confirm with Sign in with Apple."
     static let confirmDelete = "Delete account"
     static let confirmCancel = "Cancel"

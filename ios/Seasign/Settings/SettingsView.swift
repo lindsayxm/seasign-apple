@@ -7,9 +7,11 @@ import SwiftUI
 /// signed-in rows).
 /// Drawn in the HUD's look (design v12): `SheetScaffold` and `HUDForm`.
 ///
-/// Since task 257 the app is free: every section is open to everyone, with
-/// no gate, popup or read-only mode.
-struct SettingsView: View {
+/// Since task 257 the app is free: every section is open, with no
+/// read-only mode. Since task 260 an account is needed to see it at all:
+/// it is built only by `SettingsCover` (it is private to this file), which
+/// shows it only while a session is present.
+private struct SettingsView: View {
     var body: some View {
         SheetScaffold(title: "Settings") {
             ZipCodeSection()
@@ -33,6 +35,57 @@ struct SettingsView: View {
             #if DEBUG
             DebugSceneSection()
             #endif
+        }
+    }
+}
+
+/// What every way into Settings opens (task 260): the settings button, the
+/// calendar prompt and "Follow sites" on Today, the zip prompt while signed
+/// in, the day screen's Open Settings and `-debugOpenSettings`; and the
+/// first-open prompt (`origin: .firstOpen`). What shows follows the session
+/// as it is now (`SettingsGate.screen`), not as it was when the cover
+/// opened: a sign-in turns the prompt into Settings in place (or closes the
+/// first-open prompt), and a sign-out, a 401 or a deletion turns Settings
+/// into the prompt at once, so no control stays on screen without a session.
+/// The Keychain is read again as the cover appears.
+struct SettingsCover: View {
+    var origin: SettingsGate.Origin = .wayIntoSettings
+
+    @Environment(AccountModel.self) private var account
+    /// Where "first open is done" is kept (`FirstOpenPrompt`).
+    @Environment(\.firstOpenPromptDefaults) private var firstOpen
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let screen = SettingsGate.screen(origin: origin, session: account.sessionStatus)
+        Group {
+            switch screen {
+            case .settings:
+                SettingsView()
+                    // Signed in on this phone: signing out later never
+                    // brings the first-open prompt back.
+                    .onAppear { FirstOpenPrompt.markDone(firstOpen.value) }
+            case .prompt(let kind):
+                AccountPromptView(kind: kind) { dismiss() }
+                    // Answered (Not now, the close mark, a sign-in): the
+                    // first-open prompt is not shown again. Any sign-in
+                    // prompt counts, so one declined from the settings button
+                    // is not followed by the first-open one.
+                    .onDisappear {
+                        if kind != .unreadable { FirstOpenPrompt.markDone(firstOpen.value) }
+                    }
+            case .close:
+                // The first-open prompt after a sign-in: it closes.
+                Palette.hudPlate.ignoresSafeArea()
+            }
+        }
+        .onAppear {
+            account.refreshSession()
+            // Already signed in when the first-open prompt came up.
+            if SettingsGate.screen(origin: origin, session: account.sessionStatus) == .close { dismiss() }
+        }
+        .onChange(of: screen) { _, now in
+            if now == .close { dismiss() }
         }
     }
 }
