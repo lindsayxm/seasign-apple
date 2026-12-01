@@ -1,11 +1,11 @@
 ---
 id: 249
 title: API: Listen — resolve and feed routes for YouTube channels, YouTube playlists and podcast feeds; sync collection for listen links
-status: review
+status: done
 owner: implementer-1
 depends_on: []
 created: 2026-12-01T01:00:40Z
-updated: 2026-12-01T01:28:00Z
+updated: 2026-12-01T01:38:07Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ Plan: plans/2026-11-30-listen.md (read it in full; it holds what was checked aga
 
 ## Acceptance criteria
 
-- [ ] Tests with stubbed fetches: each link form resolves; the two examples from the plan produce 'lindsay.making - hum@n_3l3m3nts' and 'The Diary Of A CEO - <newest regular video>'; a podcast feed gives the newest episode with its audio URL; private hosts, non-https and oversize answers refused; the sync collection (limit, IDs, tombstones, epoch, account deletion)
-- [ ] npm test and npx tsc --noEmit pass; spec regenerated
+- [x] Tests with stubbed fetches: each link form resolves; the two examples from the plan produce 'lindsay.making - hum@n_3l3m3nts' and 'The Diary Of A CEO - <newest regular video>'; a podcast feed gives the newest episode with its audio URL; private hosts, non-https and oversize answers refused; the sync collection (limit, IDs, tombstones, epoch, account deletion)
+- [x] npm test and npx tsc --noEmit pass; spec regenerated
 
 ## Relevant files
 
@@ -41,3 +41,7 @@ Plan: plans/2026-11-30-listen.md (read it in full; it holds what was checked aga
 - 2026-12-01T01:28:00Z [implementer-1] Follow-up 6e33dbe (from the advisor's check): POST /v1/listen/feed with kind podcast and a canonical on a YouTube host was fetched through safeFetch as given; now checkedLink refuses it as unsupported_link (5 rows added to the zero-fetch test). UULF attempt capped at half the link's time so the fallback still runs when it hangs. Full npm test after the fix: 36 files / 2574 pass; tsc clean; spec regenerated, no change.
 - 2026-12-01T01:28:00Z [implementer-1] tried: First version of the resolve-to-sync round-trip test installed the fetch stub before account(); signInAs restores fetch with mockRestore, which removed the stub, so that one development run sent a real GET to https://www.youtube.com/feeds/videos.xml?playlist_id=PLSGWp60h5B1Y (it answered and parsed: ok) and one to feeds.example.com (failed). Fixed by stubbing after sign-in, as sync-world.ts says. Install fetch stubs AFTER signInAs.
 - 2026-12-01T01:28:00Z [implementer-1] status: in-progress → review
+- 2026-12-01T01:37:31Z [implementer-1] criterion 1 met: Tests with stubbed fetches: each link form resolves; the two examples from the plan produce 'lindsay.making - hum@n_3l3m3nts' and 'The Diary Of A CEO - <newest regular video>'; a podcast feed gives the newest episode with its audio URL; private hosts, non-https and oversize answers refused; the sync collection (limit, IDs, tombstones, epoch, account deletion)
+- 2026-12-01T01:37:31Z [implementer-1] criterion 2 met: npm test and npx tsc --noEmit pass; spec regenerated
+- 2026-12-01T01:37:31Z [implementer-1] review: PASS, no blockers (security-focused, clean export of 6e33dbe). npm test 36 files / 2574 pass, tsc --noEmit clean, npm run openapi byte-identical. Probes (all fetches stubbed, 15 probe tests): no pasted link or feed canonical made the Worker fetch a YouTube-family host other than https://www.youtube.com with a server-built path (userinfo, ports, mixed case, trailing dots, fullwidth IDN, //, backslash, %2f/%23/%3f/%0a/.. in handle or list ID all refused or rebuilt); podcast private/local hosts (127/8, localhost, 10/8, 172.16/12, 192.168/16, 169.254.169.254, [::1], ::ffff:, fd00::, 0x7f000001, 2130706433, 0177.0.0.1, metadata names, 100.64/10, NAT64), http, non-443 ports, credentials and redirects to any of them or to other schemes are refused before any fetch or at the hop; YouTube redirects off origin not followed; audioUrl and url only https public hosts (21 hostile enclosures); 20 hanging links end at 20.0 s with at most 6 in flight; 3 MB page cap stops and cancels; truncate has one caller and leaves other callers unchanged; 512 KB hostile feeds parse in <=52 ms; logs carry codes only; KV key is a hash; no AI, entitlement or discover code touched; migration 0010 additive. Follow-ups (not blocking): (1) listen.ts:506 completeItems takes the index from text.toLowerCase(), which is longer when the text holds U+0130; a podcast over 512 KB with that letter (e.g. Turkish titles) is cut mid-tag and answers not_feed (probe: 1.18 MB feed with that letter in titles -> not_feed). (2) listen.ts:258 openYouTube accepts a same-origin redirect carrying userinfo (https://x@www.youtube.com/...) and fetches it; still only YouTube's host; add a username/password check. (3) sync.ts:318 listenLinkFits stores any ^https:// podcast canonical (private or YouTube host); the feed route re-checks so it is never fetched. (4) a podcast feed that redirects to www.youtube.com is followed under safeFetch rules (path not built by the server; answers not_feed), same as sites. (5) 20 channel links answering redirect chains = 120 subrequests in one request (bounded; above the Free plan's 50, as /v1/feed already is).
+- 2026-12-01T01:38:07Z [implementer-1] status: review → done
