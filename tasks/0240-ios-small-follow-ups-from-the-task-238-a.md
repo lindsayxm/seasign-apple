@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-4
 depends_on: []
 created: 2026-11-27T23:48:40Z
-updated: 2026-11-30T23:57:52Z
+updated: 2026-12-01T00:17:49Z
 ---
 
 ## Goal
@@ -24,6 +24,7 @@ Collects low findings left after reviews; none breaks the hard rule. (1) From ta
 
 ## What's been tried
 
+- First version of the seam-vs-full differential test took insertion points from the random tail's own character boundaries; a tail starting with a mark joins the filler's last letter, so those were not boundaries of the note and the old code split old characters there. The test now takes boundaries from the note itself.
 
 ## Log
 
@@ -35,3 +36,8 @@ Collects low findings left after reviews; none breaks the hard rule. (1) From ta
 - 2026-11-30T23:57:51Z [li] status: backlog → todo
 - 2026-11-30T23:57:52Z [implementer-4] status: todo → in-progress — claimed by implementer-4
 - 2026-11-30T23:57:52Z [implementer-4] LEAD 2026-11-30, scope for this pass: only the items outside ios/Seasign/Sync (another implementer is in Sync for task 247): the notes editor items (a) and (b) in Saved/, the original items from the task 238 and 239 reviews, the deletion that raises the character count in an over-cap note, and the getCredentialState check if cheap. The Sync items (c) site-derived trimming, (e) direction marks in SyncText, (f) calendar-link dedupe, and the starter-line re-key note move to the phone side of task 241. Test on iPhone 17 / iOS 27.2 only (the user's instruction for this session).
+- 2026-12-01T00:16:54Z [implementer-4] implementer-4: testing this pass on iPhone 17 / iOS 27.2 only, per the user's instruction for this session (overrides the second criterion's iOS 18.3.1 run). Another implementer (247) has uncommitted work in ios/Seasign/Sync, Models.swift and AISearchModel.swift (store(mode:), setInterests, reloadFromStore), so tests run in a temporary worktree of HEAD plus only my hunks; only my hunks are staged.
+- 2026-12-01T00:16:54Z [implementer-4] getCredentialState: already built, nothing changed. The phone keeps the Apple user ID (AccountModel saves credential.userID through appleUsers at sign-in, AccountModel.swift:392) and AccountModel.checkAppleSignIn (AccountModel.swift:520) asks ASAuthorizationAppleIDProvider.credentialState(forUserID:) (AppleSignIn.swift:128) on every appBecameActive, which ForegroundSteps runs from TodayView at launch and on each return to the foreground; revoked or not found removes the token and signs out.
+- 2026-12-01T00:17:01Z [implementer-4] Correction to the note above: TodayView runs ForegroundSteps.run (AccountModel.swift:836), which calls checkAppleSignIn directly before the AI search, at launch (TodayView.swift:132) and on each return to the foreground (TodayView.swift:205).
+- 2026-12-01T00:17:48Z [implementer-4] Failing first (HEAD code, new tests, iPhone 17): AISearchWaitTests.anUnbelievableRefusalDayLapsesAtLaunch inf/1e300/far fail (serverRefusal kept, stub.count 0); aRefusalTakenWithTheClockAYearAheadLapsesWhenTheClockIsPutRight fails (stub.count == 2); aLapsedPhoneSendsNothingAfterTheCapDropsAFarDay fails only on serverRefusal == nil (stub.count == 0 holds either way, as it must: the fresh read decides). NotesEditorTests: anInsertionBeforeAnOldConjunct / ...OldAccent (old character split), aDeletionThatRaisesTheCharacterCountIsTaken (3 refusals), refusingALongPasteIsQuick (0.36-0.45 s), aLongPasteThatJoinsTheTextAfterItIsRefusedQuickly (0.35 s), everyResultKeepsTheOldTextWhole (4 random edits that split an old character) all fail.
+- 2026-12-01T00:17:49Z [implementer-4] tried: First version of the seam-vs-full differential test took insertion points from the random tail's own character boundaries; a tail starting with a mark joins the filler's last letter, so those were not boundaries of the note and the old code split old characters there. The test now takes boundaries from the note itself.
