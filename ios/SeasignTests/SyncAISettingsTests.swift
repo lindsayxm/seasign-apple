@@ -309,7 +309,80 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         #expect(!phone.phone.engine.hasLocalChanges())
     }
 
+    /// A 400 to a push carrying the interests: the rest goes again without
+    /// them; when it is taken, the 400 was theirs and they are held (not
+    /// resent until changed), the person's text kept.
+    @Test func aRefusedPushHoldsTheInterestsOnlyWhenTheRestWentWithoutThem() async throws {
+        let phone = try AIPhone(server: server, clock: clock)
+        phone.ai.setInterests("tide pools")
+        await phone.sync()
+        clock.advance(60)
+        phone.ai.setInterests("comets")
+        SkyStore(context: phone.phone.context).setZip("10001", now: clock.now)
+        server.failNext(400, path: "/v1/sync/settings")
+        await phone.sync()
+        #expect(serverValue("zip") == "10001")
+        #expect(serverValue("aiInterests") == "tide pools")
+        #expect(phone.mark(.aiInterests)?.hold == .refused)
+        #expect(phone.settings.aiInterestsText == "comets")
+        server.clearRequests()
+        clock.advance(120)
+        await phone.sync()
+        #expect(pushedSettings().allSatisfy { $0["aiInterests"] == nil })
+        #expect(phone.settings.aiInterestsText == "comets")
+        // A change releases the hold.
+        clock.advance(60)
+        phone.ai.setInterests("comets, lake ice")
+        await phone.sync()
+        #expect(serverValue("aiInterests") == "comets, lake ice")
+    }
+
+    /// A 400, then a 503 for the rest: nothing proves the interests were at
+    /// fault, so they are not held and go next time.
+    @Test func aRefusedPushWhoseRetryFailsHoldsNothing() async throws {
+        let phone = try AIPhone(server: server, clock: clock)
+        phone.ai.setInterests("tide pools")
+        await phone.sync()
+        clock.advance(60)
+        phone.ai.setInterests("comets")
+        SkyStore(context: phone.phone.context).setZip("10001", now: clock.now)
+        server.failNext(400, path: "/v1/sync/settings")
+        server.failNext(503, path: "/v1/sync/settings")
+        await phone.sync()
+        #expect(phone.mark(.aiInterests)?.hold == nil)
+        #expect(phone.mark(.zip)?.hold == nil)
+        #expect(phone.phone.engine.hasLocalChanges())
+        clock.advance(3600)
+        await phone.sync()
+        #expect(serverValue("aiInterests") == "comets")
+        #expect(serverValue("zip") == "10001")
+    }
+
     // MARK: Let AI Search before the interests
+
+    /// The other path to Use My List: Let AI Search is held here with
+    /// interests, then the account's interests are cleared at a later time
+    /// while its mode stays Let AI Search. The model reads Use My List, the
+    /// mode keeps the server's time, and nothing is pushed over the account.
+    @Test func interestsClearedElsewhereReadAsMyListAndAreNeverPushedBack() async throws {
+        server.writeSetting("aiInterests", "tide pools", updatedAt: ms(clock.now))
+        server.writeSetting("aiMode", "ai_search", updatedAt: ms(clock.now))
+        let modeTime = server.setting("aiMode")?.updatedAt
+        let phone = try AIPhone(server: server, clock: clock, confirmed: true)
+        await phone.sync()
+        #expect(phone.ai.mode == .aiSearch)
+        clock.advance(60)
+        server.writeSetting("aiInterests", "", updatedAt: ms(clock.now))
+        await phone.sync()
+        await phone.sync()
+        #expect(phone.ai.mode == .myList)
+        #expect(!phone.ai.isActive)
+        #expect(phone.settings.aiModeChangedAt.map(ms) == modeTime)
+        #expect(serverValue("aiMode") == "ai_search")
+        #expect(server.setting("aiMode")?.updatedAt == modeTime)
+        #expect(pushedSettings().allSatisfy { (($0["aiMode"] as? [String: Any])?["updatedAt"] as? Int ?? SyncTime.starter) == SyncTime.starter })
+        #expect(phone.stub.count == 0)
+    }
 
     @Test func aPulledAISearchWithNoInterestReadsAsMyListAndIsNeverPushedBack() async throws {
         // Another phone's choice reached the server, but not (yet) its

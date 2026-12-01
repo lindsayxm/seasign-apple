@@ -699,8 +699,11 @@ final class SyncEngine {
                     answer = await transport.pushSettings(outgoing)
                     try checkGeneration(gen)
                 }
-                if failure == .invalidRequest, outgoing.isEmpty || answer != .failure(.invalidRequest) {
-                    // The 400 was theirs: held until they change.
+                let othersWent: Bool = if case .success = answer { true } else { false }
+                if failure == .invalidRequest, outgoing.isEmpty || othersWent {
+                    // The 400 was theirs (they went alone, or the rest went
+                    // without them): held until they change. Any other
+                    // answer to the rest proves nothing, so nothing is held.
                     hold(ensureMark(SyncMark.settingsTable, SyncSettingKey.aiInterests.rawValue), .refused, at: interests.updatedAt)
                     if outgoing.isEmpty { answer = .success([:]) }
                 } else if outgoing.isEmpty {
