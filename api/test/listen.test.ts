@@ -331,6 +331,24 @@ describe("POST /v1/listen/resolve: podcasts", () => {
     }
   });
 
+  it("opens only a <link> written as an absolute address: StarTalk's real feed has <link>siriusxm.com</link> on the channel and every item, which is not resolved against the feed's address", async () => {
+    // The shape of https://feeds.simplecast.com/4T39_jAj as read on 2026-11-30 (task 250's live check).
+    const bare = podcastFeed
+      .replace("<link>https://www.example.com/startalk</link>", "<link>siriusxm.com</link>")
+      .replace("<guid isPermaLink=\"false\">ep-2</guid>", "<guid isPermaLink=\"false\">ep-2</guid>\n   <link>siriusxm.com</link>");
+    mockWeb({ [PODCAST]: rss(bare) });
+    const body = await resolve(PODCAST);
+    expect(body).toMatchObject({ ok: true, title: "Cosmic Queries – Mars Edition", audioLeftOut: false });
+    expect(body.url).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("feeds.example.com/siriusxm.com");
+
+    // A bare item link falls back to the channel's absolute one.
+    await clearCache();
+    vi.restoreAllMocks();
+    mockWeb({ [PODCAST]: rss(podcastFeed.replace("<guid isPermaLink=\"false\">ep-2</guid>", "<guid isPermaLink=\"false\">ep-2</guid>\n   <link>/episodes/2</link>")) });
+    expect(await resolve(PODCAST)).toMatchObject({ ok: true, url: "https://www.example.com/startalk" });
+  });
+
   it("refuses a feed address that is not https, or on a private or local host, without fetching it", async () => {
     const spy = mockWeb({});
     expect(await resolve("http://feeds.example.com/startalk")).toEqual({ ok: false, error: "invalid_url" });

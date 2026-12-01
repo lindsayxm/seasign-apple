@@ -17,16 +17,25 @@ final class FakeAudioOutput: ListenAudioOutput {
     func unload() { calls.append("unload") }
 }
 
+/// Answers an activation at once, unless `holds`: then the answer waits for
+/// `answer(_:)`, as the real session's does while it works off the main
+/// thread.
 @MainActor
 final class FakeAudioSession: ListenAudioSession {
     var calls: [String] = []
     var fails = false
-    struct Refused: Error {}
-    func activate() throws {
+    var holds = false
+    private var waiting: [@MainActor @Sendable (Bool) -> Void] = []
+    func activate(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
         calls.append("activate")
-        if fails { throw Refused() }
+        if holds { waiting.append(done) } else { done(!fails) }
     }
     func deactivate() { calls.append("deactivate") }
+    /// Answers the oldest activation still waiting.
+    func answer(_ isOn: Bool = true) {
+        guard !waiting.isEmpty else { return }
+        waiting.removeFirst()(isOn)
+    }
 }
 
 @MainActor
@@ -315,6 +324,89 @@ final class PauseProbeSpeaker: SpeechSpeaking {
         player.play(episode())
         #expect(player.phase == .failed)
         #expect(outputs.value.last?.calls.contains("play") == false)
+    }
+
+    // The session answers later (off the main thread in the app): nothing
+    // plays before it is on, and what happened meanwhile wins.
+
+    @Test func nothingPlaysBeforeTheSessionIsOn() throws {
+        session.holds = true
+        let player = player()
+        player.play(episode())
+        let output = try #require(outputs.value.first)
+        #expect(output.calls == ["load https://media.example.com/a.mp3"])
+        #expect(player.phase == .loading)
+        session.answer()
+        #expect(output.calls.last == "play")
+        // Resuming waits for the session again.
+        output.onEvent?(.playing(true))
+        player.pause()
+        player.resume()
+        #expect(player.phase == .playing)
+        #expect(output.calls.last == "pause")
+        session.answer()
+        #expect(output.calls.last == "play")
+    }
+
+    @Test func aPauseOrAnInterruptionWhileTheSessionStartsKeepsItPaused() throws {
+        session.holds = true
+        let player = player()
+        player.play(episode())
+        let output = try #require(outputs.value.first)
+        player.pause()
+        session.answer()
+        #expect(player.phase == .paused)
+        #expect(!output.calls.contains("play"))
+
+        player.resume()
+        events.handler?(.interrupted)
+        session.answer()
+        #expect(player.phase == .paused)
+        #expect(!output.calls.contains("play"))
+
+        // A later stop still turns the session off.
+        player.stop()
+        #expect(session.calls.last == "deactivate")
+    }
+
+    @Test func aStopWhileTheSessionStartsPlaysNothingAndTurnsItOff() throws {
+        session.holds = true
+        let player = player()
+        player.play(episode())
+        let output = try #require(outputs.value.first)
+        player.stop()
+        session.answer()
+        #expect(!output.calls.contains("play"))
+        #expect(player.phase == .idle)
+        // Asked in this order, so the session ends off.
+        #expect(session.calls == ["activate", "deactivate"])
+    }
+
+    @Test func onlyTheLatestEpisodePlaysWhenTheSessionAnswers() throws {
+        session.holds = true
+        let player = player()
+        player.play(episode("a"))
+        player.play(episode("b"))
+        let first = try #require(outputs.value.first)
+        let second = try #require(outputs.value.last)
+        session.answer()
+        #expect(!second.calls.contains("play"), "the answer to the first ask is ignored")
+        session.answer()
+        #expect(!first.calls.contains("play"))
+        #expect(second.calls.last == "play")
+        #expect(player.episode?.title == "Episode b")
+    }
+
+    @Test func aSessionThatWillNotStartFailsTheEpisode() throws {
+        session.holds = true
+        let player = player()
+        player.play(episode())
+        let output = try #require(outputs.value.first)
+        session.answer(false)
+        #expect(player.phase == .failed)
+        #expect(!output.calls.contains("play"))
+        #expect(output.calls.last == "unload")
+        #expect(nowPlaying.detaches == 1)
     }
 
     /// The microphone and the reading aloud pause the podcast first.

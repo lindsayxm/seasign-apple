@@ -30,9 +30,13 @@ protocol ListenAudioOutput: AnyObject {
 @MainActor
 protocol ListenAudioSession: AnyObject {
     /// The playback category (spoken audio), on. Set on every play: the
-    /// voice features leave the shared session in their own state.
-    func activate() throws
-    /// Off, other apps told they may resume.
+    /// voice features leave the shared session in their own state. The
+    /// system work runs off the main thread (AVAudioSession reports a hang
+    /// risk when it is called there; seen live, task 250) and `done` comes
+    /// back on the main actor with whether the session is on.
+    func activate(_ done: @escaping @MainActor @Sendable (Bool) -> Void)
+    /// Off, other apps told they may resume. Done after any activation
+    /// asked before it.
     func deactivate()
 }
 
@@ -114,6 +118,8 @@ final class ListenPlayer {
     @ObservationIgnored private var output: (any ListenAudioOutput)?
     @ObservationIgnored private var sessionActive = false
     @ObservationIgnored private var attached = false
+    /// Counts activations asked for; an answer for an older one is ignored.
+    @ObservationIgnored private var activation = 0
 
     init(
         makeOutput: @escaping @MainActor () -> any ListenAudioOutput,
@@ -263,20 +269,30 @@ final class ListenPlayer {
 
     // MARK: System
 
+    /// Asks for the session, and plays once it is on, unless the episode was
+    /// paused, stopped or replaced meanwhile.
     private func start() {
-        do {
-            try session.activate()
-            sessionActive = true
-        } catch {
+        activation += 1
+        let token = activation
+        // Counted as on from the ask: a stop deactivates, and the session
+        // does that after the activation (one queue, in order).
+        sessionActive = true
+        if phase == .paused { phase = .playing }
+        publish()
+        session.activate { [weak self] isOn in self?.activated(isOn, token: token) }
+    }
+
+    private func activated(_ isOn: Bool, token: Int) {
+        guard token == activation, episode != nil else { return }
+        guard isOn else {
             // Without the playback session nothing would be heard.
             unloadOutput()
             phase = .failed
             detachSystem()
             return
         }
+        guard phase == .playing || phase == .loading else { return }
         output?.play()
-        if phase == .paused { phase = .playing }
-        publish()
     }
 
     private func attachSystem() {

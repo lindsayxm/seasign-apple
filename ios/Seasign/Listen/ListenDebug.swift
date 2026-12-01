@@ -89,7 +89,7 @@ extension ListenPlayer {
     }
 
     private final class SilentSession: ListenAudioSession {
-        func activate() throws {}
+        func activate(_ done: @escaping @MainActor @Sendable (Bool) -> Void) { done(true) }
         func deactivate() {}
     }
 

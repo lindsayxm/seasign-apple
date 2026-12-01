@@ -668,6 +668,19 @@ const MAX_SHORT_FIELD = 64;
 /** The longest episode believed, in seconds (100 hours). */
 const MAX_DURATION_SECONDS = 360_000;
 
+/**
+ * A podcast's `<link>` (channel or item), only when written as an absolute
+ * http(s) address (RSS 2.0 asks for one), then checked as any link. StarTalk's
+ * real feed (2026-11-30) has `<link>siriusxm.com</link>`, which resolved
+ * against the feed's address became the dead
+ * `https://feeds.simplecast.com/siriusxm.com`; a bare host is not guessed at.
+ */
+function absoluteRssLink(node: XmlNode | null, base: URL): string | null {
+  if (!node) return null;
+  const raw = textField(node, MAX_LINK_LENGTH).trim();
+  return /^https?:\/\//i.test(raw) ? safeLink(raw, base) : null;
+}
+
 export type MediaEntry = {
   /** Plain text, at most MAX_TITLE; may be empty. */
   title: string;
@@ -725,7 +738,7 @@ function mediaRssEntry(item: XmlNode, base: URL): MediaEntry {
     enclosureUrl: enclosure ? attribute(enclosure, "url") : null,
     enclosureType: enclosure ? (attribute(enclosure, "type")?.trim().toLowerCase().slice(0, MAX_SHORT_FIELD) ?? null) : null,
     durationSeconds: duration === "" ? null : parseDuration(duration),
-    link: linkNode ? safeLink(textField(linkNode, MAX_LINK_LENGTH), base) : null,
+    link: absoluteRssLink(linkNode, base),
   };
 }
 
@@ -768,7 +781,7 @@ export function parseMediaFeed(text: string, feedUrl: URL): MediaFeed {
       format: "rss",
       title: orNull(titleNode ? htmlField(titleNode, MAX_SOURCE) : ""),
       author: orNull(shortOrSource(child(channel, "itunes:author"))),
-      link: linkNode ? safeLink(textField(linkNode, MAX_LINK_LENGTH), base) : null,
+      link: absoluteRssLink(linkNode, base),
       entries,
     };
   }

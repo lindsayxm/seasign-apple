@@ -117,6 +117,10 @@ let listenResolvePodcast = """
         #expect(ListenRowText.text(name: "Show", title: "") == "Show")
         #expect(ListenRowText.accessibility(name: "lindsay.making", title: "hum@n_3l3m3nts") == "lindsay.making, hum@n_3l3m3nts")
         #expect(ListenRowText.accessibility(name: "Show", title: nil) == "Show")
+        // The separator is a plain hyphen-minus between spaces, as the user
+        // wrote it (the mono face draws it wide, like a dash).
+        let separator = ListenRowText.text(name: "a", title: "b").unicodeScalars.map(\.value)
+        #expect(separator == [0x61, 0x20, 0x2D, 0x20, 0x62])
     }
 
     private func entry(_ kind: ListenKind, _ canonical: String, opensIn: ListenOpensIn? = nil) -> ListenEntry {

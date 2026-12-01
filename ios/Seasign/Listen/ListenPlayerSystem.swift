@@ -152,16 +152,40 @@ final class SystemListenAudioOutput: ListenAudioOutput {
 /// The shared audio session in the playback category, spoken audio mode, so
 /// a podcast plays with the ring switch on silent and the screen locked
 /// (the `audio` background mode, approved by the user on 2026-11-30).
+///
+/// The calls run on one serial queue, never the main thread: on the main
+/// thread `setCategory` and `setActive` logged an "AVAudioSession Hang Risk"
+/// runtime issue on every play, resume and stop (task 250's live check).
+/// One queue keeps a stop's deactivation after the activation before it.
 @MainActor
 final class SystemListenAudioSession: ListenAudioSession {
-    func activate() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio, options: [])
-        try session.setActive(true)
+    private nonisolated static let queue = DispatchQueue(label: "technology.artisan.seasign.listen-session", qos: .userInitiated)
+
+    func activate(_ done: @escaping @MainActor @Sendable (Bool) -> Void) {
+        Self.queue.async(execute: Self.activation(done))
     }
 
     func deactivate() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Self.queue.async(execute: Self.deactivation())
+    }
+
+    private nonisolated static func activation(_ done: @escaping @MainActor @Sendable (Bool) -> Void) -> @Sendable () -> Void {
+        {
+            let session = AVAudioSession.sharedInstance()
+            var isOn = true
+            do {
+                try session.setCategory(.playback, mode: .spokenAudio, options: [])
+                try session.setActive(true)
+            } catch {
+                isOn = false
+            }
+            let answer = isOn
+            Task { @MainActor in done(answer) }
+        }
+    }
+
+    private nonisolated static func deactivation() -> @Sendable () -> Void {
+        { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 }
 
