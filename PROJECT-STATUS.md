@@ -316,3 +316,13 @@ Entry format:
   - The approved line "Your account keeps your settings on all your devices." now shows nowhere (its branch in the Account section is unreachable); the longer new line replaces it.
   - Lesson: a task that deletes a route file must check the generated spec still builds a client; no API test caught the lost security scheme until the lead added one.
   - Debug: `-debugOpenSettings` now needs `-debugAccount signedIn`; `-debugAccountPrompt YES` shows the first-open prompt. On T218 Test the prompt flag is set (`-accountPromptDone NO` shows it again). Most subagent commits carry a `Claude Opus 5.5` co-author line; history is not rewritten.
+
+## 2026-12-01 (later) — the user's first sign-in test: the local server needed an auth secret
+
+- Done: no code changed. The user tried the sign-up flow; after the Apple password no account was created, because no server was running (Debug builds call `http://localhost:8787`, `ios/Seasign/API/SeasignAPI.swift`; nothing is deployed, #157). The lead applied the local D1 migrations (0009 and 0010 were pending) and started `npx wrangler dev --port 8787` in `api/`. Sign-in first answered 503 `auth_unavailable`; the user then set `BETTER_AUTH_SECRET` in the local secrets file themselves; after a restart a dummy token is answered 401 `INVALID_TOKEN`, so accounts are on locally.
+- In flight: nothing claimed. The user had not yet reported the result of a retry with a real Sign in with Apple when the session ended.
+- Next:
+  1. Ask the user how the retry went. A real Apple token has never gone through the server. If it fails, read the `wrangler dev` output. Untested suspect: `BETTER_AUTH_URL` in `api/wrangler.jsonc` names `https://api.seasign.app` while the local server is `http://localhost:8787`.
+  2. The local server stops with the session: start it again with `npx wrangler dev --port 8787` in `api/` (a change to the local secrets file needs a restart; it was not picked up live).
+  3. The open items of the entry above are unchanged: the five strings of #260 and the two questions for the user, then #259, #253, #157.
+- Notes: the lead did not see which message the app showed the user after the failed sign-in, nor which device they used. If the app showed no message at all, that is a bug to file.
