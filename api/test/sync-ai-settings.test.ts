@@ -364,6 +364,7 @@ describe("THE HARD RULE (Seasign never pays for AI): a synced mode of ai_search 
   const lapsed: [string, Parameters<typeof insertRow>[1]][] = [
     ["expired", { state: "expired", expiresAt: Date.now() - DAY }],
     ["in billing retry", { state: "billing_retry" }],
+    ["in its grace period", { state: "grace_period" }],
     ["revoked", { state: "revoked", revokedAt: Date.now() - DAY }],
     ["refunded", { revokedAt: Date.now() - MINUTE }],
   ];
@@ -377,7 +378,8 @@ describe("THE HARD RULE (Seasign never pays for AI): a synced mode of ai_search 
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual(INVALID_DISCOVER);
     }
-    // The stored mode and interests stay, untouched and still encrypted.
+    // Sync pauses (until task 256 makes sync need only a session); the stored mode and interests stay, untouched and still encrypted.
+    expect((await call("GET", "/v1/sync/settings", b)).status).toBe(403);
     const stored = await storedSettings(userId);
     expect(stored.map((row) => row.key).sort()).toEqual(["aiInterests", "aiMode"]);
     expect(JSON.stringify(stored)).not.toContain(SECRET_WORD);

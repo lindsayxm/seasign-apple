@@ -9,9 +9,11 @@
 // `input` as a string, `include`, `max_tool_calls`, `max_output_tokens`,
 // `reasoning.effort`, `store`), /api/docs/guides/error-codes.
 // Not re-read on 2026-12-01 (the reference page is too long to reach them):
-// the Response object's `status` values and the shape of `action.sources`
-// entries. Both are read tolerantly: an unknown shape gives no citations,
-// and no citations give no items.
+// the Response object's `status` values and the full shape of
+// `action.sources` entries (the guide shows only their `url`). Both are read
+// tolerantly; an entry shape not recognised gives no citation, and with no
+// citations at all a search answers no items. NOT YET CHECKED AGAINST A REAL
+// CALL: if OpenAI searches come back empty, look here first.
 import { DiscoverFailure, type Adapter, type Citation, type DiscoverErrorCode } from "./types.ts";
 import { asArray, asString, errorField, isRecord } from "./http.ts";
 import { INSTRUCTIONS, MAX_OUTPUT_TOKENS, MAX_SEARCHES, buildInput } from "./prompt.ts";
@@ -81,7 +83,10 @@ export const openai: Adapter = {
         }
       } else if (item.type === "web_search_call" && isRecord(item.action)) {
         for (const source of asArray(item.action.sources)) {
-          if (isRecord(source) && source.type === "url" && typeof source.url === "string") citations.push({ url: source.url });
+          // The guide (2026-12-01) evidences only `url` on an entry; `type: "url"` is from the
+          // reference read on 2026-11-15. An entry with a url and no other type counts;
+          // a labelled feed (`oai-weather` and the like) has no page url and is skipped.
+          if (isRecord(source) && typeof source.url === "string" && (source.type === undefined || source.type === "url")) citations.push({ url: source.url });
         }
         // A page the model opened is a page the provider fetched.
         if (item.action.type === "open_page" && typeof item.action.url === "string") citations.push({ url: item.action.url });

@@ -423,8 +423,14 @@ describe("openai adapter: reading the answer", () => {
 
   it("tolerates unknown output items and source shapes", async () => {
     const body = openaiBody(modelJson(MODEL_ITEMS.slice(0, 1)), CITES.slice(0, 1)) as { output: unknown[] };
-    body.output.unshift(null, "text", { type: "web_search_call", action: { type: "search", sources: [{ type: "api", name: "oai-weather" }, 7, null] } }, { type: "future_thing" });
+    body.output.unshift(null, "text", { type: "web_search_call", action: { type: "search", sources: [{ type: "api", name: "oai-weather" }, { type: "api", url: "https://observatory.example.org/news/first-light/" }, 7, null] } }, { type: "future_thing" });
     expect((await searchOpenai(() => json(body))).items).toEqual(EXPECTED_ITEMS.slice(0, 1));
+  });
+
+  it("counts a source entry that has a url and no type", async () => {
+    const body = openaiBody(modelJson(MODEL_ITEMS.slice(0, 2)), CITES.slice(0, 1)) as { output: Record<string, unknown>[] };
+    body.output[1]!.action = { type: "search", queries: ["telescope first light"], sources: [{ url: CITES[1]!.url }] };
+    expect((await searchOpenai(() => json(body))).items).toEqual(EXPECTED_ITEMS.slice(0, 2));
   });
 });
 
