@@ -1,11 +1,11 @@
 ---
 id: 258
 title: iOS: AI search on the person's own key (Anthropic or OpenAI): key screen, Keychain, cap slider; spec and client regenerated
-status: todo
-owner: 
+status: in-progress
+owner: implementer-2
 depends_on: [255, 256, 257]
 created: 2026-12-01T14:28:30Z
-updated: 2026-12-01T14:28:30Z
+updated: 2026-12-01T15:28:55Z
 ---
 
 ## Goal
@@ -33,3 +33,4 @@ Follow plans/2026-12-01-free-app-own-ai-key.md, phone item 4, and the hard rule 
 ## Log
 
 - 2026-12-01T14:28:30Z [li] created (todo)
+- 2026-12-01T15:28:55Z [implementer-2] status: todo → in-progress — claimed by implementer-2
