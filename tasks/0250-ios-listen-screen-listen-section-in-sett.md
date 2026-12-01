@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-4
 depends_on: []
 created: 2026-12-01T01:00:40Z
-updated: 2026-12-01T01:49:51Z
+updated: 2026-12-01T02:13:17Z
 ---
 
 ## Goal
@@ -24,6 +24,7 @@ Plan: plans/2026-11-30-listen.md items 5 and 6 (item 7, sync, is a later task). 
 
 ## What's been tried
 
+- New test files added after xcodegen generate are silently left out of the test target: a full run (1403 tests) had no Listen suites. Run xcodegen generate again after adding files. Also: other sessions run xcodebuild on the same iPhone 17 simulator; one of this task's runs overlapped and was killed (signal kill) — wait for pgrep -x xcodebuild to be empty right before starting.
 
 ## Log
 
@@ -32,3 +33,9 @@ Plan: plans/2026-11-30-listen.md items 5 and 6 (item 7, sync, is a later task). 
 - 2026-12-01T01:29:09Z [li] status: backlog → todo
 - 2026-12-01T01:29:09Z [implementer-4] status: todo → in-progress — claimed by implementer-4
 - 2026-12-01T01:49:51Z [implementer-4] Structure: ios/Seasign/Listen/ (ListenLink + CachedListenState models, ListenRules pure, ListenAPI extension over SeasignAPI, ListenStore, ListenModel modelled on FeedModel, ListenPlayer over protocols + ListenPlayerSystem AV adapters, ListenPlayerPanel, ListenSettingsSection, ListenWiring, ListenDebug); Tabs/ListenView.swift replaced. Shared files touched minimally: Models.swift (2 models in the schema lists), StarterContent (listenLinks seeded after the existing seeds, +5..+7 ms), SeasignApp (one more Session value, environment), MainTabsView (refresh at launch/foreground while active), TodayView (voice wrapped in ListenPausingListener/Speaker), SettingsGate (addListenLink locked, removeListenLink usable), SettingsView, project.yml (+audio background mode) + regenerated Info.plist. Nothing in Sync/. Starters: fresh install only, like task 218 (existing installs get none). Rows show the STORED name (starter wording or resolve's) + the feed's title. Refresh interval 30 min (server cache). Player never resumes by itself after an interruption.
+- 2026-12-01T02:07:51Z [implementer-4] Suite on iPhone 17 / iOS 27.2: one failure not from this task: SessionBearerTests.theListMatchesTheSpecsBearerOperations. openapi/openapi.json (task 249) marks getSyncListenLinks/postSyncListenLinks with bearerAuth; SessionBearer.operations (ios/Seasign/Account/SessionToken.swift) lacks them. Neither input changed here (git diff HEAD~1 -- openapi ios/Seasign/Account is empty). Left for the listen-links sync task (adding the two names). GooglePushTests.theAppAsksForBackgroundPushesButNoPermission updated for the approved audio mode.
+- 2026-12-01T02:07:51Z [implementer-4] tried: New test files added after xcodegen generate are silently left out of the test target: a full run (1403 tests) had no Listen suites. Run xcodegen generate again after adding files. Also: other sessions run xcodebuild on the same iPhone 17 simulator; one of this task's runs overlapped and was killed (signal kill) — wait for pgrep -x xcodebuild to be empty right before starting.
+- 2026-12-01T02:11:59Z [implementer-4] Final run iPhone 17 / iOS 27.2: Test run with 1439 tests in 147 suites, 1 issue (the bearer list test above, not this task); ListenRulesTests, ListenModelTests, ListenStoreTests, ListenPlayerTests, SettingsGateTests, SettingsViewWiringTests, StarterContentTests, LocalStoreTests pass. Screenshots on T218 Test (82EABBFC): listen-starters.png, listen-player-and-problem.png, settings-listen.png in the session scratchpad. ListenPlayerSystem (AVPlayer, session, now playing, remote commands, notifications) never executed: no real audio played. Commits 08f1b4b, then the stays-paused fix.
+- 2026-12-01T02:11:59Z [implementer-4] status: in-progress → review
+- 2026-12-01T02:13:17Z [implementer-4] status: review → in-progress
+- 2026-12-01T02:13:17Z [implementer-4] LEAD after the implementer's report: before review, a live check. ListenPlayerSystem.swift (AVPlayer, audio session, lock-screen controls) has never run, and no row has been read from the real local API. Run the API locally and the app on the T218 Test simulator, read the three starter rows for real, play StarTalk, and fix what does not work. Also confirm the separator between name and title is a plain hyphen-minus (U+002D) between spaces, as the user wrote it.
