@@ -5,7 +5,7 @@ status: in-progress
 owner: implementer-2
 depends_on: [255, 256, 257]
 created: 2026-12-01T14:28:30Z
-updated: 2026-12-01T15:28:55Z
+updated: 2026-12-01T15:31:31Z
 ---
 
 ## Goal
@@ -34,3 +34,7 @@ Follow plans/2026-12-01-free-app-own-ai-key.md, phone item 4, and the hard rule 
 
 - 2026-12-01T14:28:30Z [li] created (todo)
 - 2026-12-01T15:28:55Z [implementer-2] status: todo → in-progress — claimed by implementer-2
+- 2026-12-01T15:30:16Z [implementer-2] Step 1: npm run openapi in api/ writes a spec whose sync and account routes still say security: [{bearerAuth: []}] (api/src/routes/sync.ts lines 539, 555, 803, 859; api/src/routes/account.ts line 130) but components.securitySchemes.bearerAuth is gone: it was registered only in api/src/routes/subscription.ts, deleted by 9a75e0d (task 256). swift-openapi-generator refuses the spec: 'Problem encountered when parsing bearerAuth in Document.paths[/v1/sync/calendar-links].get.security: Each key found in a Security Requirement dictionary must refer to a Security Scheme present in the Components dictionary.' (TEST BUILD FAILED). Fix belongs in api/ (register the bearerAuth security scheme on a route file that still exists, e.g. sync.ts or app.ts), which this task may not edit. Spec change not committed; openapi/openapi.json restored to HEAD.
+- 2026-12-01T15:30:16Z [implementer-2] status: in-progress → blocked — npm run openapi produces an invalid spec: bearerAuth security scheme no longer registered after task 256 (it lived in the deleted subscription.ts), but sync and account routes still reference it; the Swift OpenAPI generator refuses the spec. Needs a small api/ fix first.
+- 2026-12-01T15:31:31Z [implementer-2] lead: the blocker is fixed in the API (the bearerAuth scheme is registered in api/src/routes/sync.ts; api/test/spec-security.test.ts pins it). API suite by the lead at this commit: 36 files, 2311 tests passed, tsc 0. Start again from step 1.
+- 2026-12-01T15:31:31Z [implementer-2] status: blocked → in-progress

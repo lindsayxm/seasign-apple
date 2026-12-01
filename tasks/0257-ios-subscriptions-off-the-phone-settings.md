@@ -5,7 +5,7 @@ status: done
 owner: implementer-2
 depends_on: []
 created: 2026-12-01T14:28:30Z
-updated: 2026-12-01T15:21:55Z
+updated: 2026-12-01T15:44:52Z
 ---
 
 ## Goal
@@ -46,3 +46,4 @@ Follow plans/2026-12-01-free-app-own-ai-key.md, phone item 3. The app is free: r
 - 2026-12-01T15:21:55Z [implementer-2] criterion 3 met: xcodebuild test on iPhone 17 passes (Test run ... passed, ** TEST SUCCEEDED **, no '✘ Test' lines); screenshots of Settings (top and the Account section) from the T218 Test simulator
 - 2026-12-01T15:21:55Z [implementer-2] review (independent reviewer, own export of 44e9030: 1319 tests in 143 suites passed on iPhone 17, TEST SUCCEEDED, 0 failed lines): pass. Sign-in runs the owner check and wipe before the first sync cycle; no new removal-by-absence case; SwiftData and identity files unchanged. Follow-ups passed to task 258: ZipEditor and HUDRule.usesAccent lost their only tests; stale comments (TodayView 198, SyncEngine 261, HUDColourSettingsSection, HUDForm 183, StarterContent 5); the Account header shows alone when the Keychain is unreadable (hide it). Open for the user: Google push still waits for a session although Google is now open to signed-out people.
 - 2026-12-01T15:21:55Z [implementer-2] status: review → done
+- 2026-12-01T15:44:52Z [implementer-2] user, 2026-12-01: 'the wording you asked for approval on is fine on #257' (the title Account, the line above the sign-in button, the delete-account confirmation).

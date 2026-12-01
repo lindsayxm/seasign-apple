@@ -34,6 +34,15 @@ Restore by reading the old files (`git show eb9125d^:<path>` for the API, `git s
 3. Subscriptions off the phone: the gate, popup, StoreKit code and test configuration deleted; every Settings section open; Sign in with Apple offered in the Account section; sync runs for a signed-in account. Parallel with the API lane; does not regenerate the spec.
 4. After 1 to 3: regenerate the spec and client; AI search on the person's key: provider choice (Anthropic, OpenAI), the key screen, the Keychain store, the cap slider; the one-time confirmation names the chosen provider; `aiMode` and `aiInterests` still sync, the key and the provider do not.
 
+## Added later on 2026-12-01: an account before changing settings (task 260)
+
+The user's flow: download for free; on first open a prompt to create an account (Sign in with Apple), which can be skipped with "Not now"; after signing in every feature is available.
+
+- Without an account: Today with the starter content, and the zip code can be set. Settings, "Add your calendar" and every other way to change settings ask the person to sign in.
+- Signed out later or the session ended: the data on the phone stays and keeps showing; Settings is locked until they sign in again; AI search does not run.
+- Google Calendar push keeps waiting for a session (task 238's rule), which now matches: connecting Google needs an account.
+- This is the 2026-11-24 gate again with an account in place of a purchase. Reference: `git show 88413f9^:ios/Seasign/Subscription/SettingsGate.swift` and `SettingsCover.swift`. No purchase, no price, no restore.
+
 ## For the user
 
 - New wording needs approval (each task lists its strings).

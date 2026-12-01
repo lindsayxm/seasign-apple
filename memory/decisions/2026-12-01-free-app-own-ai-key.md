@@ -11,6 +11,15 @@ The user's answers to the lead's questions:
 - **Unused subscription files may be deleted** (the paywall popup, StoreKit code and test configuration, the server's App Store check, link route, notification handler, their tests). Database tables stay.
 - **Testing for this work: iPhone 17 simulator only**, screenshots on the T218 Test simulator. The iOS 18.3.1 run stays owed before a release (task 253).
 
+Later the same day the user changed the account rule. Their words: "an account should be required before updating settings (including adding a calendar) so the flwo should be user goes to app store, downloads the app for free, on first open they should be prompted to create an account - after creating an account all features are available. the wording you asked for approval on is fine on #257". Their answers to the lead's questions:
+
+- **The first-open prompt can be skipped with "Not now".** The person then sees Today with the starter content; Settings and "Add your calendar" ask them to sign in. Rejected: forcing sign-in before anything is usable (an App Review risk).
+- **The zip code stays free**, as before; everything else in Settings needs an account.
+- **Signed out later (or the session ended): data stays on the phone and keeps showing; Settings locks until they sign in again; AI search stops.** Rejected: going back to the starter state.
+- **Wording from task 257 approved:** the section title "Account", "Your account keeps your settings on all your devices." above the sign-in button, and the delete-account confirmation without the subscription sentence.
+
+This also settles the lead's open question on Google Calendar push: connecting Google needs an account, so push waiting for a session stays as it is. Built by task 260.
+
 The lead's calls (told to the user, not asked):
 
 - The cap slider on the phone comes back and the one-search-a-day limit goes, since the person pays for their own searches.
