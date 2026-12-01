@@ -52,6 +52,32 @@ import Testing
         #expect(!target.requests.contains { $0.header("x-llm-key") != nil })
     }
 
+    /// Task 260 (from task 258's review): a route that carries the session
+    /// bearer, redirected to another host. The first server got the token
+    /// (where the app sent it); the target never sees a request, so the
+    /// token never reaches it. A sync pull and the account's deletion.
+    @Test(arguments: [301, 302, 303, 307, 308])
+    func aRedirectOnASessionRouteNeverHandsTheTokenOn(status: Int) async throws {
+        let (first, target) = try await servers(status: status)
+        defer {
+            first.stop()
+            target.stop()
+        }
+        let api = SeasignAPI(serverURL: first.url, keyNeedsHTTPS: false, session: InMemorySessionTokenStore(.sample))
+        let pulled = await api.pullSettings()
+        if case .success = pulled { Issue.record("a redirect must not succeed") }
+        let deleted = await api.deleteAccount(appleCode: nil, deviceToken: nil, googleToken: nil)
+        #expect(deleted != .deleted(appleAccessRevoked: true))
+        #expect(deleted != .deleted(appleAccessRevoked: false))
+        // Positive control: both carried the bearer to the first server.
+        #expect(first.requests.count == 2)
+        #expect(first.requests.allSatisfy { $0.header("authorization") == "Bearer " + fakeSession })
+        // ...and the redirect target got nothing at all.
+        #expect(target.requests.isEmpty)
+        #expect(!target.requests.contains { $0.header("authorization") != nil })
+        #expect(!String(reflecting: pulled).contains(fakeSession))
+    }
+
     /// Every route goes through the same session, not only discover.
     @Test func aRedirectOnAnyOtherRouteFailsToo() async throws {
         let (first, target) = try await servers(status: 307)

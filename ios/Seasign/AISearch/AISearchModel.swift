@@ -313,14 +313,22 @@ final class AISearchModel {
     /// The person confirmed the notice for `chosen`: it becomes the provider
     /// (if it was not), the confirmation is stored, and AI search is turned
     /// on when it can be. Returns false, storing no confirmation, if the
-    /// store could not be written; AI search then stays as it was.
+    /// store could not be written; AI search and the provider then stay as
+    /// they were.
     @discardableResult
     func confirmSharing(for chosen: AIKeyProvider) -> Bool {
-        if chosen != provider { setProvider(chosen) }
         if !confirmedProviders.contains(chosen) {
             var next = confirmedProviders
             next.insert(chosen)
-            settingsRow().aiConfirmedProvidersRaw = Self.confirmedRaw(next)
+            // The provider and its confirmation are saved together, before
+            // anything in memory changes (task 260, from task 258's review):
+            // a save that fails leaves both as they were.
+            let row = settingsRow()
+            row.aiConfirmedProvidersRaw = Self.confirmedRaw(next)
+            if chosen != provider {
+                row.aiProviderRaw = chosen.rawValue
+                row.aiKeyRefused = nil
+            }
             do {
                 try commit(context)
             } catch {
@@ -330,6 +338,8 @@ final class AISearchModel {
             }
             confirmedProviders = next
         }
+        // Saved above when it was not confirmed yet; memory follows now.
+        if chosen != provider { setProvider(chosen) }
         if mode == .aiSearch {
             // Already chosen (another provider before, or from sync): it now
             // runs here if it can.

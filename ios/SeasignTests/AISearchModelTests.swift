@@ -325,6 +325,33 @@ private final class AIClock: @unchecked Sendable {
         #expect(stub.count == 0)
     }
 
+    /// Task 260 (from task 258's review): confirming another provider whose
+    /// confirmation cannot be saved changes nothing, the provider included,
+    /// in memory and in the store; searches still go to the first one.
+    @Test func aConfirmationForAnotherProviderThatCannotBeWrittenKeepsTheProvider() async throws {
+        let writes = FailingWrites()
+        let s = try setup(provider: .anthropic, writes: writes)
+        #expect(s.ai.isActive)
+        #expect(s.ai.asksConfirmationToSwitch(to: .openai))
+        writes.fail = true
+        #expect(!s.ai.confirmSharing(for: .openai))
+        #expect(s.ai.provider == .anthropic)
+        #expect(s.ai.confirmedProviders == [.anthropic])
+        #expect(s.ai.isActive)
+        writes.fail = false
+        let row = try settingsRow(s.context)
+        #expect(row.aiProviderRaw == AIKeyProvider.anthropic.rawValue)
+        #expect(row.aiConfirmedProvidersRaw == "anthropic")
+        await s.ai.searchNow()
+        let request = try #require(stub.requests.first)
+        #expect(sentProvider(request) == "anthropic")
+        // A save that works: both change together.
+        #expect(s.ai.confirmSharing(for: .openai))
+        #expect(s.ai.provider == .openai)
+        #expect(try settingsRow(s.context).aiProviderRaw == AIKeyProvider.openai.rawValue)
+        #expect(try settingsRow(s.context).aiConfirmedProvidersRaw == "anthropic,openai")
+    }
+
     // MARK: The key
 
     @Test func aKeyOfTheWrongShapeIsNotSaved() throws {
@@ -1012,6 +1039,15 @@ private final class AIClock: @unchecked Sendable {
             #expect(dumped.contains("InMemoryKeyStore"))
             #expect(!dumped.contains(fakeKey))
             #expect(!String(describing: ai).contains(fakeKey))
+            // Task 260 (from task 258's review): the model is signed in, and
+            // its session token is in none of it either.
+            #expect(ai.sessionStatus == .present)
+            #expect(tokens.stored?.secret == fakeSession)
+            #expect(dumped.contains("sessionStore"))
+            #expect(!dumped.contains(fakeSession))
+            #expect(!String(describing: ai).contains(fakeSession))
+            #expect(!String(reflecting: tokens).contains(fakeSession))
+            #expect(!String(describing: ai.problem as Any).contains(fakeSession))
             #expect(!String(reflecting: keys).contains(fakeKey))
             let key = try #require(APIKey(typed: fakeKey))
             #expect(String(describing: key) == "<redacted>")

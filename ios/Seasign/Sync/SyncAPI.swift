@@ -102,8 +102,9 @@ struct SyncPushed: Sendable, Equatable {
 /// and the interests too (the user's decision of 2026-11-30); they are data
 /// only: taking them never starts a search, gives the one-time confirmation
 /// or loosens any check (`AIRule`). Nothing else syncs: not the voice, not
-/// the confirmation (`aiSharingConfirmed`, asked on each phone), not this
-/// phone's AI search state. In the order a pull applies them: the interests
+/// the confirmations (`aiConfirmedProvidersRaw`, asked on each phone for
+/// each provider), not the provider chosen (`aiProviderRaw`) or its key,
+/// not this phone's AI search state. In the order a pull applies them: the interests
 /// before the mode, since Let AI Search with no interest reads as Use My
 /// List (`SyncLocal.take`).
 enum SyncSettingKey: String, CaseIterable, Sendable {
