@@ -25,7 +25,15 @@ import OpenAPIRuntime
 ///   revision, the cursor `<revision>.<floor>`, `reset`;
 /// - the live-row limits (`limit_reached`), tombstones capped at the limit
 ///   and at 90 days with the floor raised to the highest dropped revision;
-/// - settings merged per key by time.
+/// - settings merged per key by time; since task 247 also `aiMode` (exactly
+///   `my_list` or `ai_search`) and `aiInterests` (0 to 8000 UTF-16 units,
+///   the hidden-character rule), neither nullable; with
+///   `interestsKeyMissing` a settings pull leaves the interests out and
+///   names them in `unreadable`, and a push carrying them is a 503 storing
+///   nothing (task 241's contract);
+/// - every pull page carries `resetReason` and `epoch`, and the settings pull
+///   `epoch` (task 241's fields; the epoch is fixed, `epoch`, and the cursor
+///   keeps its old form: the phone treats both as opaque).
 ///
 /// WHERE IT MAY DIFFER FROM THE REAL SERVER. The hidden-character rule is
 /// the app's own Swift port (`SyncText.isClean`), pinned separately against
@@ -89,6 +97,19 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         set { lock.withLock { noKey = newValue } }
     }
     private var noKey = false
+    /// True: the server cannot read or store the interests (its key for
+    /// them missing or changed).
+    var interestsKeyMissing: Bool {
+        get { lock.withLock { noInterestsKey } }
+        set { lock.withLock { noInterestsKey = newValue } }
+    }
+    private var noInterestsKey = false
+    /// The sync epoch every answer carries.
+    var epoch: String {
+        get { lock.withLock { epochValue } }
+        set { lock.withLock { epochValue = newValue } }
+    }
+    private var epochValue = "0"
     /// Nil: the network is down for every request (no answer at all).
     var reachable: Bool {
         get { lock.withLock { isReachable } }
@@ -443,7 +464,8 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         let limit = min(asked, pageCap ?? asked)
         let floor = floors[path] ?? 0
         if cursorRevision > revision || (cursorRevision != 0 && cursorRevision < floor && cursorFloor != floor) {
-            return (200, ["rows": [], "cursor": "0", "more": false, "reset": true], nil)
+            let reason = cursorRevision > revision ? "restored" : "tombstones_dropped"
+            return (200, ["rows": [], "cursor": "0", "more": false, "reset": true, "resetReason": reason, "epoch": epochValue], nil)
         }
         let page = (rows[path] ?? [:]).filter { $0.value.revision > cursorRevision }.sorted { $0.value.revision < $1.value.revision }.prefix(limit)
         var out: [[String: Any]] = []
@@ -463,19 +485,25 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             lastRevision = row.revision
         }
         let cursor = lastRevision == 0 && floor == 0 ? "0" : "\(lastRevision).\(floor)"
-        return (200, ["rows": out, "cursor": cursor, "more": endless || cut || page.count == limit, "reset": false], nil)
+        return (200, ["rows": out, "cursor": cursor, "more": endless || cut || page.count == limit, "reset": false, "resetReason": NSNull(), "epoch": epochValue], nil)
     }
 
     // MARK: Settings
 
     private func pullSettings() -> [String: Any] {
-        var out: [String: Any] = [:]
-        for (key, entry) in settings { out[key] = ["value": entry.value, "updatedAt": entry.updatedAt] }
+        var out: [String: Any] = ["epoch": epochValue]
+        for (key, entry) in settings {
+            if key == "aiInterests", noInterestsKey {
+                out["unreadable"] = ["aiInterests"]
+                continue
+            }
+            out[key] = ["value": entry.value, "updatedAt": entry.updatedAt]
+        }
         return out
     }
 
     private func pushSettings(_ body: Data) -> (Int, Any, Int?) {
-        let keys: Set<String> = ["zip", "hudHue", "hudLightness"]
+        let keys: Set<String> = ["zip", "hudHue", "hudLightness", "aiMode", "aiInterests"]
         guard let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
               !object.isEmpty, Set(object.keys).isSubset(of: keys)
         else { return (400, error("invalid_request"), nil) }
@@ -485,7 +513,12 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
                   let updatedAt = Self.int(entry["updatedAt"]), (Self.starter...Self.latest).contains(updatedAt),
                   let value = entry["value"]
             else { return (400, error("invalid_request"), nil) }
-            if !(value is NSNull) {
+            if key == "aiMode" || key == "aiInterests" {
+                // Not nullable.
+                guard let text = value as? String else { return (400, error("invalid_request"), nil) }
+                if key == "aiMode", text != "my_list", text != "ai_search" { return (400, error("invalid_request"), nil) }
+                if key == "aiInterests", text.utf16.count > 8000 || !SyncText.isClean(text) { return (400, error("invalid_request"), nil) }
+            } else if !(value is NSNull) {
                 switch key {
                 case "zip":
                     guard let zip = value as? String, zip.wholeMatch(of: /\d{5}/) != nil else { return (400, error("invalid_request"), nil) }
@@ -497,6 +530,8 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             }
             writes.append((key, value, min(updatedAt, clock)))
         }
+        // The interests cannot be encrypted: nothing of the push is stored.
+        if noInterestsKey, object["aiInterests"] != nil { return (503, error("sync_unavailable"), nil) }
         var results: [[String: Any]] = []
         for (key, value, time) in writes {
             if let stored = settings[key], stored.updatedAt >= time {

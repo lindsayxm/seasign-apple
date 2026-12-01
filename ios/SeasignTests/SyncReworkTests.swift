@@ -750,7 +750,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
             #expect(settings.zip == "10001")
             #expect(settings.zipChangedAt == now)
             #expect(settings.hudHueChangedAt == nil)
-            #expect(try context.fetch(FetchDescriptor<StoreMigration>()).map(\.doneAt) == [now])
+            #expect(try context.fetch(FetchDescriptor<StoreMigration>()).filter { $0.name == SyncRekey.onceName }.map(\.doneAt) == [now])
             let sites = try context.fetch(FetchDescriptor<Site>())
             #expect(sites.map(\.id) == [SyncIDs.site(url: "https://news.ycombinator.com/")])
             #expect(try context.fetch(FetchDescriptor<SyncTombstone>()).count == 1)
@@ -773,7 +773,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(settings.zipChangedAt == now)
         #expect(settings.hudHueChangedAt == now)
         #expect(settings.hudLightnessChangedAt == nil)
-        #expect(try context.fetch(FetchDescriptor<StoreMigration>()).map(\.doneAt) == [now])
+        #expect(try context.fetch(FetchDescriptor<StoreMigration>()).filter { $0.name == SyncRekey.onceName }.map(\.doneAt) == [now])
 
         // The person deletes the starter and types it again; a relaunch
         // leaves their line alone.
@@ -797,7 +797,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         let settings = try #require(try context.fetch(FetchDescriptor<Settings>()).first)
         #expect(settings.zipChangedAt == nil)
         #expect(settings.hudHueChangedAt == nil)
-        #expect(try context.fetchCount(FetchDescriptor<StoreMigration>()) == 1)
+        #expect(try context.fetch(FetchDescriptor<StoreMigration>()).filter { $0.name == SyncRekey.onceName }.count == 1)
     }
 }
 

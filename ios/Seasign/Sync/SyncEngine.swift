@@ -41,8 +41,11 @@ enum SyncSessionChange: Equatable, Sendable {
 struct SyncChanges: Equatable, Sendable {
     var tables: Set<SyncTable> = []
     var zip = false
+    /// The AI mode or the interests (task 247): `AISearchModel` reads them
+    /// again, and does nothing else (`reloadFromStore`).
+    var ai = false
 
-    var isEmpty: Bool { tables.isEmpty && !zip }
+    var isEmpty: Bool { tables.isEmpty && !zip && !ai }
 }
 
 /// Syncs the phone's settings, calendar links, followed sites, saved
@@ -62,7 +65,14 @@ struct SyncChanges: Equatable, Sendable {
 /// `minGap` after the last one started. Nothing starts while a purchase is
 /// still being linked after a sign-in (the server would answer 403).
 ///
-/// ONE CYCLE. Settings: push what changed, pull all. Then each collection in
+/// ONE CYCLE. Settings: push what changed, pull all (the zip, the HUD
+/// colour, and since task 247 the AI mode and the interests; a pull applies
+/// the interests before the mode, and a setting the server names
+/// `unreadable` is left as it is here, value and mark). A settings push
+/// carrying the interests that is answered 503 or 400 goes again without
+/// them, so a server that cannot store them (its key missing) or refuses
+/// them still takes the other settings; a 503 then lets the cycle go on and
+/// backs off at its end, like calendar links. Then each collection in
 /// turn: pull from the stored cursor to the end, then push what changed (at
 /// most 100 rows and about 60 KB per push), then, when the server applied
 /// any of it, pull once more, so the stored cursor passes this phone's own
@@ -134,8 +144,12 @@ struct SyncChanges: Equatable, Sendable {
 ///   pulled text field that is only the cleaned copy of this phone's keeps
 ///   this phone's text (`SyncLocal.take`).
 ///
-/// It never logs, never touches AI search, and holds no calendar link
-/// outside the rows it is passing.
+/// It never logs and holds no calendar link outside the rows it is passing.
+/// It never touches AI search: the AI mode and the interests are settings
+/// like the zip (data only; THE HARD RULE: taking `ai_search` never starts a
+/// search, gives the one-time confirmation, which is not synced, or
+/// loosens a check), and their pushed interests are held, never cut, when
+/// too long (`interestsTooLong`).
 @MainActor
 @Observable
 final class SyncEngine {
@@ -178,6 +192,10 @@ final class SyncEngine {
     /// cleaned, is longer than the server takes (`SyncHold.tooLong`): never
     /// cut, shown in Settings until shortened. Empty when none.
     private(set) var heldTooLong: [SyncTable: Int] = [:]
+    /// The interests (a setting, task 247) are held because their cleaned
+    /// copy is longer than the server takes (8000 UTF-16 units): never cut,
+    /// shown in Settings beside them until shortened.
+    private(set) var interestsTooLong = false
 
     /// The session ended (401): `AccountModel.sessionDidEnd`.
     @ObservationIgnored var onSessionEnded: (@MainActor () -> Void)?
@@ -482,6 +500,7 @@ final class SyncEngine {
         guard save() else { return false }
         wipeOwed = false
         if !heldTooLong.isEmpty { heldTooLong = [:] }
+        if interestsTooLong { interestsTooLong = false }
         return true
     }
 
@@ -568,9 +587,10 @@ final class SyncEngine {
         sentThisCycle = 0
         var stop: Stop?
         var calendarUnavailable = false
+        var interestsUnavailable = false
         let dirty = full ? (settings: true, tables: Set(SyncTable.allCases)) : dirtyParts()
         do {
-            if dirty.settings { try await syncSettings(gen) }
+            if dirty.settings { interestsUnavailable = try await syncSettings(gen) }
             for table in SyncTable.cycleOrder where dirty.tables.contains(table) {
                 do {
                     try await sync(table, gen)
@@ -589,7 +609,7 @@ final class SyncEngine {
         switch stop {
         case nil:
             lastEnd = current
-            if calendarUnavailable { backOff() } else { failures = 0 }
+            if calendarUnavailable || interestsUnavailable { backOff() } else { failures = 0 }
         case .cap:
             lastEnd = current
             scheduleFollowUp(after: Self.capPause)
@@ -645,18 +665,48 @@ final class SyncEngine {
 
     // MARK: Settings
 
-    private func syncSettings(_ gen: Int) async throws {
+    /// Returns true when the server could not take the interests (503 to a
+    /// push carrying them): they stay waiting, the rest went on, and the
+    /// cycle backs off at its end.
+    private func syncSettings(_ gen: Int) async throws -> Bool {
         let marks = marksByKey()
         let mine = local.settings()
         var outgoing: [SyncSettingKey: SyncSetting] = [:]
         for (key, setting) in mine {
             let mark = marks[MarkKey(SyncMark.settingsTable, key.rawValue)]
-            if mark?.serverUpdatedAt != setting.updatedAt, mark?.holdAt != setting.updatedAt { outgoing[key] = setting }
+            guard mark?.serverUpdatedAt != setting.updatedAt, mark?.holdAt != setting.updatedAt else { continue }
+            if let reason = local.unsendable(key) {
+                // Too long once cleaned: held at its time, never cut.
+                hold(mark ?? ensureMark(SyncMark.settingsTable, key.rawValue), reason, at: setting.updatedAt)
+            } else {
+                outgoing[key] = setting
+            }
         }
+        var interestsUnavailable = false
         if !outgoing.isEmpty {
             try await request(gen)
-            let answer = await transport.pushSettings(outgoing)
+            var answer = await transport.pushSettings(outgoing)
             try checkGeneration(gen)
+            if case .failure(let failure) = answer, failure == .unavailable || failure == .invalidRequest,
+               let interests = outgoing[.aiInterests] {
+                // The interests may be what the server cannot take (503: its
+                // key for them is missing) or refuses (400): the others go
+                // without them.
+                outgoing[.aiInterests] = nil
+                if failure == .unavailable { interestsUnavailable = true }
+                if !outgoing.isEmpty {
+                    try await request(gen)
+                    answer = await transport.pushSettings(outgoing)
+                    try checkGeneration(gen)
+                }
+                if failure == .invalidRequest, outgoing.isEmpty || answer != .failure(.invalidRequest) {
+                    // The 400 was theirs: held until they change.
+                    hold(ensureMark(SyncMark.settingsTable, SyncSettingKey.aiInterests.rawValue), .refused, at: interests.updatedAt)
+                    if outgoing.isEmpty { answer = .success([:]) }
+                } else if outgoing.isEmpty {
+                    answer = .success([:])
+                }
+            }
             switch answer {
             case .success(let outcomes):
                 for (key, setting) in outgoing {
@@ -674,37 +724,49 @@ final class SyncEngine {
             case .failure(.invalidRequest):
                 for (key, setting) in outgoing { hold(ensureMark(SyncMark.settingsTable, key.rawValue), .refused, at: setting.updatedAt) }
             case .failure(let failure):
+                save()
                 throw Stop.failed(failure)
             }
-            save()
         }
+        save()
 
         try await request(gen)
         let pulled = await transport.pullSettings()
         try checkGeneration(gen)
-        guard case .success(let theirs) = pulled else {
+        guard case .success(let answer) = pulled else {
             if case .failure(let failure) = pulled { throw Stop.failed(failure) }
-            return
+            return interestsUnavailable
         }
+        let theirs = answer.settings
         let current = local.settings()
+        let aiBefore = local.aiSettings()
         var zipChanged = false
-        for (key, setting) in theirs {
+        // In `SyncSettingKey` order: the interests before the AI mode, which
+        // reads them (`SyncLocal.take`). Each decision reads the setting as
+        // it is now, with nothing awaited before the save.
+        for key in SyncSettingKey.allCases {
+            // Held but unreadable on the server (task 241): not "never
+            // synced"; this phone's value and mark stay as they are.
+            guard !answer.unreadable.contains(key), let setting = theirs[key] else { continue }
             let mark = ensureMark(SyncMark.settingsTable, key.rawValue)
-            let mine = current[key]?.updatedAt ?? SyncTime.starter
+            let mine = local.settings()[key]?.updatedAt ?? SyncTime.starter
             let dirty = mark.serverUpdatedAt != mine
             if dirty, mine > setting.updatedAt {
                 // Ours is later: it was pushed above, or goes next time.
                 continue
             }
-            if current[key]?.value != setting.value || mine != setting.updatedAt {
+            let value = local.settings()[key]?.value
+            if value != setting.value || mine != setting.updatedAt {
                 guard local.take(key, setting) else { continue }
                 if key == .zip, current[key]?.value != setting.value { zipChanged = true }
             }
             mark.serverUpdatedAt = setting.updatedAt
             clearHold(mark)
         }
+        let aiChanged = local.aiSettings() != aiBefore
         save()
-        if zipChanged { notify(SyncChanges(zip: true)) }
+        if zipChanged || aiChanged { notify(SyncChanges(zip: zipChanged, ai: aiChanged)) }
+        return interestsUnavailable
     }
 
     // MARK: Collections
@@ -1218,6 +1280,10 @@ final class SyncEngine {
             if held > 0 { counts[table] = held }
         }
         if counts != heldTooLong { heldTooLong = counts }
+        let interests = SyncLedger.mark(SyncMark.settingsTable, SyncSettingKey.aiInterests.rawValue, in: context)
+        let interestsHeld = interests?.hold == .tooLong && interests?.holdAt != nil
+            && interests?.holdAt == local.settings()[.aiInterests]?.updatedAt
+        if interestsHeld != interestsTooLong { interestsTooLong = interestsHeld }
     }
 
     /// Shown until the person dismisses it (kept across launches), once per
@@ -1252,18 +1318,19 @@ final class SyncEngine {
     /// `limitNote` shows that collection's note (`-debugSyncLimit <table>`).
     /// `heldTooLong` shows that collection's too-long note with a count
     /// of 2 (`-debugSyncTooLong <table>`).
-    static func frozen(context: ModelContext, limitNote: SyncTable? = nil, heldTooLong: SyncTable? = nil) -> SyncEngine {
+    static func frozen(context: ModelContext, limitNote: SyncTable? = nil, heldTooLong: SyncTable? = nil, interestsTooLong: Bool = false) -> SyncEngine {
         let engine = SyncEngine(context: context, transport: FrozenTransport(), observesSaves: false)
         engine.isFrozen = true
         engine.limitNote = limitNote
         if let heldTooLong { engine.heldTooLong = [heldTooLong: 2] }
+        engine.interestsTooLong = interestsTooLong
         return engine
     }
 
     private struct FrozenTransport: SyncTransport {
         func pull(_ table: SyncTable, cursor: String) async -> Result<SyncPage, SyncFailure> { .failure(.signedOut) }
         func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncOutcome], SyncFailure> { .failure(.signedOut) }
-        func pullSettings() async -> Result<[SyncSettingKey: SyncSetting], SyncFailure> { .failure(.signedOut) }
+        func pullSettings() async -> Result<SyncSettingsPull, SyncFailure> { .failure(.signedOut) }
         func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncOutcome], SyncFailure> { .failure(.signedOut) }
     }
     #endif
@@ -1301,4 +1368,9 @@ enum SyncWords {
                 : "\(count) list items are too long to sync. Shorten them to sync them."
         }
     }
+
+    /// The interests are held because they are longer than the account
+    /// takes (task 247; wording for the user's approval). Shown under them
+    /// in the AI section while held.
+    static let interestsTooLong = "Your interests are too long to sync. Shorten them to sync them."
 }

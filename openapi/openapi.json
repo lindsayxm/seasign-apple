@@ -1177,7 +1177,7 @@
             "minLength": 1,
             "maxLength": 200,
             "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*$",
-            "description": "The event's title, 1 to 200 characters once white space at either end is removed, with at least one visible character. Refused: control characters such as line breaks, U+2028 and U+2029, lone surrogates, and invisible format characters (zero-width space, bidi marks and overrides, soft hyphen and the like), except a zero-width joiner or non-joiner between two characters (emoji sequences, Persian) and the tags of a subdivision flag",
+            "description": "The event's title, 1 to 200 characters once white space at either end is removed, with at least one visible character. Refused: control characters such as line breaks, U+2028 and U+2029, lone surrogates, and invisible format characters (zero-width space, bidi marks and overrides, soft hyphen and the like), except a zero-width joiner or non-joiner directly after a letter or mark, or between two characters (emoji sequences, Persian, Malayalam), and the tags of a subdivision flag",
             "example": "Meeting with Rahaf"
           },
           "timezone": {
@@ -1325,8 +1325,8 @@
           },
           "cursor": {
             "type": "string",
-            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
-            "example": "42.0"
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed. \"0\" only on a reset; every other answer, an empty collection's too, carries the epoch it was given under",
+            "example": "42.0.1795900000000"
           },
           "more": {
             "type": "boolean",
@@ -1334,14 +1334,26 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+            "description": "True when the cursor cannot be continued (see resetReason): no rows, cursor \"0\"; pull again from \"0\" to the end. A full pull from \"0\" that no tombstones_dropped reset started (the first one, or one the phone starts on its own) removes nothing by absence"
+          },
+          "resetReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Why the cursor cannot be continued; null when reset is false. tombstones_dropped: deletions this phone has not seen were dropped (it has been away longer than they are kept, 90 days, or past the limit on kept deletions); pull from \"0\" to the end, then remove every synced row of this collection the full pull did not return. restored: the server's data is not the data this cursor came from (the database was restored to an earlier point); pull from \"0\" to the end, remove NOTHING because it is missing, and upload again every row this phone holds as synced that the full pull did not return. Remove rows by absence only after a full pull started by a tombstones_dropped reset that answered this phone's STORED cursor (the one kept at the end of its last completed pull) and whose every page showed the epoch of that reset answer; a reset that answers a page cursor of a full pull already under way only restarts that pull and never gives that licence (a restored one also cancels a licence held); treat any other value, or a null on a reset, as restored"
+          },
+          "epoch": {
+            "type": "string",
+            "description": "The server's sync epoch, an opaque string compared only for equality. It changes only when the server's database was restored to an earlier point (and the operator ran the restore runbook)",
+            "example": "1795900000000"
           }
         },
         "required": [
           "rows",
           "cursor",
           "more",
-          "reset"
+          "reset",
+          "resetReason",
+          "epoch"
         ]
       },
       "SyncCalendarLink": {
@@ -1496,7 +1508,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2048,
-            "pattern": "^(?:https?|webcal):\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
+            "pattern": "^(?:[Hh][Tt][Tt][Pp][Ss]?|[Ww][Ee][Bb][Cc][Aa][Ll]):\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$",
             "description": "The link as pasted (https, http or webcal), at most 2048 UTF-16 units, no white space, control or invisible format characters. A credential: stored encrypted, never logged"
           },
           "createdAt": {
@@ -1525,8 +1537,8 @@
           },
           "cursor": {
             "type": "string",
-            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
-            "example": "42.0"
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed. \"0\" only on a reset; every other answer, an empty collection's too, carries the epoch it was given under",
+            "example": "42.0.1795900000000"
           },
           "more": {
             "type": "boolean",
@@ -1534,14 +1546,26 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+            "description": "True when the cursor cannot be continued (see resetReason): no rows, cursor \"0\"; pull again from \"0\" to the end. A full pull from \"0\" that no tombstones_dropped reset started (the first one, or one the phone starts on its own) removes nothing by absence"
+          },
+          "resetReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Why the cursor cannot be continued; null when reset is false. tombstones_dropped: deletions this phone has not seen were dropped (it has been away longer than they are kept, 90 days, or past the limit on kept deletions); pull from \"0\" to the end, then remove every synced row of this collection the full pull did not return. restored: the server's data is not the data this cursor came from (the database was restored to an earlier point); pull from \"0\" to the end, remove NOTHING because it is missing, and upload again every row this phone holds as synced that the full pull did not return. Remove rows by absence only after a full pull started by a tombstones_dropped reset that answered this phone's STORED cursor (the one kept at the end of its last completed pull) and whose every page showed the epoch of that reset answer; a reset that answers a page cursor of a full pull already under way only restarts that pull and never gives that licence (a restored one also cancels a licence held); treat any other value, or a null on a reset, as restored"
+          },
+          "epoch": {
+            "type": "string",
+            "description": "The server's sync epoch, an opaque string compared only for equality. It changes only when the server's database was restored to an earlier point (and the operator ran the restore runbook)",
+            "example": "1795900000000"
           }
         },
         "required": [
           "rows",
           "cursor",
           "more",
-          "reset"
+          "reset",
+          "resetReason",
+          "epoch"
         ]
       },
       "SyncSite": {
@@ -1639,8 +1663,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2048,
-            "pattern": "^https?:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
-            "description": "The page address in resolve's normal form, exactly as the phone stores it, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)"
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$",
+            "description": "The page address in resolve's normal form, exactly as the phone stores it: https only, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)"
           },
           "title": {
             "type": "string",
@@ -1669,8 +1693,8 @@
             "nullable": true,
             "minLength": 1,
             "maxLength": 2048,
-            "pattern": "^https?:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
-            "description": "The feed address in feed mode, else null"
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$",
+            "description": "The feed address in feed mode (https only), else null"
           },
           "createdAt": {
             "type": "integer",
@@ -1698,8 +1722,8 @@
           },
           "cursor": {
             "type": "string",
-            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
-            "example": "42.0"
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed. \"0\" only on a reset; every other answer, an empty collection's too, carries the epoch it was given under",
+            "example": "42.0.1795900000000"
           },
           "more": {
             "type": "boolean",
@@ -1707,14 +1731,26 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+            "description": "True when the cursor cannot be continued (see resetReason): no rows, cursor \"0\"; pull again from \"0\" to the end. A full pull from \"0\" that no tombstones_dropped reset started (the first one, or one the phone starts on its own) removes nothing by absence"
+          },
+          "resetReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Why the cursor cannot be continued; null when reset is false. tombstones_dropped: deletions this phone has not seen were dropped (it has been away longer than they are kept, 90 days, or past the limit on kept deletions); pull from \"0\" to the end, then remove every synced row of this collection the full pull did not return. restored: the server's data is not the data this cursor came from (the database was restored to an earlier point); pull from \"0\" to the end, remove NOTHING because it is missing, and upload again every row this phone holds as synced that the full pull did not return. Remove rows by absence only after a full pull started by a tombstones_dropped reset that answered this phone's STORED cursor (the one kept at the end of its last completed pull) and whose every page showed the epoch of that reset answer; a reset that answers a page cursor of a full pull already under way only restarts that pull and never gives that licence (a restored one also cancels a licence held); treat any other value, or a null on a reset, as restored"
+          },
+          "epoch": {
+            "type": "string",
+            "description": "The server's sync epoch, an opaque string compared only for equality. It changes only when the server's database was restored to an earlier point (and the operator ran the restore runbook)",
+            "example": "1795900000000"
           }
         },
         "required": [
           "rows",
           "cursor",
           "more",
-          "reset"
+          "reset",
+          "resetReason",
+          "epoch"
         ]
       },
       "SyncSavedItem": {
@@ -1838,7 +1874,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 2048,
-            "pattern": "^https?:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$/i",
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$",
             "description": "The article's address, exactly as the phone stores it, at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)"
           },
           "title": {
@@ -1932,8 +1968,8 @@
           },
           "cursor": {
             "type": "string",
-            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed",
-            "example": "42.0"
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed. \"0\" only on a reset; every other answer, an empty collection's too, carries the epoch it was given under",
+            "example": "42.0.1795900000000"
           },
           "more": {
             "type": "boolean",
@@ -1941,14 +1977,26 @@
           },
           "reset": {
             "type": "boolean",
-            "description": "True when the cursor cannot be continued (deletions this phone has not seen were dropped: it has been away longer than they are kept, 90 days, or past the limit on kept deletions; or the server holds less than the cursor says): no rows, cursor \"0\"; pull again from \"0\" to the end. After EVERY full pull from \"0\" (the first one, one after a reset, or any other), remove every synced row of this collection that the pull did not return: dropped deletions are not in it, so a row deleted on another phone would otherwise stay"
+            "description": "True when the cursor cannot be continued (see resetReason): no rows, cursor \"0\"; pull again from \"0\" to the end. A full pull from \"0\" that no tombstones_dropped reset started (the first one, or one the phone starts on its own) removes nothing by absence"
+          },
+          "resetReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Why the cursor cannot be continued; null when reset is false. tombstones_dropped: deletions this phone has not seen were dropped (it has been away longer than they are kept, 90 days, or past the limit on kept deletions); pull from \"0\" to the end, then remove every synced row of this collection the full pull did not return. restored: the server's data is not the data this cursor came from (the database was restored to an earlier point); pull from \"0\" to the end, remove NOTHING because it is missing, and upload again every row this phone holds as synced that the full pull did not return. Remove rows by absence only after a full pull started by a tombstones_dropped reset that answered this phone's STORED cursor (the one kept at the end of its last completed pull) and whose every page showed the epoch of that reset answer; a reset that answers a page cursor of a full pull already under way only restarts that pull and never gives that licence (a restored one also cancels a licence held); treat any other value, or a null on a reset, as restored"
+          },
+          "epoch": {
+            "type": "string",
+            "description": "The server's sync epoch, an opaque string compared only for equality. It changes only when the server's database was restored to an earlier point (and the operator ran the restore runbook)",
+            "example": "1795900000000"
           }
         },
         "required": [
           "rows",
           "cursor",
           "more",
-          "reset"
+          "reset",
+          "resetReason",
+          "epoch"
         ]
       },
       "SyncListItem": {
@@ -2075,9 +2123,30 @@
           },
           "hudLightness": {
             "$ref": "#/components/schemas/SyncSettingHudLightness"
+          },
+          "aiMode": {
+            "$ref": "#/components/schemas/SyncSettingAiMode"
+          },
+          "aiInterests": {
+            "$ref": "#/components/schemas/SyncSettingAiInterests"
+          },
+          "epoch": {
+            "type": "string",
+            "description": "The server's sync epoch, an opaque string compared only for equality. It changes only when the server's database was restored to an earlier point (and the operator ran the restore runbook). Settings have no cursor: when it differs from the epoch this phone kept from its last settings pull, the server may have lost changes, so push every setting this phone holds as synced again (each with its own updatedAt) instead of taking older values from this answer",
+            "example": "1795900000000"
+          },
+          "unreadable": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Settings the server holds but cannot read now (today only aiInterests: the server's key for it is missing or changed); left out of this answer. Not \"never synced\": keep this phone's own value as it is, and do not push it just because of this. A push that carries one of them may answer 503 sync_unavailable"
           }
         },
-        "description": "Every synced setting the account has stored; one left out has never been synced (use the phone's own)"
+        "required": [
+          "epoch"
+        ],
+        "description": "Every synced setting the account has stored, plus epoch (and unreadable when needed); a setting left out and not listed in unreadable has never been synced (use the phone's own)"
       },
       "SyncSettingZip": {
         "type": "object",
@@ -2153,6 +2222,57 @@
         "additionalProperties": false,
         "description": "One setting with the phone's time of its last change"
       },
+      "SyncSettingAiMode": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "enum": [
+              "my_list",
+              "ai_search"
+            ],
+            "description": "The AI pill's stored choice: my_list (Use My List, the phone's default) or ai_search (Let AI Search). Data only: it never starts or permits a search; POST /v1/discover checks the account itself, and a phone shows AI search only while it may run there"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          }
+        },
+        "required": [
+          "value",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One setting with the phone's time of its last change"
+      },
+      "SyncSettingAiInterests": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 8000,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "The interests exactly as typed (comma-separated; empty for none), at most 8000 UTF-16 units, no hidden characters (tab and line breaks allowed). Stored encrypted, never logged"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          }
+        },
+        "required": [
+          "value",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One setting with the phone's time of its last change"
+      },
       "SyncSettingsPushAnswer": {
         "type": "object",
         "properties": {
@@ -2175,7 +2295,9 @@
             "enum": [
               "zip",
               "hudHue",
-              "hudLightness"
+              "hudLightness",
+              "aiMode",
+              "aiInterests"
             ],
             "description": "The setting"
           },
@@ -2204,6 +2326,12 @@
           },
           "hudLightness": {
             "$ref": "#/components/schemas/SyncSettingHudLightness"
+          },
+          "aiMode": {
+            "$ref": "#/components/schemas/SyncSettingAiMode"
+          },
+          "aiInterests": {
+            "$ref": "#/components/schemas/SyncSettingAiInterests"
           }
         },
         "additionalProperties": false,
@@ -2626,7 +2754,7 @@
             }
           },
           "429": {
-            "description": "rate_limited: too many requests from this network (Retry-After gives the seconds to wait). daily_limit_reached: this account's search of the day has already been used and there is no result kept to answer with (Retry-After gives the seconds to the next UTC day)",
+            "description": "rate_limited: too many requests from this network (Retry-After gives the seconds to wait). daily_limit_reached: this account's search of the day has already been used (it is still running, or it failed) and there is no result kept to answer with (Retry-After gives the seconds to the next UTC day)",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before asking again",
@@ -2646,7 +2774,7 @@
             }
           },
           "500": {
-            "description": "internal_error: something went wrong in the API",
+            "description": "internal_error: something went wrong in the API; once the search had started, it counts as the day's search",
             "content": {
               "application/json": {
                 "schema": {
@@ -2656,7 +2784,7 @@
             }
           },
           "502": {
-            "description": "provider_error: the search could not be completed (Anthropic failed, refused or answered in a way that could not be read); try again later",
+            "description": "provider_error: the search could not be completed (Anthropic failed, refused or answered in a way that could not be read); it counts as the day's search, so the next one is on the next UTC day",
             "content": {
               "application/json": {
                 "schema": {
@@ -4203,7 +4331,7 @@
       "get": {
         "operationId": "getSyncSettings",
         "summary": "Pull the synced settings (subscribers only)",
-        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced, nor (until decided) the AI mode and interests. Needs a session and an active subscription of either plan. Always the whole set; no cursor",
+        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness, aiMode, aiInterests. Each is merged by its own updatedAt (the later change wins). aiMode and aiInterests are data only: syncing them never starts or permits an AI search. aiInterests is stored encrypted. Device-only settings (the voice, the confirmation that AI search shares interests, this phone's AI search state) are not synced. Needs a session and an active subscription of either plan. Always the whole set; no cursor",
         "security": [
           {
             "bearerAuth": []
@@ -4285,7 +4413,7 @@
       "post": {
         "operationId": "postSyncSettings",
         "summary": "Push changed settings (subscribers only)",
-        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness. Each is merged by its own updatedAt (the later change wins). Device-only settings (the voice, this phone's AI search state) are not synced, nor (until decided) the AI mode and interests. Needs a session and an active subscription of either plan",
+        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness, aiMode, aiInterests. Each is merged by its own updatedAt (the later change wins). aiMode and aiInterests are data only: syncing them never starts or permits an AI search. aiInterests is stored encrypted. Device-only settings (the voice, the confirmation that AI search shares interests, this phone's AI search state) are not synced. Needs a session and an active subscription of either plan",
         "security": [
           {
             "bearerAuth": []
@@ -4313,7 +4441,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a body that is not JSON or not sent as application/json, no setting, a setting not listed, or a value of the wrong shape. Nothing was stored",
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no setting, a setting not listed, or a value of the wrong shape, too long or with a hidden character. Nothing was stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -4373,7 +4501,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written, or the interests cannot be encrypted on this server now (a push that carries aiInterests). A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {

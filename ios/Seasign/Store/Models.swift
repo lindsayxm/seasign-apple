@@ -71,6 +71,14 @@ final class Settings {
     var zipChangedAt: Date?
     var hudHueChangedAt: Date?
     var hudLightnessChangedAt: Date?
+    /// When the AI mode and the interests last changed on this phone (the
+    /// person's choice, through `AISearchModel.store(mode:)` and
+    /// `setInterests`) or the time sync took from the server (task 247).
+    /// Nil: never changed, which syncs as `SyncTime.starter`. The one-time
+    /// confirmation (`aiSharingConfirmed`) has none: it is asked on each
+    /// phone and never synced.
+    var aiModeChangedAt: Date?
+    var aiInterestsChangedAt: Date?
 
     init(zip: String? = nil) {
         self.zip = zip

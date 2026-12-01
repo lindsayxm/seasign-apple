@@ -278,18 +278,37 @@ struct SyncLocal {
     // MARK: Settings
 
     /// Each synced setting as this phone holds it, with the time of its
-    /// last change (`SyncTime.starter` when never changed). A value the
-    /// server would refuse is sent as none.
+    /// last change (`SyncTime.starter` when never changed). A zip or colour
+    /// the server would refuse is sent as none. The AI mode is its stored
+    /// value (none is `my_list`); the interests are the pushed COPY, cleaned
+    /// by the server's hidden-character rule (`SyncText.clean`; none is
+    /// ""), while the stored text stays exactly as typed (task 247). Whether
+    /// that copy can be sent is `unsendable(_:)`'s.
     func settings() -> [SyncSettingKey: SyncSetting] {
         let row = SkyStore(context: context).settings()
         let zip: SyncValue = row.zip.flatMap { TodayModel.isValidZip($0) ? SyncValue.text($0) : nil } ?? .null
         let hue: SyncValue = row.hudHue.flatMap { $0.isFinite ? SyncValue.number(min(max($0, 0), 360)) : nil } ?? .null
         let light: SyncValue = row.hudLightness.flatMap { $0.isFinite ? SyncValue.number(min(max($0, 0), 1)) : nil } ?? .null
+        let mode = row.aiModeRaw.flatMap(AIMode.init(rawValue:)) ?? .myList
         return [
             .zip: SyncSetting(value: zip, updatedAt: settingTime(row.zipChangedAt)),
             .hudHue: SyncSetting(value: hue, updatedAt: settingTime(row.hudHueChangedAt)),
             .hudLightness: SyncSetting(value: light, updatedAt: settingTime(row.hudLightnessChangedAt)),
+            .aiMode: SyncSetting(value: .text(mode.rawValue), updatedAt: settingTime(row.aiModeChangedAt)),
+            .aiInterests: SyncSetting(value: .text(SyncText.clean(row.aiInterestsText ?? "")), updatedAt: settingTime(row.aiInterestsChangedAt)),
         ]
+    }
+
+    /// Why a setting as this phone holds it now cannot be sent, or nil when
+    /// it can: the interests are `.tooLong` when their cleaned copy is over
+    /// `SyncCaps.aiInterests` UTF-16 units (held, never cut: the person's
+    /// text is not altered), `.invalid` if still not clean (it cannot be,
+    /// once cleaned; kept as a guard). The other settings always can.
+    func unsendable(_ key: SyncSettingKey) -> SyncHold? {
+        guard key == .aiInterests else { return nil }
+        let cleaned = SyncText.clean(SkyStore(context: context).settings().aiInterestsText ?? "")
+        if !SyncText.isClean(cleaned) { return .invalid }
+        return cleaned.utf16.count > SyncCaps.aiInterests ? .tooLong : nil
     }
 
     /// Takes a setting from the server, with its time. False when the value
@@ -322,8 +341,37 @@ struct SyncLocal {
                 row.hudLightness = min(max(number, 0), 1)
             }
             row.hudLightnessChangedAt = at
+        case .aiInterests:
+            // Never null on the wire; a null is not one this build keeps.
+            guard let text = setting.value.text else { return false }
+            let mine = row.aiInterestsText ?? ""
+            // The echo of this phone's own push (its cleaned copy) keeps the
+            // text as typed.
+            let kept = SyncText.clean(mine) == text ? mine : text
+            if mine != kept { row.aiInterestsText = kept }
+            if row.aiInterestsChangedAt != at { row.aiInterestsChangedAt = at }
+        case .aiMode:
+            guard let mode = setting.value.text.flatMap(AIMode.init(rawValue:)) else { return false }
+            // Data only (THE HARD RULE): the stored choice, nothing else. Let
+            // AI Search with no interest on this phone, as it is now, reads
+            // as Use My List, the phone's own rule (task 244): kept so,
+            // with the server's time (never a new one, so it is never pushed
+            // back over the other phone's choice), and taken again by the
+            // next pull once interests are here (the engine applies the
+            // interests of a pull first).
+            let kept: AIMode = mode == .aiSearch && InterestList.parse(row.aiInterestsText ?? "").interests.isEmpty ? .myList : mode
+            let stored = row.aiModeRaw.flatMap(AIMode.init(rawValue:)) ?? .myList
+            if stored != kept { row.aiModeRaw = kept.rawValue }
+            if row.aiModeChangedAt != at { row.aiModeChangedAt = at }
         }
         return true
+    }
+
+    /// The AI mode and the interests as stored, to tell whether a pull
+    /// changed them (`SyncChanges.ai`).
+    func aiSettings() -> (mode: String?, interests: String?) {
+        let row = SkyStore(context: context).settings()
+        return (row.aiModeRaw, row.aiInterestsText)
     }
 
     // MARK: Helpers

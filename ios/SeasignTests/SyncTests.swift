@@ -812,11 +812,9 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         await first.sync()
         #expect(first.settings().hudHue == nil)
         #expect(first.settings().zip == "10001")
-        // The AI mode and interests never leave the phone.
-        first.settings().aiInterestsText = "tide pools"
-        try first.context.save()
-        await first.sync()
-        #expect(server.requests.allSatisfy { !String(decoding: $0.body, as: UTF8.self).contains("tide pools") })
+        // Since task 247 the AI mode and the interests sync too
+        // (`SyncAISettingsTests`); the one-time confirmation never does.
+        #expect(server.requests.allSatisfy { !String(decoding: $0.body, as: UTF8.self).contains("aiSharingConfirmed") })
     }
 }
 

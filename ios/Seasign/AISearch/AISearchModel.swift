@@ -330,24 +330,34 @@ final class AISearchModel {
 
     /// Stores the choice. Used by the pill and by the rule that takes AI
     /// search off when no interest is left, never because of the
-    /// subscription or the sign-in.
+    /// subscription or the sign-in. Stamped with its change time, which
+    /// sync's merge reads (task 247: the later change wins on every phone).
     private func store(mode newMode: AIMode) {
         guard newMode != mode else {
             updateVisibility()
             return
         }
         mode = newMode
-        write { $0.aiModeRaw = newMode.rawValue }
+        let at = now()
+        write {
+            $0.aiModeRaw = newMode.rawValue
+            $0.aiModeChangedAt = at
+        }
         updateVisibility()
     }
 
-    /// Stores the interests as typed. With none left, the toggle goes back to
-    /// Use My List and AI-found items are hidden.
+    /// Stores the interests as typed, stamped with their change time (task
+    /// 247, for sync). With none left, the toggle goes back to Use My List
+    /// and AI-found items are hidden.
     func setInterests(_ text: String) {
         guard text != interestsText else { return }
         let before = interests
         interestsText = text
-        write { $0.aiInterestsText = text }
+        let at = now()
+        write {
+            $0.aiInterestsText = text
+            $0.aiInterestsChangedAt = at
+        }
         // After a 400, automatic searches wait for other interests: the
         // parsed list, so a space or a comma typed changes nothing.
         if invalidRequestHold, interests != before {
@@ -355,6 +365,31 @@ final class AISearchModel {
         }
         if mode == .aiSearch, interests.isEmpty {
             store(mode: .myList)
+        }
+        updateVisibility()
+    }
+
+    /// Sync took the AI mode or the interests from the account into the
+    /// store (task 247; `SyncChanges.ai`, through `SeasignApp.wireSync`):
+    /// memory follows the row, so the setters above decide from what is
+    /// stored. Only the choice and the text are read here. THE HARD RULE:
+    /// nothing is sent or started, the one-time confirmation is not given
+    /// (`confirmed` is this phone's own and is not synced), and nothing the
+    /// checks read changes: whether AI search runs is still `isActive`, and
+    /// before every search `AIRule.maySend` on a fresh subscription read.
+    /// Let AI Search with no interest reads as Use My List, as at launch
+    /// (written back the same way, with no change time: not the person's
+    /// change, so it is never pushed over another phone's choice).
+    func reloadFromStore() {
+        let settings = settingsRow()
+        let before = interests
+        interestsText = settings.aiInterestsText ?? ""
+        // After a 400, automatic searches wait for other interests: these are.
+        if invalidRequestHold, interests != before { setInvalidRequestHold(false) }
+        mode = settings.aiModeRaw.flatMap(AIMode.init(rawValue:)) ?? .myList
+        if mode == .aiSearch, interests.isEmpty {
+            mode = .myList
+            write { $0.aiModeRaw = AIMode.myList.rawValue }
         }
         updateVisibility()
     }
@@ -426,11 +461,21 @@ final class AISearchModel {
     /// server again and the server decides (task 238 rework: a phone that
     /// reads the AI tier the whole time is not locked out for good). It
     /// only removes a reason not to send; the four checks still decide
-    /// every search.
+    /// every search. A day further ahead than a day and a margin
+    /// (`longestStoredWait`) is not believed either (task 240): the 403
+    /// came while the clock ran ahead, so the refusal goes like one
+    /// without its day, and the server decides again.
     private func expireRefusalIfDue() {
         guard serverRefusal != nil else { return }
-        if let serverRefusalUntil, now() < serverRefusalUntil { return }
+        if let serverRefusalUntil, Self.keepsRefusal(until: serverRefusalUntil, now: now()) { return }
         clearRefusal()
+    }
+
+    /// A refusal's day is believed while it is still ahead and at most
+    /// `longestStoredWait` ahead: the next UTC day after a refused request
+    /// is at most a day after it was sent.
+    static func keepsRefusal(until: Date, now: Date) -> Bool {
+        until > now && until.timeIntervalSince(now) <= longestStoredWait
     }
 
     // MARK: Searching
@@ -629,8 +674,10 @@ final class AISearchModel {
         guard let raw else { return nil }
         let parts = raw.split(separator: "|", maxSplits: 1).map(String.init)
         guard let problem = parts.first.flatMap(AISearchProblem.init(rawValue:)), problem.turnsAIOff else { return nil }
-        let until = parts.count == 2 ? Double(parts[1]).map(Date.init(timeIntervalSince1970:)) : nil
-        return (problem, until)
+        // A day that is not a finite time is no day (task 240): the
+        // refusal then lapses at launch, and `refusalRaw` never writes one.
+        let seconds = parts.count == 2 ? Double(parts[1]).flatMap { $0.isFinite ? $0 : nil } : nil
+        return (problem, seconds.map(Date.init(timeIntervalSince1970:)))
     }
 
     private func setInvalidRequestHold(_ value: Bool) {

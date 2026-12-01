@@ -43,6 +43,13 @@ import SwiftData
 ///   no colour) is stamped with `now`, so a choice made before sync beats a
 ///   fresh phone's defaults, which carry `SyncTime.starter`. A default value
 ///   keeps the starter time.
+/// - Since task 247, ONCE more (`aiOnceName`, its own done mark, since stores
+///   that already ran the first one need it too): the AI mode and the
+///   interests, synced from this build, are stamped the same way when they
+///   have no change time and differ from a fresh install's (Let AI Search;
+///   any interests text that is not empty), so a choice made before they
+///   synced beats a new phone's defaults instead of being overwritten by
+///   them (both would carry the starter time, and the first to push wins).
 ///
 /// Safe to stop at any point and to run again. The two stores are separate
 /// SQLite files and one save is not atomic across them, so the cache rows
@@ -166,6 +173,17 @@ enum SyncRekey {
             userChanged = true
         }
 
+        // 4. Once per store (task 247), saved with its own done mark.
+        let aiName = aiOnceName
+        let aiDone = ((try? context.fetchCount(FetchDescriptor<StoreMigration>(predicate: #Predicate { $0.name == aiName }))) ?? 0) > 0
+        if !aiDone {
+            if let settings = (try? context.fetch(FetchDescriptor<Settings>()))?.first {
+                stampChosenAISettings(settings, now: now)
+            }
+            context.insert(StoreMigration(name: aiOnceName, doneAt: now))
+            userChanged = true
+        }
+
         if userChanged { _ = save(context) }
     }
 
@@ -182,6 +200,16 @@ enum SyncRekey {
 
     /// The done mark of the one-time parts (`StoreMigration.name`).
     static let onceName = "sync-237-once"
+
+    /// The done mark of the AI settings' one-time stamp (task 247).
+    static let aiOnceName = "sync-247-ai-once"
+
+    /// The AI mode and the interests chosen before they synced (no change
+    /// time, not a fresh install's value) take `now` as their change time.
+    static func stampChosenAISettings(_ settings: Settings, now: Date) {
+        if settings.aiModeChangedAt == nil, settings.aiModeRaw == AIMode.aiSearch.rawValue { settings.aiModeChangedAt = now }
+        if settings.aiInterestsChangedAt == nil, !(settings.aiInterestsText ?? "").isEmpty { settings.aiInterestsChangedAt = now }
+    }
 
     /// A setting chosen before sync (no change time, not a fresh install's
     /// value) takes `now` as its change time.

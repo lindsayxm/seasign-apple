@@ -104,7 +104,7 @@ import Testing
         #expect(settings.zip == "10001")
         // Chosen before sync: stamped once, at the migration (task 237 rework).
         #expect(settings.zipChangedAt != nil)
-        #expect(try context.fetchCount(FetchDescriptor<StoreMigration>()) == 1)
+        #expect(try context.fetch(FetchDescriptor<StoreMigration>()).filter { $0.name == SyncRekey.onceName }.count == 1)
         #expect(try context.fetch(FetchDescriptor<SyncMark>()).isEmpty)
         #expect(try context.fetch(FetchDescriptor<SyncTombstone>()).isEmpty)
     }

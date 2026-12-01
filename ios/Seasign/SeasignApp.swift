@@ -193,7 +193,8 @@ struct SeasignApp: App {
             // `-debugSyncLimit <collection>` (`calendarLinks`, `sites`,
             // `savedItems`, `listItems`, with an account sample) shows that
             // collection's limit note in Settings; `-debugSyncTooLong
-            // <collection>` that collection's too-long note (two rows).
+            // <collection>` that collection's too-long note (two rows), or
+            // with `aiInterests` the interests' note in the AI section.
             // `-debugSyncOverflow YES` (with `-debugFeed` / `-debugEvents`)
             // adds sample sites past 50 and links past 10, so Settings shows
             // which are not in use.
@@ -210,13 +211,14 @@ struct SeasignApp: App {
                 sync = SyncEngine.frozen(
                     context: container.mainContext,
                     limitNote: defaults.string(forKey: "debugSyncLimit").flatMap(SyncTable.init(rawValue:)),
-                    heldTooLong: defaults.string(forKey: "debugSyncTooLong").flatMap(SyncTable.init(rawValue:))
+                    heldTooLong: defaults.string(forKey: "debugSyncTooLong").flatMap(SyncTable.init(rawValue:)),
+                    interestsTooLong: defaults.string(forKey: "debugSyncTooLong") == SyncSettingKey.aiInterests.rawValue
                 )
             } else {
                 account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
                 sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
                 wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
-                    today: today, lists: lists, events: live, feed: feed, saved: saved
+                    today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai
                 ))
             }
             RemotePushRelay.shared.attach(google)
@@ -235,7 +237,7 @@ struct SeasignApp: App {
             let account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
             let sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
             wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
-                today: today, lists: lists, events: live, feed: feed, saved: saved
+                today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai
             ))
             RemotePushRelay.shared.attach(liveGoogle)
             return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account, sync)
@@ -301,6 +303,9 @@ struct SeasignApp: App {
         let events: EventsModel
         let feed: FeedModel
         let saved: SavedModel
+        /// Reads the AI mode and interests again after a pull took them
+        /// (task 247); nothing else.
+        var ai: AISearchModel? = nil
     }
 
     /// Sync (task 237) follows the REAL subscription (never the gate's debug
@@ -315,8 +320,10 @@ struct SeasignApp: App {
     /// (`SyncEngine.forget`); a 401 on a sync request ends the session
     /// through the account;
     /// a link answered 200 ends a 403 pause; nothing starts while a link is
-    /// under way. Nothing here touches AI search. The engine sends nothing
-    /// until Today's active scene says the app is in the foreground.
+    /// under way. AI search only reads the AI mode and interests a pull took
+    /// (`AISearchModel.reloadFromStore`): nothing here sends, starts or
+    /// permits a search (THE HARD RULE). The engine sends nothing until
+    /// Today's active scene says the app is in the foreground.
     @MainActor
     static func wireSync(_ sync: SyncEngine, subscription: any SubscriptionSource, account: AccountModel, models: SyncedModels) {
         sync.forgetIfSignedOut(account.sessionStatus)
@@ -352,6 +359,8 @@ struct SeasignApp: App {
             if changes.zip, models.today.reloadZipFromStore() {
                 Task { await models.today.refresh() }
             }
+            // Memory only: no search, no refresh.
+            if changes.ai { models.ai?.reloadFromStore() }
         }
     }
 

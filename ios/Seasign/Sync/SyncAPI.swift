@@ -73,6 +73,13 @@ struct SyncPage: Sendable, Equatable {
     var cursor: String
     var more: Bool
     var reset: Bool
+    /// Why the cursor could not be continued (task 241): nil when `reset`
+    /// is false, else `"tombstones_dropped"`, `"restored"` or a value this
+    /// build does not know. Carried, not yet acted on (the phone side of
+    /// task 241 is its own task).
+    var resetReason: String? = nil
+    /// The server's sync epoch (task 241), compared only for equality.
+    var epoch: String = ""
 }
 
 /// What a push did with one row (`SyncPushResult.outcome`).
@@ -82,19 +89,41 @@ enum SyncOutcome: Sendable, Equatable {
     case limitReached
 }
 
-/// The synced settings (`SYNCED_SETTING_KEYS`). Nothing else syncs: not the
-/// AI mode or interests, not the voice, not this phone's AI search state.
+/// The synced settings (`SYNCED_SETTING_KEYS`). Since task 247 the AI mode
+/// and the interests too (the user's decision of 2026-11-30); they are data
+/// only: taking them never starts a search, gives the one-time confirmation
+/// or loosens any check (`AIRule`). Nothing else syncs: not the voice, not
+/// the confirmation (`aiSharingConfirmed`, asked on each phone), not this
+/// phone's AI search state. In the order a pull applies them: the interests
+/// before the mode, since Let AI Search with no interest reads as Use My
+/// List (`SyncLocal.take`).
 enum SyncSettingKey: String, CaseIterable, Sendable {
     case zip
     case hudHue
     case hudLightness
+    case aiInterests
+    case aiMode
 }
 
 /// One setting with the time of its last change (Unix ms).
 struct SyncSetting: Equatable, Sendable {
-    /// `.text` for the zip, `.number` for the colour, `.null` for none.
+    /// `.text` for the zip, the AI mode (`my_list` or `ai_search`) and the
+    /// interests, `.number` for the colour, `.null` for none (the zip and
+    /// the colour only: the AI mode and the interests are never null).
     var value: SyncValue
     var updatedAt: Int
+}
+
+/// What a settings pull answered.
+struct SyncSettingsPull: Equatable, Sendable {
+    var settings: [SyncSettingKey: SyncSetting]
+    /// The server's sync epoch (task 241). Carried, not yet acted on.
+    var epoch: String = ""
+    /// Settings the server holds but cannot read now (task 241: today only
+    /// the interests, when its key for them is missing or changed); left
+    /// out of `settings`. Not "never synced": this phone keeps its own value
+    /// and mark, and does not push it because of this.
+    var unreadable: Set<SyncSettingKey> = []
 }
 
 /// Why a sync request failed as a whole. Payload-free.
@@ -120,7 +149,7 @@ protocol SyncTransport: Sendable {
     func pull(_ table: SyncTable, cursor: String) async -> Result<SyncPage, SyncFailure>
     /// Outcomes by row ID (lower case).
     func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncOutcome], SyncFailure>
-    func pullSettings() async -> Result<[SyncSettingKey: SyncSetting], SyncFailure>
+    func pullSettings() async -> Result<SyncSettingsPull, SyncFailure>
     func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncOutcome], SyncFailure>
 }
 
@@ -139,7 +168,7 @@ extension SeasignAPI: SyncTransport {
                 switch output {
                 case .ok(let response):
                     guard let body = try? response.body.json else { return .failure(.unavailable) }
-                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset))
+                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
                 case .forbidden: return .failure(.subscriptionRequired)
@@ -151,7 +180,7 @@ extension SeasignAPI: SyncTransport {
                 switch output {
                 case .ok(let response):
                     guard let body = try? response.body.json else { return .failure(.unavailable) }
-                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset))
+                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
                 case .forbidden: return .failure(.subscriptionRequired)
@@ -163,7 +192,7 @@ extension SeasignAPI: SyncTransport {
                 switch output {
                 case .ok(let response):
                     guard let body = try? response.body.json else { return .failure(.unavailable) }
-                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset))
+                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
                 case .forbidden: return .failure(.subscriptionRequired)
@@ -175,7 +204,7 @@ extension SeasignAPI: SyncTransport {
                 switch output {
                 case .ok(let response):
                     guard let body = try? response.body.json else { return .failure(.unavailable) }
-                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset))
+                    return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
                 case .forbidden: return .failure(.subscriptionRequired)
@@ -258,7 +287,7 @@ extension SeasignAPI: SyncTransport {
         }
     }
 
-    func pullSettings() async -> Result<[SyncSettingKey: SyncSetting], SyncFailure> {
+    func pullSettings() async -> Result<SyncSettingsPull, SyncFailure> {
         guard session.current() != nil else { return .failure(.signedOut) }
         guard secretMayBeSent else { return .failure(.unavailable) }
         do {
@@ -269,7 +298,11 @@ extension SeasignAPI: SyncTransport {
                 if let zip = body.zip { out[.zip] = SyncSetting(value: zip.value.map(SyncValue.text) ?? .null, updatedAt: zip.updatedAt) }
                 if let hue = body.hudHue { out[.hudHue] = SyncSetting(value: hue.value.map(SyncValue.number) ?? .null, updatedAt: hue.updatedAt) }
                 if let light = body.hudLightness { out[.hudLightness] = SyncSetting(value: light.value.map(SyncValue.number) ?? .null, updatedAt: light.updatedAt) }
-                return .success(out)
+                if let mode = body.aiMode { out[.aiMode] = SyncSetting(value: .text(mode.value.rawValue), updatedAt: mode.updatedAt) }
+                if let interests = body.aiInterests { out[.aiInterests] = SyncSetting(value: .text(interests.value), updatedAt: interests.updatedAt) }
+                let unreadable = Set((body.unreadable ?? []).compactMap(SyncSettingKey.init(rawValue:)))
+                for key in unreadable { out[key] = nil }
+                return .success(SyncSettingsPull(settings: out, epoch: body.epoch, unreadable: unreadable))
             case .unauthorized: return .failure(.sessionEnded)
             case .forbidden: return .failure(.subscriptionRequired)
             case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
@@ -287,7 +320,14 @@ extension SeasignAPI: SyncTransport {
         let body = Components.Schemas.SyncSettingsPush(
             zip: settings[.zip].map { .init(value: $0.value.text, updatedAt: $0.updatedAt) },
             hudHue: settings[.hudHue].map { .init(value: $0.value.number, updatedAt: $0.updatedAt) },
-            hudLightness: settings[.hudLightness].map { .init(value: $0.value.number, updatedAt: $0.updatedAt) }
+            hudLightness: settings[.hudLightness].map { .init(value: $0.value.number, updatedAt: $0.updatedAt) },
+            // Never null (the server refuses it): the engine always gives text.
+            aiMode: settings[.aiMode].flatMap { setting in
+                setting.value.text.flatMap(Components.Schemas.SyncSettingAiMode.valuePayload.init(rawValue:)).map { .init(value: $0, updatedAt: setting.updatedAt) }
+            },
+            aiInterests: settings[.aiInterests].flatMap { setting in
+                setting.value.text.map { .init(value: $0, updatedAt: setting.updatedAt) }
+            }
         )
         do {
             switch try await client.postSyncSettings(body: .json(body)) {

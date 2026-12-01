@@ -15,6 +15,8 @@ struct AISettingsSection: View {
     /// decides only what is shown to a 2.99 subscriber; whether AI search
     /// runs is `model`'s (`AIRule`).
     @Environment(UpgradeModel.self) private var gate
+    /// For the note that the interests are too long to sync (task 247).
+    @Environment(SyncEngine.self) private var sync: SyncEngine?
 
     @State private var interestsDraft = ""
     @State private var confirming = false
@@ -84,6 +86,13 @@ struct AISettingsSection: View {
         .onChange(of: focus) { previous, _ in
             if previous == .interests { commitInterests() }
         }
+        .onChange(of: model.interestsText) { previous, current in
+            // Interests sync took from the account (task 247) replace the
+            // draft when it held what was stored, so leaving Settings never
+            // writes the older text back over them. A draft the person is
+            // changing stays theirs.
+            if interestsDraft == previous { interestsDraft = current }
+        }
         .onChange(of: interestsDraft) { _, draft in
             // Kept as typed while there is at least one interest, so the pill
             // and Search now see it at once. An empty field (cleared to
@@ -138,6 +147,9 @@ struct AISettingsSection: View {
                 note(trimmed, warning: true)
             } else if !parsed.interests.isEmpty {
                 note(parsed.interests.count == 1 ? "1 interest" : "\(parsed.interests.count) interests")
+            }
+            if sync?.interestsTooLong == true {
+                note(SyncWords.interestsTooLong, warning: true)
             }
         }
     }

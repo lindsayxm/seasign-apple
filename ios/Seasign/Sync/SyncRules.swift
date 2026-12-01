@@ -104,6 +104,8 @@ enum SyncCaps {
     static let savedNotes = 4000
     static let savedInterest = 200
     static let listTitle = 1000
+    /// The interests setting (`INTERESTS_MAX_UTF16`, task 244).
+    static let aiInterests = 8000
 }
 
 /// Synced text by the server's hidden-character rule (`hasNoHiddenCharacters`
