@@ -1,11 +1,11 @@
 ---
 id: 252
 title: iOS: sync Listen links; small Listen and audio follow-ups
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-4
 depends_on: []
 created: 2026-12-01T03:09:14Z
-updated: 2026-12-01T03:09:14Z
+updated: 2026-12-01T03:11:01Z
 ---
 
 ## Goal
@@ -29,3 +29,6 @@ Plan plans/2026-11-30-listen.md item 7, after task 241 round 2 (same files). (1)
 ## Log
 
 - 2026-12-01T03:09:14Z [li] created (backlog)
+- 2026-12-01T03:11:01Z [li] LEAD 2026-11-30: (6) from task 241 round 2: an intermittent crash in the test suite (SwiftData fatal error 'model instance was destroyed by calling ModelContext.reset'; stack Site.id <- FeedModel.apply <- FeedModel.refresh <- the Task started in SeasignApp.wireSync's onApplied): a feed refresh started by one test's wiring outlives that test's container. Make that refresh safe when its container is gone or stop it in tests; check whether the same can happen in the app (a refresh outliving a store reset at sign-out or account deletion) and say so. SessionBearer.operations already lists the two listen operations (done in task 241 round 2). Test on iPhone 17 / iOS 27.2 only.
+- 2026-12-01T03:11:01Z [li] status: backlog → todo
+- 2026-12-01T03:11:01Z [implementer-4] status: todo → in-progress — claimed by implementer-4
