@@ -18,10 +18,17 @@ import Testing
     private struct Today {
         let hosted: HostedView
         let defaults: UserDefaults
+        let context: ModelContext
+        let feed: FeedModel
     }
 
-    private func host(_ h: AccountHarness, zip: String? = "60601", defaults: UserDefaults = AccountGateTests.freshDefaults()) async throws -> Today {
+    private func host(_ h: AccountHarness, zip: String? = "60601", starter: Bool = false, defaults: UserDefaults = AccountGateTests.freshDefaults()) async throws -> Today {
         let context = try inMemoryContext()
+        // A fresh install's starter sites, list items and Listen links.
+        if starter {
+            StarterContent.seed(context, now: Date())
+            try context.save()
+        }
         if let zip { SkyStore(context: context).setZip(zip) }
         let zone: @MainActor () -> TimeZone = { .current }
         let today = TodayModel(api: stubbedSkyAPI(), context: context)
@@ -57,7 +64,7 @@ import Testing
             .environment(\.scenePhase, .active)
         let hosted = HostedView(view, size: size)
         await hosted.settle()
-        return Today(hosted: hosted, defaults: defaults)
+        return Today(hosted: hosted, defaults: defaults, context: context, feed: feed)
     }
 
     /// Settles until `condition` holds, up to about three seconds.
@@ -110,6 +117,32 @@ import Testing
         try await expectLockedPrompt(t.hosted, from: EventsColumn.calendarPromptLabel)
         try await expectLockedPrompt(t.hosted, from: "Follow sites in Settings to see headlines here")
         #expect(t.hosted.element(AccountPromptWords.firstOpenHeadline) == nil)
+    }
+
+    /// A fresh install with the starter content: the prompt shows, and
+    /// after Not now the starter sites, list items and Listen links are all
+    /// still there (Today usable with them).
+    @Test func notNowKeepsTheStarterContent() async throws {
+        let h = AccountHarness()
+        let t = try await host(h, starter: true)
+        defer { t.hosted.close() }
+        let sites = try t.context.fetchCount(FetchDescriptor<Site>())
+        let items = try t.context.fetchCount(FetchDescriptor<ListItem>())
+        let listen = try t.context.fetchCount(FetchDescriptor<ListenLink>())
+        #expect(sites == StarterContent.sites.count && sites > 0)
+        #expect(items == StarterContent.listItems.count && items > 0)
+        // The Listen sample Today is hosted with adds its own links too.
+        #expect(listen >= StarterContent.listenLinks.count && listen > 0)
+        await waitUntil(t.hosted) { $0.element(AccountPromptWords.firstOpenHeadline) != nil }
+        #expect(t.hosted.element(AccountPromptWords.firstOpenHeadline) != nil)
+        try activate(t.hosted, AccountPromptWords.notNow)
+        await waitUntil(t.hosted) { $0.element(AccountPromptWords.firstOpenHeadline) == nil }
+        #expect(FirstOpenPrompt.isDone(t.defaults))
+        #expect(try t.context.fetchCount(FetchDescriptor<Site>()) == sites)
+        #expect(try t.context.fetchCount(FetchDescriptor<ListItem>()) == items)
+        #expect(try t.context.fetchCount(FetchDescriptor<ListenLink>()) == listen)
+        #expect(t.feed.sites.count == sites)
+        #expect(t.hosted.element("Settings") != nil)
     }
 
     /// Answered before (the flag is set): no prompt at launch.
