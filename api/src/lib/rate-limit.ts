@@ -26,9 +26,9 @@ export const RATE_LIMITS = {
   sky: { binding: "RATE_LIMIT_SKY", namespaceId: "19001", limit: 60, period: 60 },
   /** Up to 10 outbound fetches and seconds of CPU each; scheduled checks every 5 minutes, plus pulls and adding a link. */
   calendar: { binding: "RATE_LIMIT_CALENDAR", namespaceId: "19002", limit: 20, period: 60 },
-  /** Up to 50 sites, each with redirects; asked at most every 15 minutes. */
+  /** Up to 50 sites, each with redirects; asked at most every 15 minutes. Also /v1/listen/feed (task 249, up to 20 links), one count shared. */
   feed: { binding: "RATE_LIMIT_FEED", namespaceId: "19003", limit: 15, period: 60 },
-  /** Only used while adding a site. */
+  /** Only used while adding a site, and (task 249) /v1/listen/resolve while adding a listen link, one count shared. */
   resolve: { binding: "RATE_LIMIT_RESOLVE", namespaceId: "19004", limit: 10, period: 60 },
   /** Relays the user's paid key, and its 401 says whether a key works. */
   discover: { binding: "RATE_LIMIT_DISCOVER", namespaceId: "19005", limit: 5, period: 60 },

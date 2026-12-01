@@ -61,6 +61,13 @@ export type SafeFetchOptions = {
   maxRedirects?: number;
   /** Value of the Accept header. */
   accept?: string;
+  /**
+   * Read at most `maxBytes` and stop there, returning the first `maxBytes`
+   * bytes with `truncated: true` instead of failing with `too_large` (task
+   * 249: a podcast feed is read for its first items only). The cap still
+   * bounds what is read and held; a larger Content-Length is not refused.
+   */
+  truncate?: boolean;
 };
 
 export type SafeFetchResult = {
@@ -69,6 +76,8 @@ export type SafeFetchResult = {
   status: number;
   headers: Headers;
   body: Uint8Array;
+  /** True when the body was cut at `maxBytes` (only with `truncate`). */
+  truncated: boolean;
 };
 
 /**
@@ -296,13 +305,13 @@ export async function safeFetch(input: string | URL, options: SafeFetchOptions =
       }
 
       const declared = Number(response.headers.get("content-length"));
-      if (Number.isFinite(declared) && declared > maxBytes) {
+      if (!options.truncate && Number.isFinite(declared) && declared > maxBytes) {
         void response.body?.cancel().catch(() => {});
         throw new SafeFetchError("too_large");
       }
 
-      const body = await readCapped(response, maxBytes, beforeDeadline);
-      return { url, status: response.status, headers: response.headers, body };
+      const { body, truncated } = await readCapped(response, maxBytes, beforeDeadline, options.truncate === true);
+      return { url, status: response.status, headers: response.headers, body, truncated };
     }
   } finally {
     clearTimeout(timer);
@@ -313,17 +322,27 @@ async function readCapped(
   response: Response,
   maxBytes: number,
   beforeDeadline: <T>(work: Promise<T>) => Promise<T>,
-): Promise<Uint8Array> {
-  if (!response.body) return new Uint8Array(0);
+  truncate: boolean,
+): Promise<{ body: Uint8Array; truncated: boolean }> {
+  if (!response.body) return { body: new Uint8Array(0), truncated: false };
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let truncated = false;
   try {
     for (;;) {
       const { done, value } = await beforeDeadline(reader.read());
       if (done) break;
+      if (total + value.byteLength > maxBytes) {
+        if (!truncate) throw new SafeFetchError("too_large");
+        // Keep what fits and stop reading: the rest is never asked for.
+        chunks.push(value.subarray(0, maxBytes - total));
+        total = maxBytes;
+        truncated = true;
+        void reader.cancel().catch(() => {});
+        break;
+      }
       total += value.byteLength;
-      if (total > maxBytes) throw new SafeFetchError("too_large");
       chunks.push(value);
     }
   } catch (error) {
@@ -336,5 +355,5 @@ async function readCapped(
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return body;
+  return { body, truncated };
 }

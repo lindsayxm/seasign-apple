@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import bumpSql from "../scripts/sync-epoch-bump.sql?raw";
-import { account as accountTable, entitlements, session, syncCalendarLinks, syncEpoch, syncListItems, syncSavedItems, syncSettings, syncSites, syncState, user, verification } from "../src/db/schema.ts";
+import { account as accountTable, entitlements, session, syncCalendarLinks, syncEpoch, syncListItems, syncListenLinks, syncSavedItems, syncSettings, syncSites, syncState, user, verification } from "../src/db/schema.ts";
 import { uuidV5 } from "../src/lib/sync-ids.ts";
 import { TOMBSTONE_MAX_AGE_MS, SYNC_TABLES, formatCursor, parseCursor, resetReasonFor } from "../src/lib/sync-store.ts";
 import { startWorker } from "./start-worker.ts";
@@ -20,7 +20,7 @@ setUpWorld();
 // file the operator runs (api/scripts/sync-epoch-bump.sql).
 
 /** Every table a restore of the sync data rolls back, the epoch with them. */
-const RESTORED_TABLES = ["sync_state", "sync_settings", "sync_calendar_links", "sync_sites", "sync_saved_items", "sync_list_items", "sync_epoch"] as const;
+const RESTORED_TABLES = ["sync_state", "sync_settings", "sync_calendar_links", "sync_sites", "sync_saved_items", "sync_list_items", "sync_listen_links", "sync_epoch"] as const;
 
 type Snapshot = Record<string, Record<string, unknown>[]>;
 
@@ -55,7 +55,7 @@ async function runbook(): Promise<string> {
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 beforeEach(async () => {
-  for (const table of [syncCalendarLinks, syncSites, syncSavedItems, syncListItems, syncSettings, syncState, syncEpoch, entitlements, verification, session, accountTable, user]) {
+  for (const table of [syncCalendarLinks, syncSites, syncSavedItems, syncListItems, syncListenLinks, syncSettings, syncState, syncEpoch, entitlements, verification, session, accountTable, user]) {
     await db().delete(table);
   }
   resetLimiter();
@@ -92,8 +92,13 @@ async function saved(articleLink: string, updatedAt: number) {
   };
 }
 const tombstone = (id: string, updatedAt: number) => ({ id, updatedAt, deleted: true });
+/** A listen link (task 249): a podcast feed per tag, its ID the UUIDv5 of the canonical form. */
+async function listenLink(tag: string, updatedAt: number) {
+  const canonical = `https://feeds.example.com/${tag}`;
+  return { id: await uuidV5(canonical), updatedAt, kind: "podcast", canonical, opensIn: null, name: "A podcast", createdAt: T0 };
+}
 
-const COLLECTIONS = ["/v1/sync/calendar-links", "/v1/sync/sites", "/v1/sync/saved-items", "/v1/sync/list-items"] as const;
+const COLLECTIONS = ["/v1/sync/calendar-links", "/v1/sync/sites", "/v1/sync/saved-items", "/v1/sync/list-items", "/v1/sync/listen-links"] as const;
 type CollectionPath = (typeof COLLECTIONS)[number];
 
 type Page = { rows: Record<string, unknown>[]; cursor: string; more: boolean; reset: boolean; resetReason: string | null; epoch: string };
@@ -133,6 +138,7 @@ async function fill(bearer: string, tag: string, n = 2, at = T0) {
   await push("/v1/sync/calendar-links", bearer, [link(uuid(), at)]);
   await push("/v1/sync/sites", bearer, [await site(`https://${tag}.example.com/`, at)]);
   await push("/v1/sync/saved-items", bearer, [await saved(`https://news.example.com/${tag}`, at)]);
+  await push("/v1/sync/listen-links", bearer, [await listenLink(tag, at)]);
   await push("/v1/sync/list-items", bearer, Array.from({ length: n }, (_, i) => item(uuid(), at + i, `${tag} ${i}`)));
 }
 

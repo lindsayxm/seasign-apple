@@ -12,6 +12,7 @@ import { google } from "./routes/google.ts";
 import { googleCreate } from "./routes/google-create.ts";
 import { NOTIFY_PATH, googlePush } from "./routes/google-push.ts";
 import { health } from "./routes/health.ts";
+import { listen } from "./routes/listen.ts";
 import { sites } from "./routes/sites.ts";
 import { sky } from "./routes/sky.ts";
 import { subscription } from "./routes/subscription.ts";
@@ -45,6 +46,10 @@ app.use("/v1/sky", rateLimit("sky"));
 app.use("/v1/calendar/events", rateLimit("calendar"));
 app.use("/v1/sites/resolve", rateLimit("resolve"));
 app.use("/v1/feed", rateLimit("feed"));
+// Listen (task 249): the same groups as the site routes they mirror, so a
+// person's resolves and feeds of both kinds share one allowance per address.
+app.use("/v1/listen/resolve", rateLimit("resolve"));
+app.use("/v1/listen/feed", rateLimit("feed"));
 app.use("/v1/discover", rateLimit("discover"));
 // Google's webhook has its own, much higher limit: its callers are Google's
 // servers, which many channels share (see RATE_LIMITS.notify).
@@ -119,6 +124,7 @@ app.route("/", sky);
 app.route("/", calendar);
 app.route("/", sites);
 app.route("/", feed);
+app.route("/", listen);
 app.route("/", discover);
 app.route("/", google);
 app.route("/", googlePush);

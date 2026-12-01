@@ -649,6 +649,268 @@
           "mode"
         ]
       },
+      "ListenResolve": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "True when the link was read; the other fields are present only then, error only otherwise"
+          },
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_url",
+              "blocked_host",
+              "unsupported_link",
+              "not_found",
+              "fetch_failed",
+              "timeout",
+              "too_large",
+              "not_feed"
+            ],
+            "description": "Why the link could not be read: invalid_url (not an address, or a podcast address that is not https), blocked_host (a private or local address), unsupported_link (a YouTube address that is not a channel, a handle or a playlist: a video, youtu.be, /c/ or /user/ links, a handle in other than ASCII letters, digits, '.', '_' or '-', or an ID of the wrong shape), not_found (YouTube or the host says there is no such channel, handle, playlist or feed; or a handle's page did not name its channel), fetch_failed (unreachable, an error status, or YouTube sent a consent or sign-in page), timeout, too_large (a feed over 1 MB), not_feed (the address did not return a feed of the expected kind: Atom from YouTube, RSS for a podcast)"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "youtube_channel",
+              "youtube_playlist",
+              "podcast"
+            ],
+            "description": "youtube_channel (canonical: the channel ID, UC and 22 characters), youtube_playlist (canonical: the playlist ID), podcast (canonical: the feed's https address in normal form)"
+          },
+          "canonical": {
+            "type": "string",
+            "description": "Store this with kind (and opensIn), send it to /v1/listen/feed and sync it; the sync row's id is the UUIDv5 of it. A handle is answered as its channel ID",
+            "example": "UCGq-a57w-aPwyi3pW7XLiHw"
+          },
+          "opensIn": {
+            "type": "string",
+            "enum": [
+              "youtube",
+              "youtube_music"
+            ],
+            "description": "Playlist only: youtube_music when the link was a music.youtube.com one, else youtube. Store it with the link"
+          },
+          "name": {
+            "type": "string",
+            "description": "Present when ok: the channel's name, the playlist owner's name, or the podcast's title (plain text, at most 120 UTF-16 units). Show as \"name - title\"",
+            "example": "The Diary Of A CEO"
+          },
+          "title": {
+            "type": "string",
+            "description": "The channel's newest regular video, the playlist's name, or the podcast's newest episode (plain text, at most 300 UTF-16 units); absent when there is none",
+            "example": "The Sleep Expert: Do Not Use Melatonin"
+          },
+          "url": {
+            "type": "string",
+            "description": "What a tap opens: the newest video (https://www.youtube.com/watch?v=...; the channel page when there is no video), the playlist (www.youtube.com or music.youtube.com by opensIn), or for a podcast the newest episode's page (else the podcast's); absent when there is none",
+            "example": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+          },
+          "published": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest video or episode was published, UTC at second precision; absent when unknown (and for a playlist)",
+            "example": "2026-11-29T18:00:00Z"
+          },
+          "videos": {
+            "type": "string",
+            "enum": [
+              "regular",
+              "all"
+            ],
+            "description": "Channel only: where the newest video came from. regular: the channel's list of regular videos (no Shorts, no live streams). all: that list failed or was empty, so the channel's feed of every upload was used, and the newest video may be a Short"
+          },
+          "audioUrl": {
+            "type": "string",
+            "description": "Podcast only: the newest episode's audio, an https address on a public host; play it in the app. Absent when the episode has no usable audio",
+            "example": "https://media.example.com/episodes/42.mp3"
+          },
+          "audioLeftOut": {
+            "type": "boolean",
+            "description": "Podcast only: true when the newest episode has audio that was left out (not https, a private or local host, or not audio). Open url instead"
+          },
+          "durationSeconds": {
+            "type": "integer",
+            "description": "Podcast only: the newest episode's length in seconds, when the feed gives it",
+            "example": 3725
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "ListenError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "rate_limited",
+              "internal_error"
+            ],
+            "description": "Machine-readable reason"
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable explanation"
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ]
+      },
+      "ListenResolveRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "The link as pasted: a YouTube channel (youtube.com/@handle, /@handle/videos, /channel/UC...), a YouTube or YouTube Music playlist (youtube.com or music.youtube.com /playlist?list=...), or a podcast's RSS feed (https). www., m. and music. hosts, with or without https://",
+            "example": "https://www.youtube.com/@TheDiaryOfACEO/videos"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "ListenFeed": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenRow"
+            },
+            "description": "One per link, in request order. One failing link does not fail the rest"
+          }
+        },
+        "required": [
+          "rows"
+        ]
+      },
+      "ListenRow": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "Index of the link in the request",
+            "example": 0
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "True when the link was read"
+          },
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_url",
+              "blocked_host",
+              "unsupported_link",
+              "not_found",
+              "fetch_failed",
+              "timeout",
+              "too_large",
+              "not_feed"
+            ],
+            "description": "Why the link could not be read: invalid_url (not an address, or a podcast address that is not https), blocked_host (a private or local address), unsupported_link (a YouTube address that is not a channel, a handle or a playlist: a video, youtu.be, /c/ or /user/ links, a handle in other than ASCII letters, digits, '.', '_' or '-', or an ID of the wrong shape), not_found (YouTube or the host says there is no such channel, handle, playlist or feed; or a handle's page did not name its channel), fetch_failed (unreachable, an error status, or YouTube sent a consent or sign-in page), timeout, too_large (a feed over 1 MB), not_feed (the address did not return a feed of the expected kind: Atom from YouTube, RSS for a podcast)"
+          },
+          "name": {
+            "type": "string",
+            "description": "Present when ok: the channel's name, the playlist owner's name, or the podcast's title (plain text, at most 120 UTF-16 units). Show as \"name - title\"",
+            "example": "The Diary Of A CEO"
+          },
+          "title": {
+            "type": "string",
+            "description": "The channel's newest regular video, the playlist's name, or the podcast's newest episode (plain text, at most 300 UTF-16 units); absent when there is none",
+            "example": "The Sleep Expert: Do Not Use Melatonin"
+          },
+          "url": {
+            "type": "string",
+            "description": "What a tap opens: the newest video (https://www.youtube.com/watch?v=...; the channel page when there is no video), the playlist (www.youtube.com or music.youtube.com by opensIn), or for a podcast the newest episode's page (else the podcast's); absent when there is none",
+            "example": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+          },
+          "published": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the newest video or episode was published, UTC at second precision; absent when unknown (and for a playlist)",
+            "example": "2026-11-29T18:00:00Z"
+          },
+          "videos": {
+            "type": "string",
+            "enum": [
+              "regular",
+              "all"
+            ],
+            "description": "Channel only: where the newest video came from. regular: the channel's list of regular videos (no Shorts, no live streams). all: that list failed or was empty, so the channel's feed of every upload was used, and the newest video may be a Short"
+          },
+          "audioUrl": {
+            "type": "string",
+            "description": "Podcast only: the newest episode's audio, an https address on a public host; play it in the app. Absent when the episode has no usable audio",
+            "example": "https://media.example.com/episodes/42.mp3"
+          },
+          "audioLeftOut": {
+            "type": "boolean",
+            "description": "Podcast only: true when the newest episode has audio that was left out (not https, a private or local host, or not audio). Open url instead"
+          },
+          "durationSeconds": {
+            "type": "integer",
+            "description": "Podcast only: the newest episode's length in seconds, when the feed gives it",
+            "example": 3725
+          }
+        },
+        "required": [
+          "index",
+          "ok"
+        ]
+      },
+      "ListenFeedRequest": {
+        "type": "object",
+        "properties": {
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListenLink"
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "The links the person listens to, 1 to 20"
+          }
+        },
+        "required": [
+          "links"
+        ]
+      },
+      "ListenLink": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "youtube_channel",
+              "youtube_playlist",
+              "podcast"
+            ],
+            "description": "youtube_channel (canonical: the channel ID, UC and 22 characters), youtube_playlist (canonical: the playlist ID), podcast (canonical: the feed's https address in normal form)"
+          },
+          "canonical": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "As /v1/listen/resolve answered it",
+            "example": "UCGq-a57w-aPwyi3pW7XLiHw"
+          },
+          "opensIn": {
+            "type": "string",
+            "nullable": true,
+            "description": "Playlist only: youtube or youtube_music, as resolve answered it (as the sync row holds it); null or left out means youtube. Any other value is the 400"
+          }
+        },
+        "required": [
+          "kind",
+          "canonical"
+        ]
+      },
       "Discover": {
         "type": "object",
         "properties": {
@@ -2112,6 +2374,178 @@
         "additionalProperties": false,
         "description": "One change: a live row with every field (optional ones may be null or left out), or a deletion with only id, updatedAt and deleted: true"
       },
+      "SyncListenLinkPage": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncListenLink"
+            },
+            "description": "Rows changed after the cursor, in the server's order of writes: at most limit rows and, past the first row, at most 524288 bytes of row JSON"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Send this as cursor next time, exactly as given (an opaque string). Unchanged when nothing has changed. \"0\" only on a reset; every other answer, an empty collection's too, carries the epoch it was given under",
+            "example": "42.0.1795900000000"
+          },
+          "more": {
+            "type": "boolean",
+            "description": "True when there may be more rows after this page (it holds limit rows, or it stopped early at the page's byte budget of 524288 bytes of rows): ask again at once with the new cursor"
+          },
+          "reset": {
+            "type": "boolean",
+            "description": "True when the cursor cannot be continued (see resetReason): no rows, cursor \"0\"; pull again from \"0\" to the end. A full pull from \"0\" that no tombstones_dropped reset started (the first one, or one the phone starts on its own) removes nothing by absence"
+          },
+          "resetReason": {
+            "type": "string",
+            "nullable": true,
+            "description": "Why the cursor cannot be continued; null when reset is false. tombstones_dropped: deletions this phone has not seen were dropped (it has been away longer than they are kept, 90 days, or past the limit on kept deletions); pull from \"0\" to the end, then remove every synced row of this collection the full pull did not return. restored: the server's data is not the data this cursor came from (the database was restored to an earlier point); pull from \"0\" to the end, remove NOTHING because it is missing, and upload again every row this phone holds as synced that the full pull did not return. Remove rows by absence only after a full pull started by a tombstones_dropped reset that answered this phone's STORED cursor (the one kept at the end of its last completed pull) and whose every page showed the epoch of that reset answer; a reset that answers a page cursor of a full pull already under way only restarts that pull and never gives that licence (a restored one also cancels a licence held); treat any other value, or a null on a reset, as restored"
+          },
+          "epoch": {
+            "type": "string",
+            "description": "The server's sync epoch, an opaque string compared only for equality. It changes only when the server's database was restored to an earlier point (and the operator ran the restore runbook)",
+            "example": "1795900000000"
+          }
+        },
+        "required": [
+          "rows",
+          "cursor",
+          "more",
+          "reset",
+          "resetReason",
+          "epoch"
+        ]
+      },
+      "SyncListenLink": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The row's UUID, lower case"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "description": "The time of the change that won, Unix ms (as stored: held to the server's clock)"
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True for a deletion (a tombstone): every other field is null; remove the row"
+          },
+          "kind": {
+            "type": "string",
+            "nullable": true,
+            "description": "youtube_channel, youtube_playlist or podcast; null on a deletion"
+          },
+          "canonical": {
+            "type": "string",
+            "nullable": true
+          },
+          "opensIn": {
+            "type": "string",
+            "nullable": true,
+            "description": "youtube or youtube_music for a playlist; null otherwise and on a deletion"
+          },
+          "name": {
+            "type": "string",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "integer",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt",
+          "deleted",
+          "kind",
+          "canonical",
+          "opensIn",
+          "name",
+          "createdAt"
+        ]
+      },
+      "SyncListenLinkPush": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncListenLinkChange"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "1 to 100 changes, each id once. The whole body must also fit in 64 KB"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "SyncListenLinkChange": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
+            "description": "The row's UUID, either case (answers use lower case)",
+            "example": "bf5c04cb-06dd-55d8-9ea4-8d5a5d696974"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When the phone made this change, Unix milliseconds (1600000000000 or later; a starter row the person has not touched carries exactly 1600000000000). Held to the server's clock when ahead of it. The later change wins; a deletion wins a tie",
+            "example": 1795900000000
+          },
+          "deleted": {
+            "type": "boolean",
+            "description": "True to delete the row. A deletion carries only id, updatedAt and deleted; it is kept as a tombstone so other phones remove the row too"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "youtube_channel",
+              "youtube_playlist",
+              "podcast"
+            ],
+            "description": "youtube_channel, youtube_playlist or podcast, as /v1/listen/resolve answered it"
+          },
+          "canonical": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^(?:[A-Za-z0-9_-]{2,64}|[Hh][Tt][Tt][Pp][Ss]:\\/\\/[^\\s\\u0000-\\u001f\\u007f-\\u009f]+)$",
+            "description": "As /v1/listen/resolve answered it, exactly: the channel ID (UC and 22 characters) for youtube_channel, the playlist ID for youtube_playlist (not starting with UC), the feed's https address for podcast; at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)"
+          },
+          "opensIn": {
+            "type": "string",
+            "nullable": true,
+            "description": "youtube_playlist only: youtube or youtube_music, as resolve answered it (null or left out means youtube). Null or left out for the other kinds"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 240,
+            "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
+            "description": "The name resolve answered (channel, playlist owner or podcast), at most 240 UTF-16 units (resolve gives at most 120)"
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 1600000000000,
+            "maximum": 9999999999999,
+            "description": "When it was added, Unix ms"
+          }
+        },
+        "required": [
+          "id",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "description": "One change: a live row with every field (optional ones may be null or left out), or a deletion with only id, updatedAt and deleted: true"
+      },
       "SyncSettings": {
         "type": "object",
         "properties": {
@@ -2685,6 +3119,142 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FeedError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/listen/resolve": {
+      "post": {
+        "operationId": "postListenResolve",
+        "summary": "What a pasted YouTube or podcast link is, its canonical form, and its row now",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListenResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The link's kind, canonical form and row, or why it could not be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenResolve"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, is not sent as application/json, or has no url string",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network; wait Retry-After seconds",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in the API; the body says nothing more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/listen/feed": {
+      "post": {
+        "operationId": "postListenFeed",
+        "summary": "One row per listen link: the newest video, the playlist's name, or the newest episode with its audio",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListenFeedRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One row per link, in request order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenFeed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON or is not sent as application/json, has no links or more than 20, or a link without kind and canonical",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network; wait Retry-After seconds",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong in the API; the body says nothing more",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListenError"
                 }
               }
             }
@@ -4256,6 +4826,227 @@
           },
           "400": {
             "description": "invalid_request: a body that is not JSON or not sent as application/json, no rows or more than 100, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content. Nothing was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sync/listen-links": {
+      "get": {
+        "operationId": "getSyncListenLinks",
+        "summary": "Pull ListenLink rows changed since a cursor (subscribers only)",
+        "description": "Listen links: YouTube channels, YouTube playlists and podcast feeds (task 249). At most 20 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of canonical in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one link added on two phones is one row. canonical must be the shape its kind reads, and opensIn is set only for a playlist. Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+              "example": "0"
+            },
+            "required": false,
+            "description": "The cursor of the last page pulled, exactly as the server gave it; \"0\" or left out to start from the beginning",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,2}$",
+              "description": "Rows per page, 1 to 200; default 100",
+              "example": "100"
+            },
+            "required": false,
+            "description": "Rows per page, 1 to 200; default 100",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncListenLinkPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a cursor that is not one the server gives, or a limit that is not a whole number from 1 to 200",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "rate_limited: too many requests from this network",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again",
+                "required": true,
+                "schema": {
+                  "type": "integer",
+                  "example": 60
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal_error: something went wrong in the API",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSyncListenLinks",
+        "summary": "Push ListenLink changes (subscribers only)",
+        "description": "Listen links: YouTube channels, YouTube playlists and podcast feeds (task 249). At most 20 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of canonical in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one link added on two phones is one row. canonical must be the shape its kind reads, and opensIn is set only for a playlist. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncListenLinkPush"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What happened to each row",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPushAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request: a body that is not JSON or not sent as application/json, no rows or more than 100, an id sent twice, a field missing, of the wrong shape, too long or not listed, a deletion carrying content, or an id that is not the UUIDv5 of canonical. Nothing was stored",
             "content": {
               "application/json": {
                 "schema": {

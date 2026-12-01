@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by hand in the shape of YouTube's feed for a channel's UULF list (regular videos only; checked 2026-11-30). -->
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?playlist_id=UULFGq-a57w-aPwyi3pW7XLiHw"/>
+ <id>yt:playlist:UULFGq-a57w-aPwyi3pW7XLiHw</id>
+ <yt:playlistId>UULFGq-a57w-aPwyi3pW7XLiHw</yt:playlistId>
+ <yt:channelId>UCGq-a57w-aPwyi3pW7XLiHw</yt:channelId>
+ <title>Videos</title>
+ <link rel="alternate" href="https://www.youtube.com/playlist?list=UULFGq-a57w-aPwyi3pW7XLiHw"/>
+ <author>
+  <name>The Diary Of A CEO</name>
+  <uri>https://www.youtube.com/channel/UCGq-a57w-aPwyi3pW7XLiHw</uri>
+ </author>
+ <published>2017-03-01T09:00:00+00:00</published>
+ <entry>
+  <id>yt:video:RegNew00001</id>
+  <yt:videoId>RegNew00001</yt:videoId>
+  <yt:channelId>UCGq-a57w-aPwyi3pW7XLiHw</yt:channelId>
+  <title>The Sleep Expert: Do Not Use Melatonin &amp; Why You Wake Up At 3am!</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=RegNew00001"/>
+  <author><name>The Diary Of A CEO</name><uri>https://www.youtube.com/channel/UCGq-a57w-aPwyi3pW7XLiHw</uri></author>
+  <published>2026-11-27T06:00:00+00:00</published>
+  <updated>2026-11-29T06:00:00+00:00</updated>
+  <media:group>
+   <media:title>The Sleep Expert: Do Not Use Melatonin &amp; Why You Wake Up At 3am!</media:title>
+   <media:content url="https://www.youtube.com/v/RegNew00001?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:description>A long description.</media:description>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:RegOld00002</id>
+  <yt:videoId>RegOld00002</yt:videoId>
+  <yt:channelId>UCGq-a57w-aPwyi3pW7XLiHw</yt:channelId>
+  <title>An older episode</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=RegOld00002"/>
+  <author><name>The Diary Of A CEO</name><uri>https://www.youtube.com/channel/UCGq-a57w-aPwyi3pW7XLiHw</uri></author>
+  <published>2026-11-24T06:00:00+00:00</published>
+  <updated>2026-11-25T06:00:00+00:00</updated>
+ </entry>
+</feed>

@@ -86,6 +86,7 @@ export const USER_TABLES = [
   "sync_sites",
   "sync_saved_items",
   "sync_list_items",
+  "sync_listen_links",
 ] as const;
 
 const AccountDeleteHeadersSchema = z.object({

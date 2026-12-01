@@ -34,8 +34,8 @@
 // BOUNDS
 //
 // - Live rows per account: calendar links 10, sites 50 (the phone's own
-//   limits), list items 500, saved items 1000. Checked inside each insert, so
-//   no race passes them; a row over the limit is refused on its own
+//   limits), list items 500, saved items 1000, listen links 20 (task 249).
+//   Checked inside each insert, so no race passes them; a row over the limit is refused on its own
 //   (`limit_reached`), the rest of the push is applied. Changing or deleting
 //   a row at the limit is always allowed.
 // - Tombstones per account and table: at most the table's live limit, and
@@ -74,7 +74,7 @@
 // ciphertext or a user ID must never reach a log line.
 
 /** A synced list table. */
-export type SyncTableName = "calendarLinks" | "sites" | "savedItems" | "listItems";
+export type SyncTableName = "calendarLinks" | "sites" | "savedItems" | "listItems" | "listenLinks";
 
 type TableSpec = {
   /** The D1 table. */
@@ -97,6 +97,8 @@ export const SYNC_TABLES: Readonly<Record<SyncTableName, TableSpec>> = Object.fr
     columns: ["link", "title", "source", "published", "date_source", "excerpt", "category", "notes", "saved_at", "origin", "interest"],
   },
   listItems: { table: "sync_list_items", floor: "list_items_floor", cap: 500, columns: ["kind", "title", "is_done", "created_at"] },
+  // Task 249: YouTube channels and playlists and podcast feeds (plans/2026-11-30-listen.md).
+  listenLinks: { table: "sync_listen_links", floor: "listen_links_floor", cap: 20, columns: ["kind", "canonical", "opens_in", "name", "created_at"] },
 });
 
 /** How long a tombstone is kept (server time of the write). */

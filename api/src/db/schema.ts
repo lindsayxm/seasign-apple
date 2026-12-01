@@ -320,6 +320,8 @@ export const syncState = sqliteTable("sync_state", {
   sitesFloor: integer("sites_floor").notNull().default(0),
   savedItemsFloor: integer("saved_items_floor").notNull().default(0),
   listItemsFloor: integer("list_items_floor").notNull().default(0),
+  /** Task 249: listen links (YouTube channels and playlists, podcast feeds). */
+  listenLinksFloor: integer("listen_links_floor").notNull().default(0),
 });
 
 /**
@@ -438,6 +440,27 @@ export const syncListItems = sqliteTable(
     createdAt: integer("created_at"),
   },
   (table) => [primaryKey({ columns: [table.userId, table.id] }), index("sync_list_items_revision").on(table.userId, table.revision)],
+);
+
+/**
+ * A listen link (task 249, plans/2026-11-30-listen.md): a YouTube channel, a
+ * YouTube playlist or a podcast feed, as POST /v1/listen/resolve answered it.
+ * Its ID is the UUIDv5 of `canonical` (src/lib/sync-ids.ts), so one link added
+ * on two phones is one row. `opens_in` is where a playlist opens (`youtube` or
+ * `youtube_music`), a word rather than a boolean column (pulls give booleans
+ * back only for `is_done`).
+ */
+export const syncListenLinks = sqliteTable(
+  "sync_listen_links",
+  {
+    ...syncRowColumns(),
+    kind: text("kind"),
+    canonical: text("canonical"),
+    opensIn: text("opens_in"),
+    name: text("name"),
+    createdAt: integer("created_at"),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.id] }), index("sync_listen_links_revision").on(table.userId, table.revision)],
 );
 
 // ───────────────────────── Account deletion (task 223) ─────────────────────────

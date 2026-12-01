@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by hand in the shape of YouTube's channel feed (every upload, Shorts included; checked 2026-11-30). -->
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?channel_id=UCGq-a57w-aPwyi3pW7XLiHw"/>
+ <id>yt:channel:Gq-a57w-aPwyi3pW7XLiHw</id>
+ <yt:channelId>Gq-a57w-aPwyi3pW7XLiHw</yt:channelId>
+ <title>The Diary Of A CEO</title>
+ <link rel="alternate" href="https://www.youtube.com/channel/UCGq-a57w-aPwyi3pW7XLiHw"/>
+ <author>
+  <name>The Diary Of A CEO</name>
+  <uri>https://www.youtube.com/channel/UCGq-a57w-aPwyi3pW7XLiHw</uri>
+ </author>
+ <published>2017-03-01T09:00:00+00:00</published>
+ <entry>
+  <id>yt:video:Short000001</id>
+  <yt:videoId>Short000001</yt:videoId>
+  <yt:channelId>UCGq-a57w-aPwyi3pW7XLiHw</yt:channelId>
+  <title>One sleep tip #shorts</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/Short000001"/>
+  <author><name>The Diary Of A CEO</name><uri>https://www.youtube.com/channel/UCGq-a57w-aPwyi3pW7XLiHw</uri></author>
+  <published>2026-11-29T15:00:00+00:00</published>
+  <updated>2026-11-29T15:00:00+00:00</updated>
+ </entry>
+ <entry>
+  <id>yt:video:RegNew00001</id>
+  <yt:videoId>RegNew00001</yt:videoId>
+  <yt:channelId>UCGq-a57w-aPwyi3pW7XLiHw</yt:channelId>
+  <title>The Sleep Expert: Do Not Use Melatonin &amp; Why You Wake Up At 3am!</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=RegNew00001"/>
+  <author><name>The Diary Of A CEO</name><uri>https://www.youtube.com/channel/UCGq-a57w-aPwyi3pW7XLiHw</uri></author>
+  <published>2026-11-27T06:00:00+00:00</published>
+  <updated>2026-11-29T06:00:00+00:00</updated>
+ </entry>
+</feed>

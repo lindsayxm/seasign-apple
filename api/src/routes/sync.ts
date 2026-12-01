@@ -6,6 +6,7 @@ import { hasNoHiddenCharacters, isCleanAddress } from "../lib/hidden-characters.
 import { retryAfterHeader } from "../lib/rate-limit.ts";
 import { recheckLapsedRenewal } from "../lib/renewal-recheck.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
+import { CHANNEL_ID, LISTEN_KINDS, OPENS_IN, PLAYLIST_ID } from "../lib/listen.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
 import { SyncCryptoError, calendarLinkKey, decryptCalendarLink, decryptSyncSetting, encryptCalendarLink, encryptSyncSetting, syncEncryptionKey } from "../lib/sync-crypto.ts";
 import { STARTER_UPDATED_AT, UUID_PATTERN, uuidV5 } from "../lib/sync-ids.ts";
@@ -41,6 +42,7 @@ import {
 //   GET/POST /v1/sync/sites
 //   GET/POST /v1/sync/saved-items
 //   GET/POST /v1/sync/list-items
+//   GET/POST /v1/sync/listen-links   (task 249)
 //
 // Every route: a session (requireSession, 401), a quick re-check with Apple
 // when a row looks lapsed (src/lib/renewal-recheck.ts), then an active
@@ -265,6 +267,61 @@ const LIST_FIELDS: FieldSpec[] = [
   field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
 ];
 
+/**
+ * A listen link's canonical form (task 249), as POST /v1/listen/resolve
+ * answers it: a channel ID, a playlist ID, or a podcast feed's https address.
+ * Which of the three must match `kind` (`listenLinkFits`). No flags, for the spec.
+ */
+const LISTEN_CANONICAL = /^(?:[A-Za-z0-9_-]{2,64}|[Hh][Tt][Tt][Pp][Ss]:\/\/[^\s\u0000-\u001f\u007f-\u009f]+)$/;
+
+const LISTEN_FIELDS: FieldSpec[] = [
+  field(
+    "kind",
+    "kind",
+    z.enum(LISTEN_KINDS).openapi({ description: "youtube_channel, youtube_playlist or podcast, as /v1/listen/resolve answered it" }),
+    nullableWord("youtube_channel, youtube_playlist or podcast"),
+  ),
+  field(
+    "canonical",
+    "canonical",
+    address(LISTEN_CANONICAL).openapi({
+      description:
+        "As /v1/listen/resolve answered it, exactly: the channel ID (UC and 22 characters) for youtube_channel, the playlist ID for youtube_playlist (not starting with UC), the feed's https address for podcast; at most 2048 UTF-16 units. The row's id must be its UUIDv5 (see the description)",
+    }),
+    z.string().nullable(),
+  ),
+  field(
+    "opensIn",
+    "opens_in",
+    // A nullable string checked against the set, not a nullable enum (see `nullableWord`).
+    z
+      .string()
+      .nullable()
+      .refine((value) => value === null || (OPENS_IN as readonly string[]).includes(value))
+      .openapi({ description: "youtube_playlist only: youtube or youtube_music, as resolve answered it (null or left out means youtube). Null or left out for the other kinds" }),
+    z.string().nullable().openapi({ description: "youtube or youtube_music for a playlist; null otherwise and on a deletion" }),
+    false,
+  ),
+  field("name", "name", text(0, 240).openapi({ description: "The name resolve answered (channel, playlist owner or podcast), at most 240 UTF-16 units (resolve gives at most 120)" }), z.string().nullable()),
+  field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
+];
+
+/** A live listen link's canonical form is the shape its kind reads, and only a playlist says where it opens. */
+function listenLinkFits(row: Record<string, unknown>): boolean {
+  const canonical = String(row.canonical);
+  const opensIn = row.opensIn ?? null;
+  switch (row.kind) {
+    case "youtube_channel":
+      return CHANNEL_ID.test(canonical) && opensIn === null;
+    case "youtube_playlist":
+      return PLAYLIST_ID.test(canonical);
+    case "podcast":
+      return /^https:\/\//i.test(canonical) && opensIn === null;
+    default:
+      return false;
+  }
+}
+
 // ───────────────────────── the collections ─────────────────────────
 
 type Collection = {
@@ -277,6 +334,8 @@ type Collection = {
   idFrom?: string;
   /** Needs SYNC_ENCRYPTION_KEY. */
   encrypted?: boolean;
+  /** A rule across a live row's fields, checked with the others (a failure is the fixed 400). */
+  fits?: (row: Record<string, unknown>) => boolean;
   description: string;
 };
 
@@ -312,6 +371,15 @@ const COLLECTIONS: Collection[] = [
     fields: LIST_FIELDS,
     description: `Do and Get list lines. At most ${SYNC_TABLES.listItems.cap} per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 ("Go outside", do) and 91928e8f-224c-5416-8417-78246ee4e83f ("Concert tickets", get)`,
   },
+  {
+    name: "listenLinks",
+    path: "/v1/sync/listen-links",
+    title: "ListenLink",
+    fields: LISTEN_FIELDS,
+    idFrom: "canonical",
+    fits: listenLinkFits,
+    description: `Listen links: YouTube channels, YouTube playlists and podcast feeds (task 249). At most ${SYNC_TABLES.listenLinks.cap} per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of canonical in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one link added on two phones is one row. canonical must be the shape its kind reads, and opensIn is set only for a playlist`,
+  },
 ];
 
 const OUTCOME_DESCRIPTION =
@@ -328,6 +396,8 @@ function pushRowSchema(collection: Collection) {
         if (present.length > 0) ctx.addIssue({ code: "custom", message: "a deletion carries no content" });
       } else if (collection.fields.some((spec) => spec.required && (row as Record<string, unknown>)[spec.name] === undefined)) {
         ctx.addIssue({ code: "custom", message: "a live row carries every field" });
+      } else if (collection.fits && !collection.fits(row as Record<string, unknown>)) {
+        ctx.addIssue({ code: "custom", message: "the fields do not fit together" });
       }
     })
     .openapi(`Sync${collection.title}Change`, {

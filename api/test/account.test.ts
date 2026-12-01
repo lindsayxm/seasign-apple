@@ -82,6 +82,7 @@ async function populate(userId: string, device: string, otid = nextTransactionId
     db.prepare("INSERT INTO sync_sites (user_id, id, updated_at, revision, changed_at, url) VALUES (?1, ?2, ?3, 2, ?3, 'https://news.example.com/')").bind(userId, crypto.randomUUID(), now),
     db.prepare("INSERT INTO sync_saved_items (user_id, id, updated_at, revision, changed_at, link, notes) VALUES (?1, ?2, ?3, 3, ?3, 'https://news.example.com/a', 'my notes')").bind(userId, crypto.randomUUID(), now),
     db.prepare("INSERT INTO sync_list_items (user_id, id, updated_at, revision, changed_at, kind, title) VALUES (?1, ?2, ?3, 4, ?3, 'do', 'Go outside')").bind(userId, crypto.randomUUID(), now),
+    db.prepare("INSERT INTO sync_listen_links (user_id, id, updated_at, revision, changed_at, kind, canonical, name) VALUES (?1, ?2, ?3, 5, ?3, 'podcast', 'https://feeds.example.com/show', 'A show')").bind(userId, crypto.randomUUID(), now),
     db
       .prepare("INSERT INTO calendar_channels (id, token_hash, resource_id, device_token, environment, expires_at, created_at) VALUES (?1, 'h', ?2, ?3, 'production', ?4, ?5)")
       .bind(crypto.randomUUID(), `res-${crypto.randomUUID()}`, device, now + 5 * DAY, now),

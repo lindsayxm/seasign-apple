@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by hand in the shape of YouTube's playlist feed (checked 2026-11-30); not a copy of a real answer. -->
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?playlist_id=PLSGWp60h5B1Y"/>
+ <id>yt:playlist:PLSGWp60h5B1Y</id>
+ <yt:playlistId>PLSGWp60h5B1Y</yt:playlistId>
+ <yt:channelId>UCaaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+ <title>hum@n_3l3m3nts</title>
+ <link rel="alternate" href="https://www.youtube.com/playlist?list=PLSGWp60h5B1Y"/>
+ <author>
+  <name>lindsay.making</name>
+  <uri>https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa</uri>
+ </author>
+ <published>2025-03-02T10:00:00+00:00</published>
+ <entry>
+  <id>yt:video:Trk1aaaaaaa</id>
+  <yt:videoId>Trk1aaaaaaa</yt:videoId>
+  <yt:channelId>UCbbbbbbbbbbbbbbbbbbbbbb</yt:channelId>
+  <title>Carbon (track one)</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=Trk1aaaaaaa"/>
+  <author><name>Another Artist - Topic</name><uri>https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb</uri></author>
+  <published>2024-01-05T00:00:00+00:00</published>
+  <updated>2025-01-05T00:00:00+00:00</updated>
+ </entry>
+ <entry>
+  <id>yt:video:Trk2aaaaaaa</id>
+  <yt:videoId>Trk2aaaaaaa</yt:videoId>
+  <yt:channelId>UCbbbbbbbbbbbbbbbbbbbbbb</yt:channelId>
+  <title>Oxygen (track two)</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=Trk2aaaaaaa"/>
+  <author><name>Another Artist - Topic</name><uri>https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb</uri></author>
+  <published>2024-02-05T00:00:00+00:00</published>
+  <updated>2025-02-05T00:00:00+00:00</updated>
+ </entry>
+</feed>

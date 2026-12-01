@@ -605,6 +605,32 @@ export function checkShape(text: string): Shape {
  * `FeedParseError` when the text is not RSS, RDF or Atom.
  */
 export function parseFeed(text: string, feedUrl: URL): ParsedFeed {
+  const root = parseRoot(text);
+  switch (tagOf(root).toLowerCase()) {
+    case "rss": {
+      const channel = child(root, "channel");
+      if (!channel) throw new FeedParseError();
+      return readRss(channel, [channel], rebase(feedUrl, attribute(root, "xml:base")));
+    }
+    case "rdf:rdf": {
+      const channel = child(root, "channel");
+      if (!channel && children(root, "item").length === 0) throw new FeedParseError();
+      // RSS 1.0 lists items beside the channel; RSS 0.90 feeds sometimes nest them.
+      return readRss(channel, channel ? [root, channel] : [root], rebase(feedUrl, attribute(root, "xml:base")));
+    }
+    case "feed":
+    case "atom:feed":
+      return readAtom(root, feedUrl);
+    default:
+      throw new FeedParseError();
+  }
+}
+
+/**
+ * The root element of feed text, after the shape check (see `checkShape`):
+ * the one way any feed text reaches the parser. Throws `FeedParseError`.
+ */
+function parseRoot(text: string): XmlNode {
   const { doctype } = checkShape(text);
   // The DOCTYPE declares nothing here (a subset is refused, and no external
   // DTD is read), and the parser takes a lower-case `<!doctype rss>` for an
@@ -625,23 +651,148 @@ export function parseFeed(text: string, feedUrl: URL): ParsedFeed {
     return tag !== "#text" && tag !== "#cdata" && !tag.startsWith("?") && !tag.startsWith("!");
   });
   if (!root) throw new FeedParseError();
-
-  switch (tagOf(root).toLowerCase()) {
-    case "rss": {
-      const channel = child(root, "channel");
-      if (!channel) throw new FeedParseError();
-      return readRss(channel, [channel], rebase(feedUrl, attribute(root, "xml:base")));
-    }
-    case "rdf:rdf": {
-      const channel = child(root, "channel");
-      if (!channel && children(root, "item").length === 0) throw new FeedParseError();
-      // RSS 1.0 lists items beside the channel; RSS 0.90 feeds sometimes nest them.
-      return readRss(channel, channel ? [root, channel] : [root], rebase(feedUrl, attribute(root, "xml:base")));
-    }
-    case "feed":
-    case "atom:feed":
-      return readAtom(root, feedUrl);
-    default:
-      throw new FeedParseError();
-  }
+  return root;
 }
+
+// ---------------------------------------------------------------------------
+// Media feeds (task 249, plans/2026-11-30-listen.md): a YouTube channel's or
+// playlist's Atom feed (`<author><name>`, entries with `<yt:videoId>`) and a
+// podcast's RSS feed (`<enclosure>`, `<itunes:duration>`). Read behind the
+// same shape check and parser as every other feed, but item by item without
+// requiring a link (podcast episodes often have none). Text is cleaned by the
+// same rules as feed titles; addresses that are returned as found
+// (`videoId`, `enclosureUrl`) are NOT checked here: the caller checks them.
+
+/** Characters of a `yt:videoId`, `itunes:duration` or enclosure type that are looked at. */
+const MAX_SHORT_FIELD = 64;
+/** The longest episode believed, in seconds (100 hours). */
+const MAX_DURATION_SECONDS = 360_000;
+
+export type MediaEntry = {
+  /** Plain text, at most MAX_TITLE; may be empty. */
+  title: string;
+  /** Unix seconds, or null when there is no readable date. */
+  published: number | null;
+  /** Atom `<yt:videoId>` as written (cut); not checked. */
+  videoId: string | null;
+  /** RSS `<enclosure url>` with references decoded, as written; not checked. */
+  enclosureUrl: string | null;
+  /** RSS `<enclosure type>`, lower case. */
+  enclosureType: string | null;
+  /** `<itunes:duration>` in seconds. */
+  durationSeconds: number | null;
+  /** The entry's own page: a checked https URL (`safeLink`), or null. */
+  link: string | null;
+};
+
+export type MediaFeed = {
+  format: "atom" | "rss";
+  /** The feed's title (a playlist's name, a podcast's title), plain text, at most MAX_SOURCE. */
+  title: string | null;
+  /** Atom `<author><name>` (a channel's or playlist owner's name), RSS `<itunes:author>`; plain text, at most MAX_SOURCE. */
+  author: string | null;
+  /** The feed's own page (RSS channel `<link>`), checked, or null. */
+  link: string | null;
+  /** In feed order, at most MAX_ITEMS_SCANNED. */
+  entries: MediaEntry[];
+};
+
+/**
+ * `itunes:duration` in seconds: `3600`, `60:00` or `1:00:00`, with an
+ * optional fraction of a second. Anything else, or more than 100 hours, is null.
+ */
+export function parseDuration(input: string): number | null {
+  const match = /^(?:(\d{1,3}):)?(?:(\d{1,4}):)?(\d{1,6})(?:\.\d{1,6})?$/.exec(input.trim());
+  if (!match) return null;
+  const parts = [match[1], match[2], match[3]].filter((part): part is string => part !== undefined).map(Number);
+  // With colons, every part after the first is minutes or seconds.
+  if (parts.slice(1).some((part) => part > 59)) return null;
+  const seconds = parts.reduce((total, part) => total * 60 + part, 0);
+  return seconds <= MAX_DURATION_SECONDS ? seconds : null;
+}
+
+const shortField = (node: XmlNode | null) => (node ? plainText(markup(node, false), MAX_SHORT_FIELD) : "");
+
+function mediaRssEntry(item: XmlNode, base: URL): MediaEntry {
+  const titleNode = child(item, "title") ?? child(item, "itunes:title");
+  const enclosure = child(item, "enclosure");
+  const linkNode = child(item, "link");
+  const duration = shortField(child(item, "itunes:duration"));
+  return {
+    title: titleNode ? htmlField(titleNode, MAX_TITLE) : "",
+    published: firstDate(item, RSS_DATES),
+    videoId: null,
+    enclosureUrl: enclosure ? attribute(enclosure, "url") : null,
+    enclosureType: enclosure ? (attribute(enclosure, "type")?.trim().toLowerCase().slice(0, MAX_SHORT_FIELD) ?? null) : null,
+    durationSeconds: duration === "" ? null : parseDuration(duration),
+    link: linkNode ? safeLink(textField(linkNode, MAX_LINK_LENGTH), base) : null,
+  };
+}
+
+function mediaAtomEntry(entry: XmlNode, feedBase: URL): MediaEntry {
+  const base = rebase(feedBase, attribute(entry, "xml:base"));
+  const titleNode = child(entry, ...atom("title"));
+  const videoId = shortField(child(entry, "yt:videoid"));
+  return {
+    title: titleNode ? atomText(titleNode, MAX_TITLE) : "",
+    published: firstDate(entry, ["published", "atom:published", "updated", "atom:updated"]),
+    videoId: videoId === "" ? null : videoId,
+    enclosureUrl: null,
+    enclosureType: null,
+    durationSeconds: null,
+    link: atomLink(entry, base),
+  };
+}
+
+const orNull = (text: string) => (text === "" ? null : text);
+
+/**
+ * Parses a YouTube Atom feed or a podcast's RSS feed fetched from `feedUrl`.
+ * Throws `FeedParseError` when the text is neither (RDF is not read here).
+ */
+export function parseMediaFeed(text: string, feedUrl: URL): MediaFeed {
+  const root = parseRoot(text);
+  const tag = tagOf(root).toLowerCase();
+  if (tag === "rss") {
+    const channel = child(root, "channel");
+    if (!channel) throw new FeedParseError();
+    const base = rebase(rebase(feedUrl, attribute(root, "xml:base")), attribute(channel, "xml:base"));
+    const titleNode = child(channel, "title");
+    const linkNode = child(channel, "link");
+    const entries: MediaEntry[] = [];
+    for (const node of kids(channel)) {
+      if (entries.length >= MAX_ITEMS_SCANNED) break;
+      if (tagOf(node).toLowerCase() === "item") entries.push(mediaRssEntry(node, rebase(base, attribute(node, "xml:base"))));
+    }
+    return {
+      format: "rss",
+      title: orNull(titleNode ? htmlField(titleNode, MAX_SOURCE) : ""),
+      author: orNull(shortOrSource(child(channel, "itunes:author"))),
+      link: linkNode ? safeLink(textField(linkNode, MAX_LINK_LENGTH), base) : null,
+      entries,
+    };
+  }
+  if (tag === "feed" || tag === "atom:feed") {
+    const base = rebase(feedUrl, attribute(root, "xml:base"));
+    const titleNode = child(root, ...atom("title"));
+    const authorNode = child(root, ...atom("author"));
+    const nameNode = authorNode ? child(authorNode, ...atom("name")) : null;
+    const entries: MediaEntry[] = [];
+    for (const node of kids(root)) {
+      if (entries.length >= MAX_ITEMS_SCANNED) break;
+      const name = tagOf(node).toLowerCase();
+      if (name === "entry" || name === "atom:entry") entries.push(mediaAtomEntry(node, base));
+    }
+    return {
+      format: "atom",
+      title: orNull(titleNode ? atomText(titleNode, MAX_SOURCE) : ""),
+      author: orNull(shortOrSource(nameNode)),
+      link: null,
+      entries,
+    };
+  }
+  throw new FeedParseError();
+}
+
+/** A name element's text, cleaned as a feed title is and cut to MAX_SOURCE. */
+const shortOrSource = (node: XmlNode | null) => (node ? plainText(markup(node, false), MAX_SOURCE) : "");

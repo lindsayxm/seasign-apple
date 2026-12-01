@@ -7,6 +7,7 @@ import {
   session,
   syncCalendarLinks,
   syncListItems,
+  syncListenLinks,
   syncSavedItems,
   syncSettings,
   syncEpoch,
@@ -38,6 +39,7 @@ beforeEach(async () => {
   await db().delete(syncSites);
   await db().delete(syncSavedItems);
   await db().delete(syncListItems);
+  await db().delete(syncListenLinks);
   await db().delete(syncSettings);
   await db().delete(syncState);
   await db().delete(syncEpoch);
@@ -99,7 +101,7 @@ async function pull(path: string, bearer: string, cursor = "0", limit?: number, 
   return { status: response.status, body: (await response.json()) as Page & { error?: string }, response };
 }
 
-const PATHS = ["/v1/sync/settings", "/v1/sync/calendar-links", "/v1/sync/sites", "/v1/sync/saved-items", "/v1/sync/list-items"] as const;
+const PATHS = ["/v1/sync/settings", "/v1/sync/calendar-links", "/v1/sync/sites", "/v1/sync/saved-items", "/v1/sync/list-items", "/v1/sync/listen-links"] as const;
 
 /** A valid push body for each path. */
 async function validBody(path: (typeof PATHS)[number]): Promise<unknown> {
@@ -114,6 +116,10 @@ async function validBody(path: (typeof PATHS)[number]): Promise<unknown> {
       return { rows: [await saved("https://news.example.com/a", T0)] };
     case "/v1/sync/list-items":
       return { rows: [item(uuid(), T0)] };
+    case "/v1/sync/listen-links": {
+      const canonical = "UCGq-a57w-aPwyi3pW7XLiHw";
+      return { rows: [{ id: await uuidV5(canonical), updatedAt: T0, kind: "youtube_channel", canonical, opensIn: null, name: "The Diary Of A CEO", createdAt: T0 }] };
+    }
   }
 }
 
