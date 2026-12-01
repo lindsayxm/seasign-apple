@@ -84,6 +84,19 @@ describe("/v1/sync/listen-links", () => {
       await row("podcast", "https://feeds.example.com/a b"),
       await row("podcast", PODCAST, T0, { name: "x".repeat(241) }),
       await row("podcast", PODCAST, T0, { name: "a ‮ b" }),
+      // Task 251: the feed route's host checks (no private or local host, not a YouTube-family host).
+      await row("podcast", "https://127.0.0.1/feed"),
+      await row("podcast", "https://localhost/feed"),
+      await row("podcast", "https://10.0.0.1/feed"),
+      await row("podcast", "https://169.254.169.254/latest/meta-data"),
+      await row("podcast", "https://[::1]/feed"),
+      await row("podcast", "https://feeds.example.com:8443/feed"),
+      await row("podcast", "https://u:p@feeds.example.com/feed"),
+      await row("podcast", `https://www.youtube.com/feeds/videos.xml?channel_id=${CHANNEL}`),
+      await row("podcast", "https://YOUTUBE.COM./x"),
+      await row("podcast", "https://youtu.be/x"),
+      await row("podcast", "https://music.youtube.com/x"),
+      await row("podcast", "https://www.youtube-nocookie.com/x"),
     ];
     for (const one of bad) {
       const answer = await push(bearer, [one]);
@@ -95,6 +108,10 @@ describe("/v1/sync/listen-links", () => {
     const { opensIn: _left, ...noOpensIn } = await row("youtube_playlist", PLAYLIST);
     expect((await push(bearer, [noOpensIn])).body.results[0]!.outcome).toBe("applied");
     expect((await pull(bearer)).body.rows[0]).toMatchObject({ opensIn: null });
+    // Ordinary feed addresses, the starter podcast among them, still pass.
+    for (const canonical of ["https://feeds.simplecast.com/4T39_jAj", PODCAST, "https://feeds.megaphone.fm/abc?x=1", "HTTPS://Feeds.Example.com/Upper"]) {
+      expect((await push(bearer, [await row("podcast", canonical)])).body.results[0]!.outcome, canonical).toBe("applied");
+    }
   });
 
   it("holds 20 live links per account: the 21st is limit_reached on its own; edits and deletions at the limit apply", async () => {

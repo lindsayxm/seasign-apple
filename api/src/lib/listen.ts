@@ -255,7 +255,10 @@ async function openYouTube(path: string, accept: string, clock: Deadline): Promi
       } catch {
         next = null;
       }
-      if (!next || next.origin !== YOUTUBE_ORIGIN || redirects >= YOUTUBE_MAX_REDIRECTS) throw new ListenFailure("fetch_failed");
+      // The origin ignores credentials, so a username or password is refused on its own (task 251).
+      if (!next || next.origin !== YOUTUBE_ORIGIN || next.username !== "" || next.password !== "" || redirects >= YOUTUBE_MAX_REDIRECTS) {
+        throw new ListenFailure("fetch_failed");
+      }
       url = next;
       continue;
     }
@@ -493,7 +496,8 @@ function audioAddress(raw: string, base: URL): string | null {
  */
 export const PODCAST_READ_BYTES = 512 * 1024;
 
-const ITEM_END = "</item>";
+const ITEM_END = /<\/item>/gi;
+const ITEM_END_LENGTH = "</item>".length;
 
 /**
  * The start of a feed that was cut at PODCAST_READ_BYTES, made whole: cut
@@ -503,9 +507,12 @@ const ITEM_END = "</item>";
  * shape check or the parse (`not_feed`), as any other feed would.
  */
 export function completeItems(text: string): string {
-  const end = text.toLowerCase().lastIndexOf(ITEM_END);
+  // Matched case-insensitively on the text itself: lowercasing first can make
+  // it longer (U+0130 becomes two characters), which moved the cut (task 251).
+  let end = -1;
+  for (const match of text.matchAll(ITEM_END)) end = match.index;
   if (end < 0) throw new ListenFailure("too_large");
-  return `${text.slice(0, end + ITEM_END.length)}</channel></rss>`;
+  return `${text.slice(0, end + ITEM_END_LENGTH)}</channel></rss>`;
 }
 
 /**

@@ -260,6 +260,16 @@ describe("POST /v1/listen/resolve: YouTube", () => {
     expect(await resolve("https://www.youtube.com/@TheDiaryOfACEO")).toMatchObject({ ok: true, canonical: CHANNEL });
   });
 
+  it("never follows a redirect on www.youtube.com that carries a username or password: fetch_failed", async () => {
+    // Task 251: the origin alone matched, so these were followed.
+    for (const location of ["https://evil.example@www.youtube.com/x", "https://user:pass@www.youtube.com/x", "https://:pass@www.youtube.com/x"]) {
+      const spy = mockWeb({ [PLAYLIST_FEED]: status(302, { location }) });
+      expect(await resolve(`https://www.youtube.com/playlist?list=${PLAYLIST}`), location).toEqual({ ok: false, error: "fetch_failed" });
+      expect(requested(spy)).toEqual([PLAYLIST_FEED]);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("refuses a YouTube feed over 1 MB (too_large) and an answer that is not Atom (not_feed)", async () => {
     mockWeb({ [PLAYLIST_FEED]: atom(playlistFeed.replace("</feed>", `<!-- ${"z".repeat(1024 * 1024)} --></feed>`)) });
     expect(await resolve(`https://www.youtube.com/playlist?list=${PLAYLIST}`)).toEqual({ ok: false, error: "too_large" });
@@ -352,6 +362,15 @@ describe("POST /v1/listen/resolve: podcasts", () => {
     expect(big.state.cancelled).toBe(true);
     // Each item is about 6 KB: the reading stopped near the cap, far from the 3 MB.
     expect(big.state.pulled).toBeLessThan(PODCAST_READ_BYTES / 6000 + 5);
+  });
+
+  it("cuts a large feed at its last whole item even when titles hold letters that grow when lowercased (U+0130)", async () => {
+    // Task 251: "İ" lowercases to two characters, so a cut position found in the lowercased text fell mid-tag (not_feed).
+    const item = `<item><title>İstanbul İİİİ</title><pubDate>Sat, 28 Nov 2026 00:00:00 GMT</pubDate><enclosure url="https://media.example.com/a.mp3" type="audio/mpeg"/></item>`;
+    const body = `<?xml version="1.0"?><rss version="2.0"><channel><title>İİİ Pod</title>${item.repeat(8000)}</channel></rss>`;
+    expect(new TextEncoder().encode(body).byteLength).toBeGreaterThan(PODCAST_READ_BYTES);
+    mockWeb({ [PODCAST]: rss(body) });
+    expect(await resolve(PODCAST)).toMatchObject({ ok: true, name: "İİİ Pod", title: "İstanbul İİİİ", audioUrl: "https://media.example.com/a.mp3" });
   });
 
   it("refuses a feed whose start holds no whole episode within the cap (too_large), and one that is not RSS (not_feed)", async () => {
@@ -540,6 +559,11 @@ describe("helpers", () => {
   it("completeItems keeps whole items and closes the document", () => {
     expect(completeItems("<rss><channel><title>T</title><item>a</item><item>b</ite")).toBe("<rss><channel><title>T</title><item>a</item></channel></rss>");
     expect(() => completeItems("<rss><channel><title>T</title><item>a")).toThrow("too_large");
+    // Task 251: the match is on the original text, case-insensitively, so letters that grow when lowercased move nothing.
+    expect(completeItems("<rss><channel><title>İİİİİİİİ</title><item><title>a</title></item><item><title>b</title>")).toBe(
+      "<rss><channel><title>İİİİİİİİ</title><item><title>a</title></item></channel></rss>",
+    );
+    expect(completeItems("<rss><channel><item>İ</ITEM><item>b</Item><item>c")).toBe("<rss><channel><item>İ</ITEM><item>b</Item></channel></rss>");
   });
 
   it("listenText removes joiners the sync rule refuses and keeps emoji sequences", () => {

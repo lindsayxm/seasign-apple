@@ -6,7 +6,7 @@ import { hasNoHiddenCharacters, isCleanAddress } from "../lib/hidden-characters.
 import { retryAfterHeader } from "../lib/rate-limit.ts";
 import { recheckLapsedRenewal } from "../lib/renewal-recheck.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
-import { CHANNEL_ID, LISTEN_KINDS, OPENS_IN, PLAYLIST_ID } from "../lib/listen.ts";
+import { CHANNEL_ID, LISTEN_KINDS, OPENS_IN, PLAYLIST_ID, checkedLink, type ListenKind } from "../lib/listen.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
 import { SyncCryptoError, calendarLinkKey, decryptCalendarLink, decryptSyncSetting, encryptCalendarLink, encryptSyncSetting, syncEncryptionKey } from "../lib/sync-crypto.ts";
 import { STARTER_UPDATED_AT, UUID_PATTERN, uuidV5 } from "../lib/sync-ids.ts";
@@ -306,6 +306,16 @@ const LISTEN_FIELDS: FieldSpec[] = [
   field("createdAt", "created_at", time().openapi({ description: "When it was added, Unix ms" }), z.number().int().nullable()),
 ];
 
+/** Whether /v1/listen/feed would read this link (`checkedLink` throws when it would refuse it). */
+function fitsFeedRoute(kind: ListenKind, canonical: string): boolean {
+  try {
+    checkedLink(kind, canonical);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A live listen link's canonical form is the shape its kind reads, and only a playlist says where it opens. */
 function listenLinkFits(row: Record<string, unknown>): boolean {
   const canonical = String(row.canonical);
@@ -316,7 +326,9 @@ function listenLinkFits(row: Record<string, unknown>): boolean {
     case "youtube_playlist":
       return PLAYLIST_ID.test(canonical);
     case "podcast":
-      return /^https:\/\//i.test(canonical) && opensIn === null;
+      // The feed route's own check (task 251): https on a public host, no
+      // port or credentials, not a YouTube-family host.
+      return /^https:\/\//i.test(canonical) && opensIn === null && fitsFeedRoute("podcast", canonical);
     default:
       return false;
   }
