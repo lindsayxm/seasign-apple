@@ -437,6 +437,24 @@ final class FakeSpeaker: SpeechSpeaking {
         #expect(!rig.voice.isListening)
     }
 
+    /// Task 252: leaving the app while the microphone starts (the record
+    /// session being turned on, the phase still `.asking`) stops the run;
+    /// only the permission prompts are exempt.
+    @Test func leavingTheAppWhileTheMicrophoneStartsStopsIt() async throws {
+        let rig = try await rig()
+        rig.listener.holdsStart = true
+        rig.voice.micTapped()
+        #expect(await eventually { rig.listener.isStarting })
+        #expect(rig.voice.phase == .asking)
+        rig.voice.sceneChanged(active: false)
+        #expect(rig.voice.phase == .idle)
+        rig.listener.releaseStart()
+        #expect(await eventually { !rig.listener.isStarting && !rig.listener.isListening })
+        await settle(rig.voice)
+        #expect(!rig.listener.isListening)
+        #expect(rig.voice.phase == .idle)
+    }
+
     @Test func aSecondTapOnTheMicEndsListening() async throws {
         let rig = try await rig()
         var timing = Self.timing

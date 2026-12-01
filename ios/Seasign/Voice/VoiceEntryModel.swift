@@ -80,6 +80,10 @@ final class VoiceEntryModel {
     /// run checks it after each wait and stops.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var finishRequested = false
+    /// True while the microphone is starting (task 252: the record session
+    /// is turned on first, off the main thread). The phase is still
+    /// `.asking` then, but no prompt is up: leaving the app stops the run.
+    @ObservationIgnored private var micStartingRun: Int?
     @ObservationIgnored private(set) var work: Task<Void, Never>?
 
     init(
@@ -180,9 +184,10 @@ final class VoiceEntryModel {
     }
 
     /// Whether the app leaving the foreground should stop the voice: not
-    /// while the permission prompts are up (they make the app inactive).
+    /// while the permission prompts are up (they make the app inactive),
+    /// but while the microphone is starting it does (task 252).
     func sceneChanged(active: Bool) {
-        guard !active, phase != .asking else { return }
+        guard !active, phase != .asking || micStartingRun == generation else { return }
         interrupt()
     }
 
@@ -231,6 +236,8 @@ final class VoiceEntryModel {
         }
         let stream: AsyncStream<SpeechEvent>
         do {
+            micStartingRun = run
+            defer { if micStartingRun == run { micStartingRun = nil } }
             stream = try await listener.start(contextualStrings: ContextualNames.from(titles: names()))
         } catch {
             // Stopped while starting (task 252: starting now awaits the

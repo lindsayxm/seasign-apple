@@ -180,6 +180,25 @@ extension SyncTestPhone {
         #expect(stopped == [podcast.id])
     }
 
+    /// A link removed while its first push is out (its mark saved before
+    /// the push) leaves a tombstone, and the server ends with the deletion.
+    @Test func aLinkRemovedWhileItsFirstPushIsOutIsRemovedOnTheServerToo() async throws {
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let link = phone.addListen(.youtubeChannel, diaryOfACEO, name: "The Diary Of A CEO")
+        let id = link.id
+        let model = phone.listenModel()
+        server.onRequest = { @MainActor method, path in
+            if method == .post, path == listenPath { model.remove(id: id) }
+        }
+        await phone.sync()
+        server.onRequest = nil
+        await phone.sync()
+        #expect(phone.listenLink(diaryOfACEO) == nil)
+        #expect(server.stored(.listenLinks)[SyncIDs.wire(id)]?.deleted == true)
+        #expect(phone.tombstones().isEmpty)
+        #expect(!phone.engine.hasLocalChanges())
+    }
+
     @Test func addingALinkAgainAfterRemovingItSendsOneLiveRow() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let link = phone.addListen(.youtubeChannel, diaryOfACEO, name: "The Diary Of A CEO")
