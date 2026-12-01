@@ -628,8 +628,12 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         try phone.ai.saveKey(fakeKey)
         #expect(phone.keys.holds(.openai))
         _ = phone.ai.confirmSharing(for: .openai)
+        // Positive control: the person's change of mode after the
+        // confirmation was pushed, so the bodies below are real pushes.
+        phone.ai.setMode(.myList)
         await phone.sync()
-        #expect(server.requests.count >= before)
+        #expect(server.requests.count > before)
+        #expect(pushedSettings().contains { ($0["aiMode"] as? [String: Any])?["value"] as? String == "my_list" })
         for request in server.requests {
             let body = String(decoding: request.body, as: UTF8.self)
             #expect(!body.contains(fakeKey))

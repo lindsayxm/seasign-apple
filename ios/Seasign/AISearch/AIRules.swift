@@ -372,7 +372,7 @@ enum AISharingNotice {
 
     static func message(_ provider: AIKeyProvider) -> String {
         "AI search sends your interests to " + provider.displayName
-            + ", which searches the web for new articles on them, using your own API key. If you sign in, your interests are also kept in your Seasign account. Seasign asks you once for each provider."
+            + ", which searches the web for new articles on them, using your own API key. Your interests are kept in your Seasign account. Seasign asks you once for each provider."
     }
 
     static let confirm = "Turn on AI search"

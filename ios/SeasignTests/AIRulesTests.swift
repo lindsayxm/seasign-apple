@@ -207,7 +207,7 @@ import Testing
         #expect(AISharingNotice.line(.openai) == "AI search sends your interests to OpenAI.")
         #expect(AISharingNotice.line(nil) == "AI search sends your interests to the provider you choose.")
         #expect(AISharingNotice.title(.openai) == "Send your interests to OpenAI?")
-        #expect(AISharingNotice.message(.openai).hasPrefix("AI search sends your interests to OpenAI, "))
+        #expect(AISharingNotice.message(.openai) == "AI search sends your interests to OpenAI, which searches the web for new articles on them, using your own API key. Your interests are kept in your Seasign account. Seasign asks you once for each provider.")
         #expect(AISharingNotice.message(.anthropic).contains("Anthropic"))
         #expect(!AISharingNotice.message(.anthropic).contains("OpenAI"))
         #expect(AISharingNotice.confirm == "Turn on AI search")
