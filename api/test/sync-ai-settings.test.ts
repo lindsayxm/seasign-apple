@@ -16,17 +16,19 @@ import {
   user,
   verification,
 } from "../src/db/schema.ts";
-import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID } from "../src/lib/entitlements.ts";
+/** The product IDs the deleted subscription code knew (task 256); old rows in the kept table may carry them. */
+const SUBSCRIPTION_PRODUCT_ID = "technology.artisan.seasign.monthly";
+const AI_SUBSCRIPTION_PRODUCT_ID = "technology.artisan.seasign.ai.monthly";
 import { STARTER_UPDATED_AT } from "../src/lib/sync-ids.ts";
 import { INTERESTS_MAX_UTF16 } from "../src/routes/sync.ts";
 import { signInAs } from "./apple-sign-in.ts";
 import { startWorker } from "./start-worker.ts";
-import { BASE, DAY, MINUTE, account, bindings, call, db, insertRow, resetLimiter, setUpWorld, stubApple } from "./sync-world.ts";
+import { BASE, DAY, MINUTE, account, bindings, call, db, insertRow, setUpWorld, stubOutbound } from "./sync-world.ts";
 
 startWorker();
 setUpWorld();
 
-// The AI mode and the interests sync between a subscriber's phones (task 244;
+// The AI mode and the interests sync between a person's phones (task 244;
 // the user's decision of 2026-11-30) as the settings `aiMode` and
 // `aiInterests`: last writer wins per key, like the other settings; the
 // interests are encrypted at rest and never logged. THE HARD RULE (since task
@@ -55,7 +57,6 @@ beforeEach(async () => {
   await db().delete(session);
   await db().delete(accountTable);
   await db().delete(user);
-  resetLimiter();
   const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => {}));
   logged = () => spies.flatMap((spy) => spy.mock.calls.flat()).map(String).join("\n");
 });
@@ -80,14 +81,14 @@ const pullSettings = async (bearer: string, envBindings = bindings()) => {
 };
 const storedSettings = (userId: string) => db().select().from(syncSettings).where(eq(syncSettings.userId, userId));
 
-/** Two phones of one account: two sign-ins with the same Apple ID, two sessions, one user. */
-async function twoPhones(row: Parameters<typeof insertRow>[1] = {}) {
+/** Two phones of one account: two sign-ins with the same Apple ID, two sessions, one user; with `row`, an old entitlement row too (task 256: none is needed). */
+async function twoPhones(row: Parameters<typeof insertRow>[1] | null = null) {
   const sub = `apple-sub-244-${crypto.randomUUID()}`;
   const a = await signInAs(sub);
   const b = await signInAs(sub);
   expect(b.userId).toBe(a.userId);
   expect(b.bearer).not.toBe(a.bearer);
-  await insertRow(a.userId, row);
+  if (row) await insertRow(a.userId, row);
   return { a: a.bearer, b: b.bearer, userId: a.userId };
 }
 
@@ -302,7 +303,7 @@ describe("aiMode and aiInterests go with the account", () => {
     for (const who of [one, two]) {
       expect((await settings(who.a, { aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: INTERESTS, updatedAt: T0 } })).status).toBe(200);
     }
-    const world = stubApple();
+    const world = stubOutbound();
     const deleted = await app.request(`${BASE}/v1/account`, { method: "DELETE", headers: { authorization: `Bearer ${one.a}` } }, bindings());
     expect(deleted.status).toBe(200);
     expect(world.problems).toEqual([]);
@@ -339,16 +340,17 @@ describe("THE HARD RULE (Seasign never pays for AI): a synced mode of ai_search 
     );
   const INVALID_DISCOVER = { error: "invalid_request", message: "Send an X-LLM-Key header and a JSON body with provider and 1 to 20 interests of 1 to 80 characters" };
 
-  const accounts: [string, Parameters<typeof insertRow>[1]][] = [
-    ["the plan without AI", { productId: SUBSCRIPTION_PRODUCT_ID }],
-    ["the AI plan", { productId: AI_SUBSCRIPTION_PRODUCT_ID }],
+  const accounts: [string, Parameters<typeof insertRow>[1] | null][] = [
+    ["no entitlement row", null],
+    ["an old row of the plan without AI", { productId: SUBSCRIPTION_PRODUCT_ID }],
+    ["an old row of the AI plan", { productId: AI_SUBSCRIPTION_PRODUCT_ID }],
   ];
-  it.each(accounts)("an account on %s with synced mode ai_search and interests, sending no key, gets 400 and no outbound call", async (_name, row) => {
+  it.each(accounts)("an account with %s, with synced mode ai_search and interests, sending no key, gets 400 and no outbound call", async (_name, row) => {
     const { a, b } = await twoPhones(row);
     // Sync takes the mode: it is only data.
     expect((await settings(a, { aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: INTERESTS, updatedAt: T0 } })).status).toBe(200);
     expect(((await pullSettings(b)).body.aiMode as { value: string }).value).toBe("ai_search");
-    const world = stubApple();
+    const world = stubOutbound();
     for (const bearer of [a, b]) {
       for (const provider of ["anthropic", "openai"]) {
         const response = await discover(bearer, provider);
@@ -372,14 +374,14 @@ describe("THE HARD RULE (Seasign never pays for AI): a synced mode of ai_search 
     const { a, b, userId } = await twoPhones({ productId: AI_SUBSCRIPTION_PRODUCT_ID });
     expect((await settings(a, { aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: INTERESTS, updatedAt: T0 } })).status).toBe(200);
     await db().update(entitlements).set(lapse!).where(eq(entitlements.userId, userId));
-    const world = stubApple();
+    const world = stubOutbound();
     for (const bearer of [a, b]) {
       const response = await discover(bearer);
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual(INVALID_DISCOVER);
     }
-    // Sync pauses (until task 256 makes sync need only a session); the stored mode and interests stay, untouched and still encrypted.
-    expect((await call("GET", "/v1/sync/settings", b)).status).toBe(403);
+    // Sync goes on (task 256: a session is all it needs); the stored mode and interests stay, untouched and still encrypted.
+    expect((await call("GET", "/v1/sync/settings", b)).status).toBe(200);
     const stored = await storedSettings(userId);
     expect(stored.map((row) => row.key).sort()).toEqual(["aiInterests", "aiMode"]);
     expect(JSON.stringify(stored)).not.toContain(SECRET_WORD);

@@ -169,6 +169,13 @@ export type Session = typeof session.$inferSelect;
  * Only what the check and later notification handling need is kept: no
  * price, currency, storefront, offer, auto-renew or app account token.
  * Times are Unix milliseconds, as Apple gives them.
+ *
+ * No longer written or read since task 256 (plans/2026-12-01-free-app-own-
+ * ai-key.md: the app is free; src/lib/entitlements.ts, appstore.ts and
+ * apple-recheck.ts and the link and notification routes were deleted). The
+ * table stays so that no migration drops anything; account deletion still
+ * deletes any rows an account has. The comments below describe what the
+ * columns meant.
  */
 export const entitlements = sqliteTable(
   "entitlements",
@@ -285,8 +292,8 @@ export type AiSearch = typeof aiSearches.$inferSelect;
 
 // ───────────────────────── Sync (task 222) ─────────────────────────
 //
-// What a subscriber's phones share (plan plans/2026-11-24-account-and-
-// subscription.md, phase B3). Every row belongs to one account: the primary
+// What a person's phones share (plan plans/2026-11-24-account-and-
+// subscription.md, phase B3; free since task 256). Every row belongs to one account: the primary
 // key always starts with `user_id`, so two accounts may use the same row ID
 // (the starter rows do) without ever meeting, and every query names the
 // session's user ID. Deleting the user deletes every row (cascade), so
@@ -483,8 +490,8 @@ export const syncListenLinks = sqliteTable(
  * reserves the day; rows past `expires_at` are cleared by each deletion.
  *
  * No longer written or read since task 255 (src/lib/ai-use-marks.ts was
- * deleted with the daily limit); the morning refresh still clears expired
- * rows. The table stays so that no migration drops anything.
+ * deleted with the daily limit), and since task 256 nothing clears it
+ * either. The table stays so that no migration drops anything.
  */
 export const aiSearchMarks = sqliteTable("ai_search_marks", {
   /** Lowercase hex HMAC-SHA-256 of `<original transaction ID>:<UTC day>`. */

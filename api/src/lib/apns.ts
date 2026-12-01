@@ -176,8 +176,8 @@ function signToken(config: ApnsConfig, now: number): Promise<string> {
 
 /**
  * A compact ES256 JWT over `header` and `claims`, signed with the PKCS#8 P-256
- * key in `pem` (the imported key is cached per isolate). Also used for the App
- * Store Server API (src/lib/appstore.ts, task 227). WebCrypto's ECDSA
+ * key in `pem` (the imported key is cached per isolate). Also used for the
+ * Sign in with Apple client secret (src/lib/apple-revoke.ts, task 223). WebCrypto's ECDSA
  * signature is already the 64-byte r||s form a JWS needs. Throws when the key
  * cannot be read or used; the error carries no part of the key.
  */

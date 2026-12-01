@@ -2,7 +2,6 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app.ts";
 import { RATE_LIMITED, RATE_LIMITS, clientKey, resetRateLimitLogs, type RateLimitGroup } from "../src/lib/rate-limit.ts";
-import { APPLE_CHECK_LIMITS } from "../src/routes/apple-notifications.ts";
 import wranglerConfig from "../wrangler.jsonc?raw";
 import { startWorker } from "./start-worker.ts";
 
@@ -42,15 +41,9 @@ const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; of
   notify: { path: "/v1/google/notify", init: () => googleCall(), offline: true },
   // Sign in with Apple: Better Auth fetches Apple's key list, which fails, and answers 401.
   auth: { path: "/api/auth/sign-in/social", init: () => json({ provider: "apple", idToken: { token: FAKE_APPLE_TOKEN } }) },
-  // Linking a subscription (task 227): without a session it is answered 401 before Apple is asked.
-  subscription: {
-    path: "/v1/subscription/link",
-    init: () => json({ transactionId: "2000000123456789", appAccountToken: "7d3c1f0a-2b4e-4c6d-8e9f-0a1b2c3d4e5f" }),
-    offline: true,
-    answer: 401,
-  },
-  // App Store Server Notifications (task 228): the test environment has no App Store secrets, so 503 before anything is read.
-  appleNotify: { path: "/v1/apple/notifications", init: () => json({ signedPayload: "x.y.z" }), offline: true, answer: 503 },
+  // Sign in with Apple notifications (task 232; until task 256 also App Store
+  // Server Notifications): a payload that is not a token is refused 400 before any fetch.
+  appleNotify: { path: "/v1/apple/sign-in-notifications", init: () => json({ payload: "x.y.z" }), offline: true, answer: 400 },
   // Sync (task 222): without a session it is answered 401 before anything is read.
   sync: { path: "/v1/sync/list-items", init: () => json({ rows: [] }), offline: true, answer: 401 },
   // Account deletion (task 223): without a session it is answered 401 before anything is read.
@@ -69,10 +62,8 @@ const INVALID: Record<RateLimitGroup, { path: string; init: () => RequestInit; s
   notify: { path: "/v1/google/notify", init: () => googleCall(), status: 200 },
   // A sign-in without an ID token is refused before Better Auth runs.
   auth: { path: "/api/auth/sign-in/social", init: () => json({ provider: "apple" }) },
-  // The session is checked first: no bearer token is the 401.
-  subscription: { path: "/v1/subscription/link", init: () => json({}), status: 401 },
-  // Without App Store secrets every notification is the fixed 503 (Apple retries).
-  appleNotify: { path: "/v1/apple/notifications", init: () => json({}), status: 503 },
+  // A body with no payload is not a notice: 400 before any fetch.
+  appleNotify: { path: "/v1/apple/sign-in-notifications", init: () => json({}) },
   // The session is checked first: no bearer token is the 401.
   sync: { path: "/v1/sync/list-items", init: () => json({}), status: 401 },
   // The session is checked first: no bearer token is the 401.
@@ -190,8 +181,8 @@ describe("the limits", () => {
       ratelimits: { name: string; namespace_id: string; simple: { limit: number; period: number } }[];
     };
     const declared = Object.fromEntries(config.ratelimits.map((entry) => [entry.name, entry]));
-    // The per-address groups, and the limits on calls to Apple that notifications cause (task 228).
-    const all = [...GROUPS.map((group) => RATE_LIMITS[group]), ...Object.values(APPLE_CHECK_LIMITS)];
+    // The per-address groups. (The limits on calls to Apple, tasks 227 and 228, went with subscriptions in task 256.)
+    const all = GROUPS.map((group) => RATE_LIMITS[group]);
     expect(config.ratelimits).toHaveLength(all.length);
     for (const { binding, namespaceId, limit, period } of all) {
       expect(declared[binding]).toEqual({ name: binding, namespace_id: namespaceId, simple: { limit, period } });

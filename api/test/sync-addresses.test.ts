@@ -3,7 +3,7 @@ import { app, openAPIConfig } from "../src/app.ts";
 import { account as accountTable, entitlements, session, syncCalendarLinks, syncSavedItems, syncSites, syncState, user, verification } from "../src/db/schema.ts";
 import { uuidV5 } from "../src/lib/sync-ids.ts";
 import { startWorker } from "./start-worker.ts";
-import { account, call, db, resetLimiter, setUpWorld } from "./sync-world.ts";
+import { account, call, db, setUpWorld } from "./sync-world.ts";
 
 startWorker();
 setUpWorld();
@@ -27,7 +27,6 @@ beforeEach(async () => {
   await db().delete(session);
   await db().delete(accountTable);
   await db().delete(user);
-  resetLimiter();
 });
 
 afterEach(() => {

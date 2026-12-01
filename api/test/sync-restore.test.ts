@@ -5,7 +5,7 @@ import { account as accountTable, entitlements, session, syncCalendarLinks, sync
 import { uuidV5 } from "../src/lib/sync-ids.ts";
 import { TOMBSTONE_MAX_AGE_MS, SYNC_TABLES, formatCursor, parseCursor, resetReasonFor } from "../src/lib/sync-store.ts";
 import { startWorker } from "./start-worker.ts";
-import { DAY, MINUTE, account, call, db, resetLimiter, setUpWorld, stubApple } from "./sync-world.ts";
+import { DAY, MINUTE, account, call, db, insertRow, setUpWorld, stubOutbound } from "./sync-world.ts";
 
 startWorker();
 setUpWorld();
@@ -58,7 +58,6 @@ beforeEach(async () => {
   for (const table of [syncCalendarLinks, syncSites, syncSavedItems, syncListItems, syncListenLinks, syncSettings, syncState, syncEpoch, entitlements, verification, session, accountTable, user]) {
     await db().delete(table);
   }
-  resetLimiter();
 });
 
 afterEach(() => {
@@ -399,13 +398,15 @@ describe("cursors: old phones' forms keep working, parsing stays strict and boun
     }
   });
 
-  it("a cursor from another epoch still meets the gate first: no session 401, a lapsed account 403", async () => {
-    await runbook();
-    const lapsed = await account({ state: "expired", expiresAt: Date.now() - DAY, confirmedAt: Date.now() });
-    const { problems } = stubApple();
+  it("a cursor from another epoch still meets the gate first: no session 401; a signed-in account, with an old expired entitlement row or none, gets the reset (task 256)", async () => {
+    const epoch = await runbook();
+    const withOldRow = await account();
+    await insertRow(withOldRow.userId, { state: "expired", expiresAt: Date.now() - DAY, confirmedAt: Date.now() });
+    const withNone = await account();
+    const { problems } = stubOutbound();
     expect((await call("GET", "/v1/sync/list-items?cursor=5.0.0", null)).status).toBe(401);
-    const refused = await call("GET", "/v1/sync/list-items?cursor=5.0.0", lapsed.bearer);
-    expect(refused.status).toBe(403);
+    expectRestored(await pull("/v1/sync/list-items", withOldRow.bearer, "5.0.0"), epoch, "an old expired row");
+    expectRestored(await pull("/v1/sync/list-items", withNone.bearer, "5.0.0"), epoch, "no row");
     expect(problems).toEqual([]);
   });
 });

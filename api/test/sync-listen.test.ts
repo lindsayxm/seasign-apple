@@ -7,7 +7,7 @@ import { account as accountTable, entitlements, session, syncListenLinks, syncSt
 import { uuidV5 } from "../src/lib/sync-ids.ts";
 import { SYNC_TABLES, TOMBSTONE_MAX_AGE_MS } from "../src/lib/sync-store.ts";
 import { startWorker } from "./start-worker.ts";
-import { HOUR, account, bindings, call, db, resetLimiter, setUpWorld } from "./sync-world.ts";
+import { HOUR, account, bindings, call, db, setUpWorld } from "./sync-world.ts";
 
 startWorker();
 setUpWorld();
@@ -27,7 +27,6 @@ beforeEach(async () => {
   for (const table of [syncListenLinks, syncState, entitlements, verification, session, accountTable, user]) await db().delete(table);
   const listed = await env.CACHE.list({ prefix: "listen:" });
   await Promise.all(listed.keys.map((key) => env.CACHE.delete(key.name)));
-  resetLimiter();
 });
 
 afterEach(() => {
@@ -168,12 +167,14 @@ describe("/v1/sync/listen-links", () => {
     expect(left.map((stored) => stored.userId)).toEqual([b.userId]);
   });
 
-  it("refuses without a session (401) and without an active subscription (403)", async () => {
+  it("refuses without a session (401); a session is all it needs: an account with no entitlement row syncs (task 256)", async () => {
     const body = { rows: [await row("youtube_channel", CHANNEL)] };
     expect((await call("POST", PATH, null, body)).status).toBe(401);
-    const lapsed = await account(null);
-    expect((await call("POST", PATH, lapsed.bearer, body)).status).toBe(403);
-    expect((await call("GET", PATH, lapsed.bearer)).status).toBe(403);
+    expect((await call("GET", PATH, null)).status).toBe(401);
+    const free = await account();
+    expect(await db().select().from(entitlements).where(eq(entitlements.userId, free.userId))).toEqual([]);
+    expect((await call("POST", PATH, free.bearer, body)).status).toBe(200);
+    expect((await pull(free.bearer)).body.rows[0]).toMatchObject({ deleted: false, canonical: CHANNEL });
   });
 
   it("what /v1/listen/resolve answers can be pushed exactly as it is, for each kind, even with hostile text", async () => {

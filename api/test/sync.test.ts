@@ -16,20 +16,17 @@ import {
   user,
   verification,
 } from "../src/db/schema.ts";
-import { refreshFromApple } from "../src/lib/apple-recheck.ts";
-import { TRANSACTION_ID_NOT_FOUND, appStoreConfig } from "../src/lib/appstore.ts";
-import { AI_SUBSCRIPTION_PRODUCT_ID, ENTITLEMENT_UNAVAILABLE, SUBSCRIPTION_REQUIRED, isActive, recordVerifiedSubscription } from "../src/lib/entitlements.ts";
 import { SYNC_ID_NAMESPACE, STARTER_LIST_ITEM_IDS, STARTER_SITE_IDS, STARTER_UPDATED_AT, uuidV5 } from "../src/lib/sync-ids.ts";
 import { MAX_PULL_PAGE_BYTES, SYNC_TABLES, TOMBSTONE_MAX_AGE_MS } from "../src/lib/sync-store.ts";
 import { rowsWithinBudget } from "../src/routes/sync.ts";
 import { startWorker } from "./start-worker.ts";
-import { BUNDLE_ID, DAY, HOUR, MINUTE, account, appleAnswer, bindings, call, db, insertRow, perUser, resetLimiter, setUpWorld, stubApple } from "./sync-world.ts";
+import { DAY, HOUR, MINUTE, account, bindings, call, db, insertRow, setUpWorld, stubOutbound } from "./sync-world.ts";
 
 startWorker();
 setUpWorld();
 
-// Sync (task 222): every route needs a session and an active subscription of
-// either tier; every row is the session account's own; last writer wins by the
+// Sync (task 222): every route needs a session and nothing else (task 256:
+// the app is free); every row is the session account's own; last writer wins by the
 // phone's time, held to the server's clock; deletions are tombstones; pulls
 // page by the server's revision; calendar links are encrypted at rest.
 
@@ -47,7 +44,6 @@ beforeEach(async () => {
   await db().delete(session);
   await db().delete(accountTable);
   await db().delete(user);
-  resetLimiter();
 });
 
 afterEach(() => {
@@ -124,7 +120,7 @@ async function validBody(path: (typeof PATHS)[number]): Promise<unknown> {
 
 // ───────────────────────── the gate ─────────────────────────
 
-describe("the gate: session, then an active subscription of either tier", () => {
+describe("the gate: a session and nothing else (task 256: the app is free)", () => {
   it("refuses every route without a session (401), even with a bad body", async () => {
     for (const path of PATHS) {
       for (const [method, body] of [["GET", undefined], ["POST", await validBody(path)], ["POST", "{not json"], ["POST", { rows: "nope" }]] as const) {
@@ -136,56 +132,60 @@ describe("the gate: session, then an active subscription of either tier", () => 
     }
   });
 
-  it("refuses every route with a session but no subscription, and with an expired, billing-retry, grace-period, revoked or upgraded one (403), and stores nothing", async () => {
-    const closed: Record<string, unknown>[] = [
-      {},
+  it("lets a signed-in account with no entitlement row pull and push every collection, with no outbound request", async () => {
+    const { bearer, userId } = await account();
+    expect(await db().select().from(entitlements).where(eq(entitlements.userId, userId))).toEqual([]);
+    const outbound = stubOutbound();
+    for (const path of PATHS) {
+      const pushed = await call("POST", path, bearer, await validBody(path));
+      expect(pushed.status, `POST ${path}`).toBe(200);
+      expect(pushed.headers.get("cache-control")).toBe("no-store");
+      const pulled = await call("GET", path, bearer);
+      expect(pulled.status, `GET ${path}`).toBe(200);
+      expect(pulled.headers.get("cache-control")).toBe("no-store");
+    }
+    expect(outbound.problems).toEqual([]);
+    // What was pushed is stored under this account.
+    expect(await db().select().from(syncListItems).where(eq(syncListItems.userId, userId))).toHaveLength(1);
+    expect(await db().select().from(syncSettings).where(eq(syncSettings.userId, userId))).toHaveLength(1);
+  });
+
+  it("an old entitlement row of any state changes nothing: expired, revoked, upgraded, unknown product, or active", async () => {
+    const shapes: Record<string, unknown>[] = [
       { state: "expired", expiresAt: Date.now() - DAY },
       { state: "billing_retry", expiresAt: Date.now() - HOUR },
-      { state: "grace_period", expiresAt: Date.now() + DAY },
       { state: "revoked", revokedAt: Date.now() - HOUR },
-      { state: "active", revokedAt: Date.now() - HOUR },
       { state: "upgraded" },
       { productId: "technology.artisan.other" },
+      // A row that looked lapsed and was never confirmed: once re-checked with Apple, now never.
+      { state: "active", expiresAt: Date.now() - HOUR, confirmedAt: Date.now() - 2 * HOUR },
+      {},
     ];
-    for (const shape of closed) {
-      const { bearer, userId } = await account(null);
-      if (Object.keys(shape).length > 0) await insertRow(userId, shape);
-      const outbound = stubApple();
+    for (const shape of shapes) {
+      const { bearer, userId } = await account();
+      const row = await insertRow(userId, shape);
+      const outbound = stubOutbound();
       for (const path of PATHS) {
-        for (const method of ["GET", "POST"] as const) {
-          const response = await call(method, path, bearer, method === "POST" ? await validBody(path) : undefined);
-          expect(response.status, `${JSON.stringify(shape)} ${method} ${path}`).toBe(403);
-          expect(await response.json()).toEqual(SUBSCRIPTION_REQUIRED);
-          expect(response.headers.get("cache-control")).toBe("no-store");
-        }
+        expect((await call("POST", path, bearer, await validBody(path))).status, `${JSON.stringify(shape)} POST ${path}`).toBe(200);
+        expect((await call("GET", path, bearer)).status, `${JSON.stringify(shape)} GET ${path}`).toBe(200);
       }
-      // Closed rows cost no call to Apple.
-      expect(outbound.appleCalls).toEqual([]);
+      expect(outbound.problems).toEqual([]);
       outbound.spy.mockRestore();
-    }
-    expect(await db().select().from(syncListItems)).toEqual([]);
-    expect(await db().select().from(syncSettings)).toEqual([]);
-    expect(await db().select().from(syncState)).toEqual([]);
-  });
-
-  it("lets either tier through (base and AI): sync needs no AI plan", async () => {
-    for (const productId of [undefined, AI_SUBSCRIPTION_PRODUCT_ID]) {
-      const { bearer } = await account(productId ? { productId } : {});
-      for (const path of PATHS) {
-        expect((await call("POST", path, bearer, await validBody(path))).status, path).toBe(200);
-        expect((await call("GET", path, bearer)).status, path).toBe(200);
-      }
+      // The row is neither read into a decision nor changed.
+      expect((await db().select().from(entitlements).where(eq(entitlements.userId, userId)))[0]).toEqual(row);
     }
   });
 
-  it("answers 503 entitlement_unavailable when the subscription cannot be read, and stores nothing", async () => {
+  it("does not read the entitlements table at all: a database that fails every entitlements query still syncs", async () => {
     const { bearer } = await account();
     const real = env.DB;
+    const touched: string[] = [];
     const broken = new Proxy(real, {
       get(target, property) {
         if (property === "prepare") {
           return (query: string) => {
             if (!/entitlements/i.test(query)) return target.prepare(query);
+            touched.push(query);
             throw new Error("D1_ERROR: simulated failure");
           };
         }
@@ -193,238 +193,22 @@ describe("the gate: session, then an active subscription of either tier", () => 
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const path of PATHS) {
-      const response = await call("POST", path, bearer, await validBody(path), bindings({ DB: broken }));
-      expect(response.status, path).toBe(503);
-      expect(await response.json()).toEqual(ENTITLEMENT_UNAVAILABLE);
+      expect((await call("POST", path, bearer, await validBody(path), bindings({ DB: broken }))).status, path).toBe(200);
+      expect((await call("GET", path, bearer, undefined, bindings({ DB: broken }))).status, path).toBe(200);
     }
-    expect(await db().select().from(syncState)).toEqual([]);
-    expect(errors.mock.calls.flat().join(" ")).not.toContain(bearer);
-  });
-});
-
-describe("a row that looks lapsed is re-checked with Apple before sync refuses", () => {
-  // State active, no revocation, expiry passed, not confirmed since: a lost renewal notification.
-  const lapsedShape = () => ({ state: "active", expiresAt: Date.now() - HOUR, confirmedAt: Date.now() - 2 * HOUR });
-
-  it("lets a payer through when Apple says the subscription renewed, asking once with the per-account limiter", async () => {
-    const { bearer, userId, row } = await account(lapsedShape());
-    const outbound = stubApple((id) => appleAnswer({ originalTransactionId: id, expiresAt: Date.now() + 30 * DAY }));
-    const response = await call("POST", "/v1/sync/list-items", bearer, await validBody("/v1/sync/list-items"));
-    expect(response.status).toBe(200);
-    expect(outbound.appleCalls).toEqual([row!.originalTransactionId]);
-    expect(perUser.keys).toEqual([`user:${userId}`]);
-    const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
-    expect(stored!.expiresAt).toBeGreaterThan(Date.now());
-    // Now confirmed after its new expiry is set: the next request asks nothing.
-    expect((await call("GET", "/v1/sync/list-items", bearer)).status).toBe(200);
-    expect(outbound.appleCalls).toHaveLength(1);
-    expect(outbound.problems).toEqual([]);
+    expect(touched).toEqual([]);
   });
 
-  it("refuses 403 when Apple says it expired, and does not ask again", async () => {
-    const { bearer } = await account(lapsedShape());
-    const outbound = stubApple((id) => appleAnswer({ originalTransactionId: id, status: 2, expiresAt: Date.now() - HOUR }));
-    const first = await call("GET", "/v1/sync/sites", bearer);
-    expect(first.status).toBe(403);
-    expect(await first.json()).toEqual(SUBSCRIPTION_REQUIRED);
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    expect(outbound.appleCalls).toHaveLength(1);
-  });
-
-  it("answers 503 (unknown, not a lapse) when Apple cannot be reached, the account's budget is spent, or the App Store secrets are missing", async () => {
-    const { bearer } = await account(lapsedShape());
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const outbound = stubApple(() => new Response("down", { status: 503 }));
-    let response = await call("GET", "/v1/sync/sites", bearer);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual(ENTITLEMENT_UNAVAILABLE);
-    expect(outbound.appleCalls.length).toBeGreaterThan(0);
-
-    perUser.mode = "refuse";
-    const before = outbound.appleCalls.length;
-    response = await call("GET", "/v1/sync/sites", bearer);
-    expect(response.status).toBe(503);
-    expect(outbound.appleCalls.length).toBe(before);
-
-    perUser.mode = "allow";
-    response = await call("GET", "/v1/sync/sites", bearer, undefined, bindings({ APPSTORE_KEY: undefined }));
-    expect(response.status).toBe(503);
-    expect(await db().select().from(syncState)).toEqual([]);
-  });
-
-  // Apple's TransactionIdNotFoundError, from both hosts when it does not know the ID.
-  const appleNotFound = () => new Response(JSON.stringify({ errorCode: TRANSACTION_ID_NOT_FOUND, errorMessage: "Transaction id not found." }), { status: 404 });
-
-  it("when Apple does not know a lapsed-looking row: 403, and the next request asks Apple nothing; only the confirmation time moves (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { bearer, userId, row } = await account(lapsedShape());
-    const outbound = stubApple(() => appleNotFound());
-    const first = await call("GET", "/v1/sync/sites", bearer);
-    expect(first.status).toBe(403);
-    expect(await first.json()).toEqual(SUBSCRIPTION_REQUIRED);
-    const asked = outbound.appleCalls.length;
-    expect(asked).toBeGreaterThan(0);
-    expect(perUser.keys).toEqual([`user:${userId}`]);
-    const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
-    expect(stored).toEqual({ ...row!, confirmedAt: stored!.confirmedAt });
-    expect(stored!.confirmedAt!).toBeGreaterThan(row!.expiresAt!);
-    // Every later request: 403 with no call to Apple and nothing spent from the account's budget.
-    for (const path of PATHS) expect((await call("GET", path, bearer)).status, path).toBe(403);
-    expect(outbound.appleCalls).toHaveLength(asked);
-    expect(perUser.keys).toHaveLength(1);
-  });
-
-  it("stamps on Apple's other explicit answer too: 400 InvalidTransactionIdError (4000006) (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { bearer } = await account(lapsedShape());
-    const outbound = stubApple(() => new Response(JSON.stringify({ errorCode: 4000006, errorMessage: "Invalid transaction id." }), { status: 400 }));
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    expect(outbound.appleCalls).toHaveLength(1);
-  });
-
-  // Answers that do not say "I do not know this ID": nothing is stamped, and every request answers 503 and asks again.
-  const notStamping: [string, (id: string) => Response][] = [
-    ["an answer about this app that leaves the row out", () => appleAnswer({ originalTransactionId: "2000000999999999" })],
-    ["an answer with empty data", () => new Response(JSON.stringify({ environment: "Production", bundleId: BUNDLE_ID, data: [] }), { status: 200 })],
-    ["an answer with no data key", () => new Response(JSON.stringify({ environment: "Production", bundleId: BUNDLE_ID }), { status: 200 })],
-    ["a group with no lastTransactions", () => new Response(JSON.stringify({ environment: "Production", bundleId: BUNDLE_ID, data: [{ subscriptionGroupIdentifier: "21000001" }] }), { status: 200 })],
-    ["an answer the record refuses: a product this API does not know", (id) => appleAnswer({ originalTransactionId: id, productId: "technology.artisan.seasign.lifetime", expiresAt: Date.now() + 30 * DAY })],
-    ["a renewal signed more than 5 minutes ahead of this clock", (id) => appleAnswer({ originalTransactionId: id, expiresAt: Date.now() + 30 * DAY, signedAt: Date.now() + 10 * MINUTE })],
-    ["a 404 without Apple's error code", () => new Response("", { status: 404 })],
-  ];
-  it.each(notStamping)("does not stamp on %s: 503 each time, asked again, the row unchanged (task 233)", async (_name, answer) => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { bearer, userId, row } = await account(lapsedShape());
-    const outbound = stubApple(answer);
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
-    expect(outbound.appleCalls).toHaveLength(2);
-    expect((await db().select().from(entitlements).where(eq(entitlements.userId, userId)))[0]).toEqual(row);
-  });
-
-  it("a stamp lapses after 24 hours: the row is asked about again, and a payer stamped by mistake gets back in (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    // A row stamped 23 hours ago (its expiry three days back): 403, Apple not asked.
-    const { bearer, userId, row } = await account({ state: "active", expiresAt: Date.now() - 3 * DAY, confirmedAt: Date.now() - 23 * HOUR });
-    let renewed = false;
-    const outbound = stubApple((id) => (renewed ? appleAnswer({ originalTransactionId: id, expiresAt: Date.now() + 30 * DAY }) : appleNotFound()));
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    expect(outbound.appleCalls).toEqual([]);
-    // 25 hours old: asked again; Apple still does not know it, so it is stamped afresh (403, then no call).
-    await db().update(entitlements).set({ confirmedAt: Date.now() - 25 * HOUR }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    expect(outbound.appleCalls).toEqual([row!.originalTransactionId]);
-    const [restamped] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
-    expect(restamped!.confirmedAt!).toBeGreaterThan(Date.now() - MINUTE);
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    expect(outbound.appleCalls).toHaveLength(1);
-    // A day later Apple knows it and says it renewed: in again.
-    await db().update(entitlements).set({ confirmedAt: Date.now() - 25 * HOUR }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
-    renewed = true;
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
-    expect(outbound.appleCalls).toHaveLength(2);
-  });
-
-  it("probe: at the expiry itself the row is stamped and no longer active (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const expiry = Date.now() - 10_000;
-    const { userId, row } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID, state: "active", expiresAt: expiry, confirmedAt: expiry - 2 * HOUR });
-    stubApple(() => appleNotFound());
-    // The re-check runs with its clock exactly at the expiry: the expiry equals now, so the row grants nothing and is stamped at that instant.
-    expect(await refreshFromApple(db(), appStoreConfig(bindings()), userId, expiry, { confirmedBefore: expiry })).toEqual({ outcome: "unavailable" });
-    const [stamped] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
-    expect(stamped).toEqual({ ...row!, confirmedAt: expiry });
-    expect(isActive(stamped!, expiry)).toBe(false);
-  });
-
-  it("probe: a link racing the Apple call wins; the stamp writes nothing (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    for (const closing of [false, true]) {
-      const { bearer, userId, row } = await account(lapsedShape());
-      const linkNow = Date.now() - 5_000;
-      const facts = closing
-        ? { state: "expired" as const, expiresAt: Date.now() - HOUR }
-        : { state: "active" as const, expiresAt: Date.now() + 30 * DAY };
-      const outbound = stubApple(async () => {
-        // While Apple is being asked, the link route records a newer answer for the row.
-        const recorded = await recordVerifiedSubscription(
-          db(),
-          userId,
-          { originalTransactionId: row!.originalTransactionId, productId: row!.productId, environment: "Production", ...facts, revokedAt: null, signedAt: linkNow },
-          linkNow,
-        );
-        expect(recorded.outcome).toBe("stored");
-        return appleNotFound();
-      });
-      const response = await call("GET", "/v1/sync/sites", bearer);
-      expect(response.status, `closing ${closing}`).toBe(closing ? 403 : 200);
-      expect(outbound.appleCalls).toHaveLength(1);
-      const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
-      // Exactly what the link wrote: the stamp's compare-and-set saw a new signedAt (and, for the renewal, an active row) and wrote nothing.
-      expect(stored).toMatchObject({ state: facts.state, expiresAt: facts.expiresAt, signedAt: linkNow, confirmedAt: linkNow });
-      outbound.spy.mockRestore();
+  it("no route answers the removed subscription codes (subscription_required, entitlement_unavailable)", async () => {
+    const { bearer } = await account();
+    for (const path of PATHS) {
+      for (const method of ["GET", "POST"] as const) {
+        const response = await call(method, path, bearer, method === "POST" ? await validBody(path) : undefined);
+        const text = await response.text();
+        expect(text).not.toMatch(/subscription_required|entitlement_unavailable/);
+      }
     }
-  });
-
-  it("a later answer from Apple, through the link route's record, makes the row active again (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { bearer, userId, row } = await account(lapsedShape());
-    stubApple(() => appleNotFound());
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    const now = Date.now();
-    const recorded = await recordVerifiedSubscription(
-      db(),
-      userId,
-      { originalTransactionId: row!.originalTransactionId, productId: row!.productId, environment: "Production", state: "active", expiresAt: now + 30 * DAY, revokedAt: null, signedAt: now },
-      now,
-    );
-    expect(recorded.outcome).toBe("stored");
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
-  });
-
-  it("when Apple cannot answer (failing, budget spent, secrets missing), 503 and the row is left exactly as it was (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { bearer, userId, row } = await account(lapsedShape());
-    stubApple(() => new Response("down", { status: 503 }));
-    const unchanged = async () => expect((await db().select().from(entitlements).where(eq(entitlements.userId, userId)))[0]).toEqual(row);
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
-    await unchanged();
-    perUser.mode = "refuse";
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(503);
-    await unchanged();
-    perUser.mode = "allow";
-    expect((await call("GET", "/v1/sync/sites", bearer, undefined, bindings({ APPSTORE_KEY: undefined }))).status).toBe(503);
-    await unchanged();
-  });
-
-  it("a confirmed AI row beside a lapsed-looking row Apple does not know: sync still passes (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { bearer, userId } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID });
-    await insertRow(userId, lapsedShape());
-    stubApple(() => appleNotFound());
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
-  });
-
-  it("asks Apple nothing for an account with an active row beside a lapsed-looking one", async () => {
-    const { bearer, userId } = await account();
-    await insertRow(userId, lapsedShape());
-    const outbound = stubApple();
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
-    expect(outbound.appleCalls).toEqual([]);
-  });
-
-  it("asks Apple nothing for an account with no rows", async () => {
-    const { bearer } = await account(null);
-    const outbound = stubApple();
-    expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(403);
-    expect(outbound.appleCalls).toEqual([]);
   });
 });
 
@@ -727,22 +511,19 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
   });
 });
 
-describe("on a lapse sync pauses and the server keeps the rows", () => {
-  it("refuses while lapsed, and gives the same rows back after a renewal", async () => {
-    const { bearer, userId, row } = await account();
+describe("no subscription to lapse: an account keeps syncing whatever its old entitlement rows say", () => {
+  it("syncs before and after an old row turns expired, and gives the same rows back", async () => {
+    const { bearer, userId } = await account();
+    const row = await insertRow(userId);
     const id = uuid();
     await push("/v1/sync/list-items", bearer, [item(id, T0, { title: "kept" })]);
     await push("/v1/sync/calendar-links", bearer, [link(id, T0)]);
-    await db().update(entitlements).set({ state: "expired", expiresAt: Date.now() - HOUR }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
-    for (const path of PATHS) expect((await call("GET", path, bearer)).status, path).toBe(403);
-    expect((await call("POST", "/v1/sync/list-items", bearer, { rows: [tombstone(id, T0 + 1)] })).status).toBe(403);
-    expect(await db().select().from(syncListItems).where(eq(syncListItems.userId, userId))).toHaveLength(1);
-    await db().update(entitlements).set({ state: "active", expiresAt: Date.now() + DAY }).where(eq(entitlements.originalTransactionId, row!.originalTransactionId));
+    await db().update(entitlements).set({ state: "expired", expiresAt: Date.now() - HOUR }).where(eq(entitlements.originalTransactionId, row.originalTransactionId));
+    for (const path of PATHS) expect((await call("GET", path, bearer)).status, path).toBe(200);
     expect((await pull("/v1/sync/list-items", bearer)).body.rows).toEqual([{ id, updatedAt: T0, deleted: false, kind: "do", title: "kept", isDone: false, createdAt: T0 }]);
     expect((await pull("/v1/sync/calendar-links", bearer)).body.rows[0]).toMatchObject({ id, url: SECRET_LINK, deleted: false });
   });
 });
-
 // ───────────────────────── bounds ─────────────────────────
 
 describe("bounds", () => {

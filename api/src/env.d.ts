@@ -24,18 +24,8 @@ interface CloudflareBindings {
    * in vitest.config.ts.
    */
   BETTER_AUTH_SECRET?: string;
-  /**
-   * The In-App Purchase key from App Store Connect (Users and Access, Integrations,
-   * In-App Purchase): the PKCS#8 PEM text of the downloaded key, BEGIN and END
-   * lines included (task 227). Signs the App Store Server API requests that
-   * check a subscription (src/lib/appstore.ts). Without it, or without the two
-   * below, POST /v1/subscription/link answers 503 verification_unavailable.
-   */
-  APPSTORE_KEY?: string;
-  /** The In-App Purchase key's Key ID from App Store Connect. */
-  APPSTORE_KEY_ID?: string;
-  /** The Issuer ID shown on App Store Connect's Keys page (a UUID). */
-  APPSTORE_ISSUER_ID?: string;
+  // No In-App Purchase key is declared here since task 256: the app is free,
+  // and the server no longer asks the App Store Server API about anything.
   // No AI provider key is declared here, and none may be (task 255; the hard
   // rule: Seasign never pays for AI). POST /v1/discover uses only the key the
   // person sends in that request; test/no-server-ai-key.test.ts fails if any

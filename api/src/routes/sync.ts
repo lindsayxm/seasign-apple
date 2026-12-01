@@ -1,10 +1,8 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { requireEntitlement } from "../lib/entitlements.ts";
 import { hasNoHiddenCharacters, isCleanAddress } from "../lib/hidden-characters.ts";
 import { retryAfterHeader } from "../lib/rate-limit.ts";
-import { recheckLapsedRenewal } from "../lib/renewal-recheck.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
 import { CHANNEL_ID, LISTEN_KINDS, OPENS_IN, PLAYLIST_ID, checkedLink, type ListenKind } from "../lib/listen.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
@@ -33,8 +31,9 @@ import {
   type SyncedSettingKey,
 } from "../lib/sync-store.ts";
 
-// Sync between a subscriber's phones (task 222; plan plans/2026-11-24-
-// account-and-subscription.md phase B3). One pull and one push route per
+// Sync between a person's phones (task 222; plan plans/2026-11-24-
+// account-and-subscription.md phase B3; free since task 256,
+// plans/2026-12-01-free-app-own-ai-key.md). One pull and one push route per
 // collection, plus settings:
 //
 //   GET/POST /v1/sync/settings
@@ -44,12 +43,10 @@ import {
 //   GET/POST /v1/sync/list-items
 //   GET/POST /v1/sync/listen-links   (task 249)
 //
-// Every route: a session (requireSession, 401), a quick re-check with Apple
-// when a row looks lapsed (src/lib/renewal-recheck.ts), then an active
-// subscription of either tier (requireEntitlement: 403 subscription_required,
-// 503 entitlement_unavailable). Sync needs no AI tier. On a lapse sync pauses
-// and the server keeps the rows. Every D1 statement is scoped by the session's
-// user ID (src/lib/sync-store.ts), never by anything in the request. Answers
+// Every route needs a session (requireSession, 401) and nothing else: the app
+// is free, and since task 256 no route asks about a subscription. The limits
+// per account (SYNC_TABLES in src/lib/sync-store.ts) are what bound what an
+// account can store. Every D1 statement is scoped by the session's user ID (src/lib/sync-store.ts), never by anything in the request. Answers
 // are no-store and the routes are rate limited per address (app.ts).
 //
 // Calendar links are credentials: encrypted at rest (src/lib/sync-crypto.ts),
@@ -86,7 +83,6 @@ import {
 //   searches against its cap; the server counts nothing since task 255.
 // - Everything in the phone's cache store (sky, events, feed items, Google
 //   events, watch records): fetched again from the API.
-// - The subscription itself: Apple's, linked by POST /v1/subscription/link.
 
 const MIN_TIME = STARTER_UPDATED_AT;
 const MAX_TIME = 1e13 - 1;
@@ -102,11 +98,9 @@ const NO_STORE = { "cache-control": "no-store" };
 const ERROR_CODES = [
   "invalid_request",
   "unauthorized",
-  "subscription_required",
   "rate_limited",
   "internal_error",
   "auth_unavailable",
-  "entitlement_unavailable",
   "sync_unavailable",
 ] as const;
 
@@ -124,11 +118,10 @@ const errorResponse = (description: string) => ({ description, content: { "appli
 
 const commonResponses = (keyNote: string) => ({
   401: errorResponse("unauthorized: no session, or one that has ended; sign in again"),
-  403: errorResponse("subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows"),
   429: { ...errorResponse("rate_limited: too many requests from this network"), headers: retryAfterHeader(true) },
   500: errorResponse("internal_error: something went wrong in the API"),
   503: errorResponse(
-    `auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written${keyNote}. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later`,
+    `auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written${keyNote}. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later`,
   ),
 });
 
@@ -521,8 +514,8 @@ sync.onError((error, c) => {
   return c.json(INTERNAL_ERROR, 500, NO_STORE);
 });
 
-/** Session, then the re-check of a lapsed-looking row with Apple, then an active subscription of either tier. */
-const gate = () => [requireSession, recheckLapsedRenewal, requireEntitlement];
+/** A session and nothing else (task 256: the app is free). */
+const gate = () => [requireSession];
 
 type SyncContext = Context<{ Bindings: CloudflareBindings; Variables: SessionVariables }>;
 
@@ -541,8 +534,8 @@ for (const collection of COLLECTIONS) {
     method: "get",
     path: collection.path,
     operationId: `getSync${collection.title}s`,
-    summary: `Pull ${collection.title} rows changed since a cursor (subscribers only)`,
-    description: `${collection.description}. Needs a session and an active subscription of either plan. Page with cursor until more is false.${keyNote}`,
+    summary: `Pull ${collection.title} rows changed since a cursor`,
+    description: `${collection.description}. Needs a session. Page with cursor until more is false.${keyNote}`,
     security: [{ bearerAuth: [] }],
     middleware: gate(),
     request: { query: PullQuerySchema },
@@ -557,8 +550,8 @@ for (const collection of COLLECTIONS) {
     method: "post",
     path: collection.path,
     operationId: `postSync${collection.title}s`,
-    summary: `Push ${collection.title} changes (subscribers only)`,
-    description: `${collection.description}. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.${keyNote}`,
+    summary: `Push ${collection.title} changes`,
+    description: `${collection.description}. Needs a session. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.${keyNote}`,
     security: [{ bearerAuth: [] }],
     middleware: gate(),
     request: { body: { required: true, content: { "application/json": { schema: PushRequest } } } },
@@ -805,8 +798,8 @@ sync.openapi(
     method: "get",
     path: "/v1/sync/settings",
     operationId: "getSyncSettings",
-    summary: "Pull the synced settings (subscribers only)",
-    description: `${SETTINGS_DESCRIPTION}. Needs a session and an active subscription of either plan. Always the whole set; no cursor`,
+    summary: "Pull the synced settings",
+    description: `${SETTINGS_DESCRIPTION}. Needs a session. Always the whole set; no cursor`,
     security: [{ bearerAuth: [] }],
     middleware: gate(),
     responses: {
@@ -861,8 +854,8 @@ sync.openapi(
     method: "post",
     path: "/v1/sync/settings",
     operationId: "postSyncSettings",
-    summary: "Push changed settings (subscribers only)",
-    description: `${SETTINGS_DESCRIPTION}. Needs a session and an active subscription of either plan`,
+    summary: "Push changed settings",
+    description: `${SETTINGS_DESCRIPTION}. Needs a session`,
     security: [{ bearerAuth: [] }],
     middleware: gate(),
     request: { body: { required: true, content: { "application/json": { schema: SettingsPushSchema } } } },

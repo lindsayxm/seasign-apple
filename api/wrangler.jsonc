@@ -15,7 +15,7 @@
 	},
 	"upload_source_maps": true,
 	// The morning refresh (task 225, src/lib/morning-refresh.ts): followed
-	// sites of subscribed accounts into the feed cache, never AI. Cron runs in
+	// sites of every account into the feed cache, never AI. Cron runs in
 	// UTC. Every 30 minutes from 10:00 to 16:30 UTC (14 runs a day): the app
 	// takes only US zip codes, and 10:00 to 17:00 UTC covers 6 to 9 in the
 	// morning in the Eastern, Central, Mountain and Pacific zones in both
@@ -74,15 +74,10 @@
 		{ "name": "RATE_LIMIT_NOTIFY", "namespace_id": "19007", "simple": { "limit": 1200, "period": 60 } },
 		// Better Auth's endpoints under /api/auth (task 13).
 		{ "name": "RATE_LIMIT_AUTH", "namespace_id": "19008", "simple": { "limit": 20, "period": 60 } },
-		// POST /v1/subscription/link (task 227).
-		{ "name": "RATE_LIMIT_SUBSCRIPTION", "namespace_id": "19009", "simple": { "limit": 10, "period": 60 } },
-		// POST /v1/apple/notifications (task 228): per address, then the calls to
-		// Apple it may cause, per original transaction ID and in all.
+		// 19009 and 19011 to 19013 were the subscription limits (tasks 227 and
+		// 228), removed in task 256 with subscriptions; not reused.
+		// POST /v1/apple/sign-in-notifications (task 232): Apple's servers.
 		{ "name": "RATE_LIMIT_APPLE_NOTIFY", "namespace_id": "19010", "simple": { "limit": 600, "period": 60 } },
-		{ "name": "RATE_LIMIT_APPLE_SUBSCRIPTION", "namespace_id": "19011", "simple": { "limit": 5, "period": 60 } },
-		{ "name": "RATE_LIMIT_APPLE_CHECKS", "namespace_id": "19012", "simple": { "limit": 300, "period": 60 } },
-		// Calls to Apple per account: the link route and session re-checks (task 228).
-		{ "name": "RATE_LIMIT_APPLE_USER", "namespace_id": "19013", "simple": { "limit": 5, "period": 60 } },
 		// /v1/sync/* (task 222).
 		{ "name": "RATE_LIMIT_SYNC", "namespace_id": "19014", "simple": { "limit": 120, "period": 60 } },
 		// DELETE /v1/account (task 223).

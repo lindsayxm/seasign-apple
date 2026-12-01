@@ -1,15 +1,13 @@
 // The Cron Trigger morning refresh (task 225, src/lib/morning-refresh.ts).
 //
-// Users, entitlement rows and synced sites are written straight into D1;
-// every outbound request goes to a stubbed fetch that records it and answers
-// only the sites' own addresses, so nothing leaves the test. App Store and
-// Anthropic secrets are set (test-only values) in the tests that check that
-// neither is ever called, so "no call" is not just "not configured".
+// Users, synced sites and (to show they change nothing since task 256) old
+// entitlement rows are written straight into D1; every outbound request goes
+// to a stubbed fetch that records it and answers only the sites' own
+// addresses, so nothing leaves the test.
 import { applyD1Migrations, createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID, isActive } from "../src/lib/entitlements.ts";
 import {
   MAX_SCAN_CHUNKS,
   MAX_SITES_PER_RUN,
@@ -17,9 +15,8 @@ import {
   REFRESH_CURSOR_KEY,
   RUN_BUDGET_MS,
   SCAN_CHUNK_ROWS,
-  clearExpiredUseMarks,
+  followedSitesPage,
   morningRefresh,
-  subscribedSitesPage,
 } from "../src/lib/morning-refresh.ts";
 import { siteCacheKey, type SiteSource } from "../src/lib/site-reader.ts";
 import moduleText from "../src/lib/morning-refresh.ts?raw";
@@ -78,6 +75,10 @@ async function addUser(): Promise<string> {
   return id;
 }
 
+/** The product IDs the deleted subscription code knew; old rows in the kept table may carry them. */
+const SUBSCRIPTION_PRODUCT_ID = "technology.artisan.seasign.monthly";
+const AI_SUBSCRIPTION_PRODUCT_ID = "technology.artisan.seasign.ai.monthly";
+
 type Row = { productId: string; state: string; expiresAt: number | null; revokedAt: number | null; confirmedAt?: number | null };
 const ACTIVE_BASE: Row = { productId: SUBSCRIPTION_PRODUCT_ID, state: "active", expiresAt: MONTH_AHEAD, revokedAt: null };
 const ACTIVE_AI: Row = { productId: AI_SUBSCRIPTION_PRODUCT_ID, state: "active", expiresAt: MONTH_AHEAD, revokedAt: null };
@@ -131,7 +132,7 @@ async function followMany(userId: string, sites: Site[]): Promise<void> {
   for (let start = 0; start < statements.length; start += 100) await env.DB.batch(statements.slice(start, start + 100));
 }
 
-/** A user with these entitlement rows who follows these sites. */
+/** A user with these (old) entitlement rows, usually none, who follows these sites. */
 async function account(rows: Row[], sites: Site[]): Promise<string> {
   const id = await addUser();
   for (const row of rows) await addEntitlement(id, row);
@@ -190,10 +191,10 @@ afterEach(() => {
 
 // ───────────────────────────── the tests ─────────────────────────────
 
-describe("who is refreshed", () => {
-  it("skips every account without an active entitlement: no fetch, nothing written to KV", async () => {
-    const calls = mockWeb(web);
+describe("who is refreshed (task 256: every account; no entitlement is read)", () => {
+  it("refreshes the sites of accounts with no entitlement row and with old rows of any state", async () => {
     const others: Site[] = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ url: `https://cap${n}.example.com/`, mode: "feed", feedUrl: `https://cap${n}.example.com/feed` }));
+    const calls = mockWeb(Object.fromEntries(others.map((site, index) => [site.feedUrl as string, xml(smallFeed(index + 1))])));
     await account([], [others[0] as Site]); // no row at all
     await account([{ ...ACTIVE_BASE, state: "expired", expiresAt: NOW_MS - DAY }], [others[1] as Site]);
     await account([LOOKS_LAPSED], [others[2] as Site]);
@@ -202,89 +203,66 @@ describe("who is refreshed", () => {
     await account([{ ...ACTIVE_BASE, state: "revoked", revokedAt: NOW_MS - DAY }], [others[5] as Site]);
     await account([{ ...ACTIVE_BASE, revokedAt: NOW_MS - DAY }], [others[6] as Site]); // active, but refunded
     await account([{ ...ACTIVE_BASE, productId: "technology.artisan.seasign.yearly" }], [others[7] as Site]);
-    await account([{ ...ACTIVE_BASE, expiresAt: NOW_MS }], [others[8] as Site]); // expiry equal to now
+    await account([], [others[8] as Site]);
 
     const summary = await morningRefresh(env, NOW_MS);
 
-    expect(calls).toEqual([]);
-    expect(summary).toEqual({ sites: 0, refreshed: 0, notCached: 0, failed: 0, invalid: 0, deferred: 0 });
-    expect(await kvKeys()).toEqual([]);
+    expect(calls.sort()).toEqual(others.map((site) => site.feedUrl as string).sort());
+    expect(summary).toEqual({ sites: 9, refreshed: 9, notCached: 0, failed: 0, invalid: 0, deferred: 0 });
+    const keys = await kvKeys();
+    for (const site of others) expect(keys).toContain(await siteCacheKey(source(site)));
   });
 
-  it("refreshes each subscribed site once, however many accounts follow it, and only those", async () => {
+  it("refreshes each followed site once, however many accounts follow it", async () => {
     const calls = mockWeb(web);
-    await account([ACTIVE_BASE], [NEWS, WORLD]);
-    await account([ACTIVE_AI], [NEWS]);
-    // Follows NEWS too (fetched anyway, for the others) and BLOG (followed by nobody else: never fetched).
+    await account([], [NEWS, WORLD]);
+    await account([], [NEWS]);
     await account([LOOKS_LAPSED], [NEWS, BLOG]);
     await account([], [BLOG]);
 
     const summary = await morningRefresh(env, NOW_MS);
 
-    expect(calls.sort()).toEqual([WORLD.url, NEWS.feedUrl].sort());
-    expect(summary).toMatchObject({ sites: 2, refreshed: 2, failed: 0, invalid: 0, deferred: 0 });
+    expect(calls.sort()).toEqual([WORLD.url, NEWS.feedUrl, BLOG.feedUrl].sort());
+    expect(summary).toMatchObject({ sites: 3, refreshed: 3, failed: 0, invalid: 0, deferred: 0 });
     const keys = await kvKeys();
-    expect(keys).toContain(await siteCacheKey(source(NEWS)));
-    expect(keys).toContain(await siteCacheKey(source(WORLD)));
-    expect(keys).not.toContain(await siteCacheKey(source(BLOG)));
-  });
-
-  it("an account with a lapsed row and an active one is refreshed (one active row is enough)", async () => {
-    const calls = mockWeb(web);
-    await account([LOOKS_LAPSED, { ...ACTIVE_BASE, state: "expired" }, ACTIVE_BASE], [NEWS]);
-    await morningRefresh(env, NOW_MS);
-    expect(calls).toEqual([NEWS.feedUrl]);
+    for (const site of [NEWS, WORLD, BLOG]) expect(keys).toContain(await siteCacheKey(source(site)));
   });
 
   it("leaves out deleted sites (tombstones)", async () => {
     const calls = mockWeb(web);
-    const id = await account([ACTIVE_BASE], [WORLD]);
+    const id = await account([], [WORLD]);
     await follow(id, NEWS, true);
     const summary = await morningRefresh(env, NOW_MS);
     expect(calls).toEqual([WORLD.url]);
     expect(summary.sites).toBe(1);
   });
 
-  it("the SQL test agrees with isActive row by row", async () => {
-    const rows: Row[] = [
+  it("followedSitesPage lists every account's sites whatever its rows say, with no user ID", async () => {
+    const rows: (Row | null)[] = [
+      null,
       ACTIVE_BASE,
       ACTIVE_AI,
       LOOKS_LAPSED,
-      { ...ACTIVE_BASE, expiresAt: NOW_MS },
-      { ...ACTIVE_BASE, expiresAt: NOW_MS + 1 },
       { ...ACTIVE_BASE, state: "expired" },
-      { ...ACTIVE_BASE, state: "grace_period" },
-      { ...ACTIVE_BASE, state: "billing_retry" },
-      { ...ACTIVE_BASE, state: "revoked" },
+      { ...ACTIVE_BASE, state: "revoked", revokedAt: NOW_MS - DAY },
       { ...ACTIVE_BASE, state: "upgraded" },
-      { ...ACTIVE_BASE, state: "Active" },
-      { ...ACTIVE_BASE, state: "" },
-      { ...ACTIVE_BASE, revokedAt: NOW_MS - DAY },
-      { ...ACTIVE_BASE, revokedAt: 0 },
-      { ...ACTIVE_BASE, productId: "technology.artisan.seasign.yearly" },
       { ...ACTIVE_BASE, productId: "" },
       { ...ACTIVE_BASE, expiresAt: null },
-      { ...ACTIVE_BASE, expiresAt: Math.floor(MONTH_AHEAD / 1000) }, // seconds, not ms
-      { ...ACTIVE_BASE, expiresAt: MONTH_AHEAD * 1000 }, // microseconds
-      { ...ACTIVE_BASE, expiresAt: MONTH_AHEAD + 0.5 }, // not a whole millisecond
-      { ...ACTIVE_BASE, expiresAt: 9_999_999_999_999 },
-      { ...ACTIVE_BASE, expiresAt: 10_000_000_000_000 },
     ];
     const expected: string[] = [];
     for (const [index, row] of rows.entries()) {
       const site = { url: `https://parity${index}.example.com/`, mode: "links", feedUrl: null };
-      await account([row], [site]);
-      if (isActive({ productId: row.productId, state: row.state, expiresAt: row.expiresAt, revokedAt: row.revokedAt }, NOW_MS)) expected.push(site.url);
+      await account(row ? [row] : [], [site]);
+      expected.push(site.url);
     }
-    const page = await subscribedSitesPage(env.DB, NOW_MS, 100, 0);
+    const page = await followedSitesPage(env.DB, 100, 0);
     expect(page.map((site) => site.url).sort()).toEqual(expected.sort());
-    // The matrix is not trivially one-sided.
-    expect(expected.length).toBe(4);
+    for (const site of page) expect(Object.keys(site).sort()).toEqual(["feedUrl", "mode", "url"]);
   });
 
   it("does nothing with a clock it cannot trust", async () => {
     const calls = mockWeb(web);
-    await account([ACTIVE_BASE], [NEWS]);
+    await account([], [NEWS]);
     const logs = captureLogs();
     for (const clock of [Number.NaN, 0, -1, Math.floor(NOW_MS / 1000), NOW_MS + 0.5]) {
       expect((await morningRefresh(env, clock)).sites).toBe(0);
@@ -296,26 +274,19 @@ describe("who is refreshed", () => {
 });
 
 describe("never AI, never Apple", () => {
-  it("the scheduled handler calls neither Anthropic nor Apple and touches no AI search, with every secret set", async () => {
+  it("the scheduled handler calls neither an AI provider nor Apple and touches no AI search or entitlement", async () => {
     const calls = mockWeb(web);
-    // An AI subscriber never confirmed by Apple (the AI gate would re-ask
-    // Apple first), one whose renewal looks lapsed (sync's re-check would ask
-    // Apple), and a base subscriber.
+    // Old rows that the deleted re-checks would once have asked Apple about
+    // (never confirmed; looks lapsed), and an account with none.
     await account([{ ...ACTIVE_AI, confirmedAt: null }], [NEWS]);
     await account([LOOKS_LAPSED], [BLOG]);
-    await account([ACTIVE_BASE], [WORLD]);
-    const withSecrets = {
-      ...env,
-      APPSTORE_KEY: "-----BEGIN PRIVATE KEY-----\ntest-only\n-----END PRIVATE KEY-----\n",
-      APPSTORE_KEY_ID: "TESTKEY225",
-      APPSTORE_ISSUER_ID: "57246542-96fe-1a63-e053-0824d0110225",
-    } as unknown as CloudflareBindings;
+    await account([], [WORLD]);
 
     const ctx = createExecutionContext();
-    await worker.scheduled(createScheduledController({ scheduledTime: NOW, cron: "*/30 10-16 * * *" }), withSecrets, ctx);
+    await worker.scheduled(createScheduledController({ scheduledTime: NOW, cron: "*/30 10-16 * * *" }), env, ctx);
     await waitOnExecutionContext(ctx);
 
-    expect(calls.sort()).toEqual([NEWS.feedUrl, WORLD.url].sort());
+    expect(calls.sort()).toEqual([NEWS.feedUrl, WORLD.url, BLOG.feedUrl].sort());
     for (const url of calls) {
       const host = new URL(url).host;
       expect(host).not.toBe(ANTHROPIC_HOST);
@@ -323,16 +294,16 @@ describe("never AI, never Apple", () => {
     }
     const searches = await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_searches").first<{ n: number }>();
     expect(searches?.n).toBe(0);
-    // Entitlement rows are read, never written (no re-check stamped them).
+    // Entitlement rows are never written (nothing stamps them).
     const confirmed = await env.DB.prepare("SELECT COUNT(*) AS n FROM entitlements WHERE confirmed_at IS NOT NULL").first<{ n: number }>();
     expect(confirmed?.n).toBe(0);
   });
 
   it("the module imports nothing of AI search or Apple", () => {
     const imports = [...moduleText.matchAll(/^import .* from "(.+)";$/gm)].map((match) => match[1]);
-    expect(imports.sort()).toEqual(["./entitlements.ts", "./site-reader.ts"]);
+    expect(imports).toEqual(["./site-reader.ts"]);
     const code = moduleText.replace(/^\s*\/\/.*$/gm, "");
-    expect(code).not.toMatch(/ai-gate|ai-searches|discover|anthropic|appstore|apple-recheck|renewal-recheck|refreshFromApple/i);
+    expect(code).not.toMatch(/ai-gate|ai-searches|ai_search|discover|anthropic|openai|appstore|apple|entitlement|renewal-recheck|refreshFromApple/i);
   });
 
   it("wrangler.jsonc schedules one cron expression", () => {
@@ -344,7 +315,7 @@ describe("never AI, never Apple", () => {
 describe("the feed cache", () => {
   it("after a run, POST /v1/feed answers those sites from the cache with no fetch", async () => {
     const calls = mockWeb(web);
-    await account([ACTIVE_BASE], [NEWS, WORLD]);
+    await account([], [NEWS, WORLD]);
     await morningRefresh(env, NOW_MS);
     const fetchedByCron = calls.length;
     expect(fetchedByCron).toBe(2);
@@ -366,7 +337,7 @@ describe("the feed cache", () => {
 
   it("writes only the feed route's hashed keys and its own cursor: nothing per user, no URL", async () => {
     mockWeb(web);
-    const ids = [await account([ACTIVE_BASE], [NEWS, WORLD]), await account([ACTIVE_AI], [NEWS])];
+    const ids = [await account([], [NEWS, WORLD]), await account([], [NEWS])];
     await morningRefresh(env, NOW_MS);
     const keys = await kvKeys();
     expect(keys.length).toBeGreaterThan(0);
@@ -379,7 +350,7 @@ describe("the feed cache", () => {
   it("logs counts only: no address, host or user ID", async () => {
     mockWeb({ ...web, [BLOG.feedUrl]: () => new Response("nope", { status: 500 }) });
     const secretSite: Site = { url: "https://private-tok-5550123.example.com/", mode: "feed", feedUrl: "https://private-tok-5550123.example.com/feed" };
-    const ids = [await account([ACTIVE_BASE], [NEWS, WORLD, BLOG, secretSite])];
+    const ids = [await account([], [NEWS, WORLD, BLOG, secretSite])];
     const logs = captureLogs();
     await morningRefresh(env, NOW_MS);
     expect(logs).toContain("morning-refresh: 4 sites, 2 refreshed, 0 not cached, 2 failed, 0 invalid, 0 deferred");
@@ -402,8 +373,8 @@ describe("bounds", () => {
     const replies: Record<string, Reply> = {};
     for (const [i, site] of sites.entries()) replies[site.feedUrl as string] = xml(smallFeed(i));
     const calls = mockWeb(replies);
-    await account([ACTIVE_BASE], sites.slice(0, 20));
-    await account([ACTIVE_AI], sites.slice(10));
+    await account([], sites.slice(0, 20));
+    await account([], sites.slice(10));
 
     const runs: string[][] = [];
     for (let run = 0; run < 4; run += 1) {
@@ -423,7 +394,7 @@ describe("bounds", () => {
 
   it("starts from the top when the list has shrunk below the cursor, and ignores a cursor it cannot read", async () => {
     const calls = mockWeb(web);
-    await account([ACTIVE_BASE], [NEWS, WORLD]);
+    await account([], [NEWS, WORLD]);
     await env.CACHE.put(REFRESH_CURSOR_KEY, "100");
     await morningRefresh(env, NOW_MS);
     expect(calls.sort()).toEqual([NEWS.feedUrl, WORLD.url].sort());
@@ -438,7 +409,7 @@ describe("bounds", () => {
   it("skips synced addresses the feed route would refuse, without fetching them", async () => {
     const calls = mockWeb(web);
     await account(
-      [ACTIVE_BASE],
+      [],
       [
         NEWS,
         { url: "http://plain.example.com/", mode: "links", feedUrl: null },
@@ -462,8 +433,8 @@ describe("bounds", () => {
     for (let n = 0; n < 25; n += 1) junk.push({ url: `${SAME}#${String(n).padStart(2, "0")}`, mode: "links", feedUrl: null });
     const good: Site = { url: "https://zz-good.example.com/", mode: "feed", feedUrl: "https://zz-good.example.com/feed" };
     const calls = mockWeb({ [SAME]: html(links), [good.feedUrl as string]: xml(smallFeed(1)) });
-    await account([ACTIVE_BASE], junk);
-    await account([ACTIVE_AI], [good]);
+    await account([], junk);
+    await account([], [good]);
 
     for (let run = 0; run < 3; run += 1) {
       const before = calls.length;
@@ -483,7 +454,7 @@ describe("bounds", () => {
     const replies: Record<string, Reply> = {};
     for (const [i, site] of sites.entries()) replies[site.feedUrl as string] = xml(smallFeed(i));
     const calls = mockWeb(replies);
-    const id = await account([ACTIVE_BASE], sites);
+    const id = await account([], sites);
     // Rows sorted between them: another spelling of cap00 (an upper-case
     // host sorts first, so it is the one kept), a refused one, and a fragment.
     await followMany(id, [
@@ -511,13 +482,13 @@ describe("bounds", () => {
     const calls = mockWeb({ [good.feedUrl as string]: xml(smallFeed(1)) });
     // Twelve subscribed accounts of 50 http rows each: 600 refused rows.
     for (let a = 0; a < 12; a += 1) {
-      const id = await account([ACTIVE_BASE], []);
+      const id = await account([], []);
       await followMany(
         id,
         Array.from({ length: 50 }, (_, n) => ({ url: `http://junk-${String(a).padStart(2, "0")}-${String(n).padStart(2, "0")}.example.com/`, mode: "links", feedUrl: null })),
       );
     }
-    await account([ACTIVE_BASE], [good]);
+    await account([], [good]);
 
     const first = await morningRefresh(env, NOW_MS);
     expect(calls).toEqual([]);
@@ -533,7 +504,7 @@ describe("bounds", () => {
   it("reads the site list at most MAX_SCAN_CHUNKS + 1 times a run", async () => {
     mockWeb({});
     for (let a = 0; a < 12; a += 1) {
-      const id = await account([ACTIVE_BASE], []);
+      const id = await account([], []);
       await followMany(
         id,
         Array.from({ length: 50 }, (_, n) => ({ url: `http://junk-${String(a).padStart(2, "0")}-${String(n).padStart(2, "0")}.example.com/`, mode: "links", feedUrl: null })),
@@ -580,7 +551,7 @@ describe("bounds", () => {
       if (index < 0) throw new Error("Unexpected outbound request");
       return new Response(smallFeed(index), { headers: { "content-type": "application/xml" } });
     });
-    await account([ACTIVE_BASE], sites);
+    await account([], sites);
     const logs = captureLogs();
 
     const summary = await morningRefresh(env, NOW_MS);
@@ -594,64 +565,18 @@ describe("bounds", () => {
   });
 });
 
-describe("expired AI-use marks", () => {
-  const addMark = (id: string, expiresAt: number) => env.DB.prepare("INSERT INTO ai_search_marks (id, expires_at) VALUES (?, ?)").bind(id, expiresAt).run();
-  const markIds = async () => (await env.DB.prepare("SELECT id FROM ai_search_marks ORDER BY id").all<{ id: string }>()).results.map((row) => row.id);
-
-  beforeEach(async () => {
+describe("ai_search_marks (task 256: no longer cleared)", () => {
+  it("the scheduled run leaves the table alone: nothing writes it since task 255, so its clean-up went", async () => {
     await env.DB.prepare("DELETE FROM ai_search_marks").run();
-  });
-
-  it("the scheduled run deletes marks whose expiry is not later than now, and keeps the rest", async () => {
+    await env.DB.prepare("INSERT INTO ai_search_marks (id, expires_at) VALUES (?, ?)").bind("a-expired-yesterday", NOW_MS - DAY).run();
     const calls = mockWeb(web);
-    await addMark("a-expired-yesterday", NOW_MS - DAY);
-    await addMark("b-expires-now", NOW_MS);
-    await addMark("c-expires-in-a-millisecond", NOW_MS + 1);
-    await addMark("d-expires-tomorrow", NOW_MS + DAY);
     const logs = captureLogs();
-
     const ctx = createExecutionContext();
     await worker.scheduled(createScheduledController({ scheduledTime: NOW }), env, ctx);
     await waitOnExecutionContext(ctx);
-
-    expect(await markIds()).toEqual(["c-expires-in-a-millisecond", "d-expires-tomorrow"]);
-    expect(logs).toContain("morning-refresh: 2 expired use marks cleared");
-    expect(calls).toEqual([]); // no subscribers here, and the delete calls nothing
-  });
-
-  it("removes nothing with a clock it cannot trust", async () => {
-    await addMark("a", NOW_MS - DAY);
-    captureLogs();
-    for (const clock of [Number.NaN, 0, Math.floor(NOW_MS / 1000), NOW_MS + 0.5]) {
-      expect(await clearExpiredUseMarks(env.DB, clock)).toBeNull();
-    }
-    expect(await markIds()).toEqual(["a"]);
-  });
-
-  it("runs before the site refresh, and a failing delete does not stop the refresh after it", async () => {
-    const calls = mockWeb(web);
-    await account([ACTIVE_BASE], [NEWS]);
-    const logs = captureLogs();
-    // A database that refuses only statements naming ai_search_marks.
-    const db = new Proxy(env.DB, {
-      get(target, property) {
-        if (property === "prepare") {
-          return (sql: string) => {
-            if (sql.includes("ai_search_marks")) throw new Error("D1_ERROR: no such table secret-225");
-            return target.prepare(sql);
-          };
-        }
-        const value = Reflect.get(target, property);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-    const ctx = createExecutionContext();
-    await expect(worker.scheduled(createScheduledController({ scheduledTime: NOW }), { ...env, DB: db } as unknown as CloudflareBindings, ctx)).resolves.toBeUndefined();
-    await waitOnExecutionContext(ctx);
-    expect(calls).toEqual([NEWS.feedUrl]);
-    expect(logs[0]).toBe("morning-refresh: use marks not cleared");
-    expect(logs).toContain("morning-refresh: 1 sites, 1 refreshed, 0 not cached, 0 failed, 0 invalid, 0 deferred");
-    expect(logs.join("\n")).not.toContain("secret-225");
+    expect((await env.DB.prepare("SELECT id FROM ai_search_marks").all<{ id: string }>()).results.map((row) => row.id)).toEqual(["a-expired-yesterday"]);
+    expect(calls).toEqual([]);
+    expect(logs.join("\n")).not.toMatch(/use marks/);
   });
 });
 
@@ -662,7 +587,7 @@ describe("failures never stop the run", () => {
       [WORLD.url]: html(links),
       // BLOG is not in the table: the stub throws, as a network failure.
     });
-    await account([ACTIVE_BASE], [NEWS, WORLD, BLOG]);
+    await account([], [NEWS, WORLD, BLOG]);
     const summary = await morningRefresh(env, NOW_MS);
     expect(calls.sort()).toEqual([BLOG.feedUrl, NEWS.feedUrl, WORLD.url].sort());
     expect(summary).toMatchObject({ sites: 3, refreshed: 1, failed: 2 });
@@ -682,12 +607,12 @@ describe("failures never stop the run", () => {
     await expect(worker.scheduled(createScheduledController({ scheduledTime: NOW }), { ...env, DB: brokenDb } as unknown as CloudflareBindings, ctx)).resolves.toBeUndefined();
     await waitOnExecutionContext(ctx);
     expect(calls).toEqual([]);
-    expect(logs).toEqual(["morning-refresh: use marks not cleared", "morning-refresh: site list unreadable"]);
+    expect(logs).toEqual(["morning-refresh: site list unreadable"]);
   });
 
   it("a KV store that fails every call still lets the run finish", async () => {
     const calls = mockWeb(web);
-    await account([ACTIVE_BASE], [NEWS, WORLD]);
+    await account([], [NEWS, WORLD]);
     const logs = captureLogs();
     const brokenCache = {
       get: () => Promise.reject(new Error("KV down")),
@@ -712,7 +637,7 @@ describe("failures never stop the run", () => {
       "https://blog.example.org/b": hop("https://blog.example.org/c"),
       "https://blog.example.org/c": hop("https://blog.example.org/d"),
     });
-    await account([ACTIVE_BASE], [BLOG, NEWS]);
+    await account([], [BLOG, NEWS]);
     const summary = await morningRefresh(env, NOW_MS);
     // One site costs at most 4 outside requests (3 redirects followed).
     expect(calls.filter((url) => url.startsWith("https://blog.example.org/")).length).toBe(4);

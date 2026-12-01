@@ -1,6 +1,5 @@
 // The one way a route learns who is signed in (task 13). Later routes that
-// read or write user data (sync, entitlements, account deletion: tasks 221 to
-// 225) put `requireSession` in front and scope every D1 query by
+// read or write user data (sync and account deletion: tasks 222 and 223) put `requireSession` in front and scope every D1 query by
 // `c.get("userId")`, never by anything the client sends.
 //
 // Only `Authorization: Bearer <token>` counts, the token being the

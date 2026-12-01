@@ -9,8 +9,8 @@ import { SESSION_ENDING_EVENTS, verifyAppleSignInNotice } from "../lib/apple-sig
 //
 // The user's decision of 2026-11-30: when a person stops using Sign in with
 // Apple for Seasign (`consent-revoked`) or deletes their Apple Account
-// (`account-deleted`), their sessions end. Their account, synced data and
-// subscription records stay; the phone gets 401 on its next request and asks
+// (`account-deleted`), their sessions end. Their account and synced data
+// stay; the phone gets 401 on its next request and asks
 // them to sign in again. `email-enabled`, `email-disabled` and any other
 // type are received and ignored (this server sends no email).
 //
@@ -37,8 +37,8 @@ import { SESSION_ENDING_EVENTS, verifyAppleSignInNotice } from "../lib/apple-sig
 // - 400 {"error": "invalid_notification"}: not a notice signed by Apple for
 //   this app (unreadable, wrong algorithm, unknown key, bad signature,
 //   another issuer or audience). Also app.ts's 400 for a body over 64 KB.
-// - 429 rate_limited: the per-address limit, shared with App Store Server
-//   Notifications (RATE_LIMITS.appleNotify; both are Apple's servers).
+// - 429 rate_limited: the per-address limit for Apple's servers
+//   (RATE_LIMITS.appleNotify).
 // - 503 {"error": "unavailable"}: Apple's key list could not be read, or the
 //   database failed. Nothing was decided; Apple may send it again.
 //

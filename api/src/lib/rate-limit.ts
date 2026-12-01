@@ -60,25 +60,19 @@ export const RATE_LIMITS = {
    * scripts.
    */
   auth: { binding: "RATE_LIMIT_AUTH", namespaceId: "19008", limit: 20, period: 60 },
+  // 19009 was /v1/subscription/* and 19011 to 19013 the calls to the App
+  // Store Server API (tasks 227 and 228), removed with subscriptions in task
+  // 256. Their namespace IDs are not reused.
   /**
-   * /v1/subscription/* (task 227): linking a purchase to the account. Each
-   * call costs one or two App Store Server API requests and D1 writes. The
-   * phone links once after sign-in and again after a purchase, an upgrade or
-   * a restore; 10 a minute per address is ample for people and keeps a script
-   * from using the Worker to probe Apple for transaction IDs.
-   */
-  subscription: { binding: "RATE_LIMIT_SUBSCRIPTION", namespaceId: "19009", limit: 10, period: 60 },
-  /**
-   * POST /v1/apple/notifications, App Store Server Notifications (task 228).
-   * Its callers are Apple's servers, shared by every subscription, so the
-   * per-address limit is sized like Google's webhook rather than for one
-   * phone. A refused call is retried by Apple (40x and 50x both are). The
-   * calls to Apple a notification can cause have their own limits
-   * (APPLE_CHECK_LIMITS in src/routes/apple-notifications.ts).
+   * POST /v1/apple/sign-in-notifications, Sign in with Apple server-to-server
+   * notifications (task 232; until task 256 also App Store Server
+   * Notifications). Its callers are Apple's servers, shared by every account,
+   * so the per-address limit is sized like Google's webhook rather than for
+   * one phone. A refused call is retried by Apple.
    */
   appleNotify: { binding: "RATE_LIMIT_APPLE_NOTIFY", namespaceId: "19010", limit: 600, period: 60 },
   /**
-   * /v1/sync/* (task 222): pull and push of one subscriber's settings, calendar
+   * /v1/sync/* (task 222): pull and push of one account's settings, calendar
    * links, sites, saved items and list items, each a few D1 statements. A
    * phone syncs at launch, on return to the foreground and after a change:
    * five collections, a pull and maybe a push each, a few pages on a first

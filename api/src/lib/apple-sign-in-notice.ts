@@ -1,7 +1,7 @@
 // Sign in with Apple server-to-server notifications (task 232; the user's
 // decision of 2026-11-30, memory/decisions/2026-11-30-user-decisions.md: a
 // consent-revoked or account-deleted notice ends that person's sessions; the
-// account, its data and its subscription stay).
+// account and its data stay).
 //
 // Apple's pages, read 2026-11-30 through the sosumi server:
 // - "Processing changes for Sign in with Apple accounts": Apple POSTs

@@ -115,7 +115,7 @@ function captureConsole() {
 
 describe("a verified consent-revoked or account-deleted notice", () => {
   for (const type of ["consent-revoked", "account-deleted"]) {
-    it(`${type}: ends every session of that person; account, data and subscription stay; others untouched`, async () => {
+    it(`${type}: ends every session of that person; account and data (an old entitlement row included) stay; others untouched`, async () => {
       const sub = nextSub();
       const phone = await signInAs(sub);
       const secondPhone = await signInAs(sub);
@@ -140,7 +140,7 @@ describe("a verified consent-revoked or account-deleted notice", () => {
       // The other person is still signed in.
       expect((await getSession(other.bearer))?.user.id).toBe(other.userId);
       expect(await syncStatus(other.bearer)).not.toBe(401);
-      // Account, user, subscription and synced data stay.
+      // Account, user, synced data and any old entitlement row stay.
       expect(await env.DB.prepare("SELECT id FROM user WHERE id = ?1").bind(phone.userId).first()).not.toBeNull();
       expect(await env.DB.prepare("SELECT account_id FROM account WHERE user_id = ?1").bind(phone.userId).first("account_id")).toBe(sub);
       expect(await env.DB.prepare("SELECT state FROM entitlements WHERE original_transaction_id = ?1").bind(row.originalTransactionId).first("state")).toBe("active");

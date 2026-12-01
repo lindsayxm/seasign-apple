@@ -10,7 +10,7 @@ import { accountEmail } from "../src/auth.ts";
 import { appleRevokeDeadline, APPLE_REVOKE_TIMEOUT_MS } from "../src/lib/apple-revoke.ts";
 import { USER_TABLES } from "../src/routes/account.ts";
 import { postSignIn, signInAs } from "./apple-sign-in.ts";
-import { BASE, BUNDLE_ID, bindings, fakeExecutionContext, insertRow, nextTransactionId, resetLimiter, setUpWorld } from "./discover-world.ts";
+import { BASE, BUNDLE_ID, bindings, fakeExecutionContext, insertRow, nextTransactionId, setUpWorld } from "./discover-world.ts";
 
 setUpWorld();
 
@@ -37,7 +37,6 @@ beforeAll(async () => {
   siwaPublic = pair.publicKey;
 });
 
-beforeEach(() => resetLimiter());
 afterEach(() => {
   vi.restoreAllMocks();
   appleRevokeDeadline.ms = APPLE_REVOKE_TIMEOUT_MS;
@@ -195,7 +194,7 @@ describe("DELETE /v1/account: what is deleted", () => {
     const response = await deleteAccount(first.bearer, { "x-device-token": DEVICE });
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: true });
+    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false });
     expect(world.calls).toEqual([]);
 
     // Every table, found from the database itself, so a table added later without a rule fails here.
@@ -222,33 +221,22 @@ describe("DELETE /v1/account: what is deleted", () => {
     expect(logs.text()).not.toContain(first.userId);
   });
 
-  it("needs no subscription: an account with none, and one with only a lapsed one, are deleted", async () => {
+  it("an account with no entitlement row, and one with old rows of any state, are deleted; the answer has no subscriptionMayRenew (task 256)", async () => {
     stubWorld();
     const none = await signInAs(nextSub());
     const response = await deleteAccount(none.bearer);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: false });
+    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false });
     expect((await holdings(none.userId, DEVICE)).user).toBe(0);
 
     const lapsed = await signInAs(nextSub());
-    await insertRow(lapsed.userId, { state: "expired", expiresAt: Date.now() - DAY });
-    await insertRow(lapsed.userId, { state: "revoked", revokedAt: Date.now() - DAY });
+    for (const state of ["expired", "revoked", "grace_period", "billing_retry", "active"]) await insertRow(lapsed.userId, { state });
     const second = await deleteAccount(lapsed.bearer);
     expect(second.status).toBe(200);
-    expect(await second.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: false });
+    expect(await second.json()).toEqual({ deleted: true, appleAccessRevoked: false });
     const left = await holdings(lapsed.userId, DEVICE);
     expect(left.user).toBe(0);
     expect(left.entitlements).toBe(0);
-  });
-
-  it("says the subscription may renew for a grace-period or billing-retry row", async () => {
-    stubWorld();
-    for (const state of ["grace_period", "billing_retry"]) {
-      const person = await signInAs(nextSub());
-      await insertRow(person.userId, { state });
-      const response = await deleteAccount(person.bearer);
-      expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: true });
-    }
   });
 
   it("refuses without a session (401), and the user ID never comes from the request", async () => {
@@ -394,11 +382,11 @@ describe("DELETE /v1/account: the batch commits but its answer is lost (task 234
     let batches = 0;
     const db = new Proxy(real, {
       get(target, property) {
-        // The second batch is the deletion: it runs for real, then its answer is lost.
+        // The deletion is the route's only batch (since task 256 the read before it is one statement): it runs for real, then its answer is lost.
         if (property === "batch")
           return async (statements: D1PreparedStatement[]) => {
             const results = await target.batch(statements);
-            if (++batches === 2) throw new Error("connection lost (test)");
+            if (++batches === 1) throw new Error("connection lost (test)");
             return results;
           };
         const value = Reflect.get(target, property, target);
@@ -449,7 +437,7 @@ describe("DELETE /v1/account: revoking Sign in with Apple", () => {
     const { ctx, waited } = fakeExecutionContext();
     const response = await deleteAccount(person.bearer, { "x-apple-authorization-code": CODE }, testEnv(), ctx);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: true, subscriptionMayRenew: false });
+    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: true });
     expect(waited).toHaveLength(1);
     expect(userRowsAtExchange).toBe(0);
 
@@ -490,7 +478,7 @@ describe("DELETE /v1/account: revoking Sign in with Apple", () => {
       captureConsole();
       const response = await deleteAccount(person.bearer, { "x-apple-authorization-code": CODE });
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: false });
+      expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false });
       expect(world.calls.map((call) => call.url)).toEqual(["https://appleid.apple.com/auth/token"]);
       expect((await holdings(person.userId, DEVICE)).user).toBe(0);
       vi.restoreAllMocks();
@@ -510,7 +498,7 @@ describe("DELETE /v1/account: revoking Sign in with Apple", () => {
       const logs = captureConsole();
       const response = await deleteAccount(person.bearer, headers, testEnv(siwa));
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: false });
+      expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false });
       expect(world.calls).toEqual([]);
       expect((await holdings(person.userId, DEVICE)).user).toBe(0);
       expect(logs.text()).not.toContain(CODE);
@@ -551,7 +539,7 @@ describe("DELETE /v1/account: revoking Sign in with Apple", () => {
       const logs = captureConsole();
       const response = await deleteAccount(person.bearer, { "x-apple-authorization-code": CODE });
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: false });
+      expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false });
       expect((await holdings(person.userId, DEVICE)).user).toBe(0);
       expect(world.problems).toEqual([]);
       expect(world.calls.every((call) => call.url.startsWith("https://appleid.apple.com/"))).toBe(true);
@@ -603,7 +591,7 @@ describe("DELETE /v1/account: Apple's answer body never ends (task 234)", () => 
     const logs = captureConsole();
     const response = await answersWithin(deleteAccount(person.bearer, { "x-apple-authorization-code": CODE }));
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false, subscriptionMayRenew: false });
+    expect(await response.json()).toEqual({ deleted: true, appleAccessRevoked: false });
     expect(world.calls.map((call) => call.url)).toEqual(["https://appleid.apple.com/auth/token"]);
     expect(endless.state.cancelled).toBe(true);
     expect(logs.text()).toContain("account-delete: apple timed out");

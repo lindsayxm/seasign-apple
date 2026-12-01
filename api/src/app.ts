@@ -2,7 +2,6 @@ import { OpenAPIHono } from "@hono/zod-openapi";
 import type { MiddlewareHandler } from "hono";
 import { rateLimit } from "./lib/rate-limit.ts";
 import { account } from "./routes/account.ts";
-import { APPLE_NOTIFICATIONS_PATH, appleNotifications } from "./routes/apple-notifications.ts";
 import { APPLE_SIGN_IN_NOTIFICATIONS_PATH, appleSignInNotifications } from "./routes/apple-sign-in-notifications.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { calendar } from "./routes/calendar.ts";
@@ -15,7 +14,6 @@ import { health } from "./routes/health.ts";
 import { listen } from "./routes/listen.ts";
 import { sites } from "./routes/sites.ts";
 import { sky } from "./routes/sky.ts";
-import { subscription } from "./routes/subscription.ts";
 import { sync } from "./routes/sync.ts";
 
 // The app is built here, free of runtime-only imports, so that
@@ -32,8 +30,6 @@ const noStore: MiddlewareHandler = async (c, next) => {
 app.use("/v1/google/*", noStore);
 // The same for Better Auth's answers, which carry session tokens (task 13).
 app.use("/api/auth/*", noStore);
-// And for the subscription routes (task 227): per-account answers.
-app.use("/v1/subscription/*", noStore);
 // And for the sync routes (task 222): one account's data, calendar links included.
 app.use("/v1/sync/*", noStore);
 // And for account deletion (task 223).
@@ -59,16 +55,12 @@ app.use("/v1/google/*", (c, next) => (c.req.path === NOTIFY_PATH ? notifyLimit(c
 // Better Auth's endpoints (task 13): sign-in costs a fetch of Apple's keys and
 // D1 writes, so it is limited per client like the open /v1 routes.
 app.use("/api/auth/*", rateLimit("auth"));
-// Linking a subscription costs a call to Apple and D1 writes (task 227).
-app.use("/v1/subscription/*", rateLimit("subscription"));
 // Sync (task 222): D1 reads and writes for one account per request.
 app.use("/v1/sync/*", rateLimit("sync"));
 // Account deletion (task 223): a D1 batch and up to two calls to Apple.
 app.use("/v1/account", rateLimit("account"));
-// App Store Server Notifications (task 228): Apple's servers, shared by every
-// subscription, so a much higher per-address limit (see RATE_LIMITS.appleNotify).
-app.use(APPLE_NOTIFICATIONS_PATH, rateLimit("appleNotify"));
-// Sign in with Apple notifications (task 232): also Apple's servers; the same limiter and count.
+// Sign in with Apple notifications (task 232): Apple's servers, shared by
+// every account, so a much higher per-address limit (see RATE_LIMITS.appleNotify).
 app.use(APPLE_SIGN_IN_NOTIFICATIONS_PATH, rateLimit("appleNotify"));
 
 /**
@@ -129,11 +121,9 @@ app.route("/", discover);
 app.route("/", google);
 app.route("/", googlePush);
 app.route("/", googleCreate);
-app.route("/", subscription);
 app.route("/", sync);
 app.route("/", account);
 // Not in the OpenAPI spec: only Apple calls it.
-app.route("/", appleNotifications);
 app.route("/", appleSignInNotifications);
 
 export const openAPIConfig = {

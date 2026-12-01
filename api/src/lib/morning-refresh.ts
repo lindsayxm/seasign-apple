@@ -1,26 +1,18 @@
 // The Cron Trigger morning refresh (task 225; plan plans/2026-11-15-v1-build.md,
 // plans/2026-11-24-account-and-subscription.md phase B6).
 //
-// What it does: fetches the followed sites that subscribed accounts have
-// synced (table sync_sites) and writes them to the same KV entries that
-// POST /v1/feed reads, so an app opened soon after a run is answered from the
-// cache. The same run also removes expired AI-use marks
-// (`clearExpiredUseMarks`, below: housekeeping on anonymous rows, no AI).
+// What it does: fetches the followed sites that accounts have synced (table
+// sync_sites) and writes them to the same KV entries that POST /v1/feed
+// reads, so an app opened soon after a run is answered from the cache.
 //
 // THE RULES IT KEEPS
 //
-// - Followed sites only. It never runs AI, for anyone, whatever the tier (the
-//   user's decision of 2026-11-27, plans/2026-11-27-two-tiers-and-own-ai-key.md).
-//   It does not import the discover route, the AI gate or the daily searches,
-//   and it never calls Anthropic.
-// - Only accounts whose stored entitlement is active at the moment of the run
-//   (either tier) count. The stored row decides, with the same test as
-//   `isActive` in entitlements.ts, written once more in SQL below (a test pins
-//   the two together): one of the two products, state exactly "active", no
-//   revocation, an expiry in whole Unix milliseconds later than now. It never
-//   asks Apple: a row that says active but whose expiry has passed is simply
-//   not active, so a lapsed account's sites are skipped and cost no fetch. On
-//   a lapse everything server-side pauses.
+// - Followed sites only. It never runs AI, for anyone (THE HARD RULE since
+//   task 255: Seasign never pays for AI; the server holds no AI key). It does
+//   not import the discover route and never calls an AI provider.
+// - The sites of every account count (task 256, plans/2026-12-01-free-app-own-
+//   ai-key.md: the app is free and has no subscriptions). It reads no
+//   entitlement and never calls Apple.
 // - Sites are fetched through `readSite` (so through `safeFetch`: https only,
 //   no private or local hosts, size and time caps) and stored under
 //   `siteCacheKey` with `SITE_TTL`, exactly as the feed route stores them. A
@@ -38,7 +30,7 @@
 //   counted. `safeFetch` follows at most 3 redirects, so a site can cost 4:
 //   at most 12 sites per run (48).
 // - D1: 50 queries per invocation on Free. A run makes at most
-//   MAX_SCAN_CHUNKS + 1 reads of the site list (6) and the marks delete (1).
+//   MAX_SCAN_CHUNKS + 1 reads of the site list (6).
 // - KV: 1,000 writes a day on Free, shared with the feed route. A site costs at
 //   most 2 writes (its items and, for a page or a feed with undated items, its
 //   first-seen record); the cursor 1 when it moves.
@@ -67,7 +59,6 @@
 // round-robin stands in for "oldest-refreshed first". The cursor is written
 // before any fetch, so a run the platform ends early still moves it on and one
 // heavy site cannot stall the rotation.
-import { AI_SUBSCRIPTION_PRODUCT_ID, SUBSCRIPTION_PRODUCT_ID } from "./entitlements.ts";
 import { SITE_TTL, checkedUrl, readSite, siteCacheKey, type SiteSource } from "./site-reader.ts";
 
 /** Sites fetched in one run at most (see BOUNDS). */
@@ -76,8 +67,8 @@ export const MAX_SITES_PER_RUN = 12;
 export const SCAN_CHUNK_ROWS = 100;
 /**
  * Queries of SCAN_CHUNK_ROWS rows a run reads at most (500 rows). An account
- * holds at most 50 live sites, so it takes ten subscribed accounts of refused
- * rows to fill one scan.
+ * holds at most 50 live sites, so it takes ten accounts of refused rows to
+ * fill one scan.
  */
 export const MAX_SCAN_CHUNKS = 5;
 /** Sites fetched at the same time (Workers allow 6 open connections per invocation). */
@@ -94,54 +85,21 @@ export const REFRESH_CURSOR_KEY = "feed:cron:v1:offset";
 /** A cursor above this is not believed (the sites table holds at most 50 live sites per account). */
 const MAX_CURSOR = 10_000_000;
 
-/** The same clock rule as entitlements.ts: whole Unix milliseconds, not before 2020-09-13, before the year 2286. */
+/** A usable clock: whole Unix milliseconds, not before 2020-09-13, before the year 2286. */
 const isUsableClock = (now: number) => Number.isInteger(now) && now >= 1.6e12 && now < 1e13;
-
-/**
- * Removes the expired rows of `ai_search_marks` (written by account deletion
- * until task 255 removed the daily AI limit; nothing writes them now):
- * marks are ignored once `expires_at` is not later than now, but until this
- * run only the next account deletion removed them. One DELETE of anonymous
- * rows (a mark's ID is a keyed hash, its only other column the expiry); the
- * same statement the deletion's batch runs. Nothing about AI search is read
- * or decided here, and nothing is called. Skipped with an unusable clock (a
- * wrong "now" could remove live marks). Never throws; returns the number of
- * rows removed, or null when nothing was done.
- */
-export async function clearExpiredUseMarks(db: D1Database, nowMs: number): Promise<number | null> {
-  if (!isUsableClock(nowMs)) {
-    console.error("morning-refresh: clock unusable");
-    return null;
-  }
-  try {
-    const result = await db.prepare("DELETE FROM ai_search_marks WHERE expires_at <= ?1").bind(nowMs).run();
-    const removed = typeof result.meta?.changes === "number" ? result.meta.changes : 0;
-    console.log(`morning-refresh: ${removed} expired use marks cleared`);
-    return removed;
-  } catch {
-    // Never the error's text.
-    console.error("morning-refresh: use marks not cleared");
-    return null;
-  }
-}
 
 /** One followed site as synced, before it is checked. */
 export type SyncedSite = { url: string; mode: string; feedUrl: string | null };
 
 /**
- * One page of the distinct followed sites of every account that has an
- * entitlement active at `now` (Unix ms), in a fixed order. Returns no user
- * IDs. Throws on a D1 error (the caller logs a fixed line).
- *
- * The EXISTS clause is `isActive` (src/lib/entitlements.ts) in SQL: a known
- * product, state exactly 'active', revoked_at null, expires_at a whole Unix
- * millisecond time in [1e12, 1e13) later than now. test/morning-refresh.test.ts
- * checks the two agree row by row. Tombstones (deleted_at set) are left out,
- * and so are rows whose url or mode is not text, in SQL, so that every row the
- * query returns is in the result and a page's length counts rows (the scan's
- * cursor relies on it).
+ * One page of the distinct followed sites of every account, in a fixed order.
+ * Returns no user IDs. Throws on a D1 error (the caller logs a fixed line).
+ * Since task 256 every account counts (the app is free). Tombstones
+ * (deleted_at set) are left out, and so are rows whose url or mode is not
+ * text, in SQL, so that every row the query returns is in the result and a
+ * page's length counts rows (the scan's cursor relies on it).
  */
-export async function subscribedSitesPage(db: D1Database, now: number, limit: number, offset: number): Promise<SyncedSite[]> {
+export async function followedSitesPage(db: D1Database, limit: number, offset: number): Promise<SyncedSite[]> {
   const { results } = await db
     .prepare(
       `SELECT DISTINCT s.url AS url, s.mode AS mode, s.feed_url AS feedUrl
@@ -149,22 +107,10 @@ export async function subscribedSitesPage(db: D1Database, now: number, limit: nu
        WHERE s.deleted_at IS NULL
          AND typeof(s.url) = 'text'
          AND typeof(s.mode) = 'text'
-         AND EXISTS (
-           SELECT 1 FROM entitlements AS e
-           WHERE e.user_id = s.user_id
-             AND e.product_id IN (?, ?)
-             AND e.state = 'active'
-             AND e.revoked_at IS NULL
-             AND typeof(e.expires_at) IN ('integer', 'real')
-             AND e.expires_at = CAST(e.expires_at AS INTEGER)
-             AND e.expires_at >= 1000000000000
-             AND e.expires_at < 10000000000000
-             AND e.expires_at > ?
-         )
        ORDER BY s.url, s.mode, s.feed_url
        LIMIT ? OFFSET ?`,
     )
-    .bind(SUBSCRIPTION_PRODUCT_ID, AI_SUBSCRIPTION_PRODUCT_ID, now, limit, offset)
+    .bind(limit, offset)
     .all<{ url: unknown; mode: unknown; feedUrl: unknown }>();
   return results
     .filter((row) => typeof row.url === "string" && typeof row.mode === "string")
@@ -225,13 +171,13 @@ type Picked = { sources: Map<string, SiteSource>; invalid: number; next: number 
  * is past the end. `next` is the row after the last one read, or 0 when the
  * scan reached the end of the list. Throws on a D1 error.
  */
-async function pickSites(db: D1Database, nowMs: number, cursor: number): Promise<Picked> {
+async function pickSites(db: D1Database, cursor: number): Promise<Picked> {
   let position = cursor;
-  let rows = await subscribedSitesPage(db, nowMs, SCAN_CHUNK_ROWS, position);
+  let rows = await followedSitesPage(db, SCAN_CHUNK_ROWS, position);
   if (rows.length === 0 && position > 0) {
     // The list has shrunk below the cursor: start again from the top.
     position = 0;
-    rows = await subscribedSitesPage(db, nowMs, SCAN_CHUNK_ROWS, position);
+    rows = await followedSitesPage(db, SCAN_CHUNK_ROWS, position);
   }
   const sources = new Map<string, SiteSource>();
   let invalid = 0;
@@ -250,7 +196,7 @@ async function pickSites(db: D1Database, nowMs: number, cursor: number): Promise
     }
     if (rows.length < SCAN_CHUNK_ROWS) return { sources, invalid, next: 0 };
     if (chunk === MAX_SCAN_CHUNKS) return { sources, invalid, next: position };
-    rows = await subscribedSitesPage(db, nowMs, SCAN_CHUNK_ROWS, position);
+    rows = await followedSitesPage(db, SCAN_CHUNK_ROWS, position);
   }
 }
 
@@ -278,7 +224,7 @@ export async function morningRefresh(env: { DB: D1Database; CACHE: KVNamespace }
 
     let picked: Picked;
     try {
-      picked = await pickSites(env.DB, nowMs, cursor);
+      picked = await pickSites(env.DB, cursor);
     } catch {
       // Never the error's text: D1's messages can carry bound values.
       console.error("morning-refresh: site list unreadable");

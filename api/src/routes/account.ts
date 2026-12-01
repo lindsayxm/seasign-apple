@@ -3,8 +3,7 @@
 // subscription.md, phase B4; the lead's decisions of 2026-11-27 in the task).
 //
 // Whose account: the session's user ID, and nothing else. No input chooses
-// it. A valid session is enough: no subscription is needed, so a lapsed or
-// free-again person can delete.
+// it. A valid session is enough (the app is free since task 256).
 //
 // What goes, in ONE D1 batch (a batch is one SQL transaction: a failed
 // statement rolls the whole batch back,
@@ -13,8 +12,11 @@
 //      device token (a channel row holds no user ID, so only the phone can
 //      name its own; the same thing POST /v1/google/unwatch does).
 //   2. the user row. Its foreign keys cascade to session, account,
-//      entitlements, ai_searches and the six sync tables, and the account
-//      row goes in the same statement as the user row.
+//      entitlements, ai_searches and the sync tables, and the account
+//      row goes in the same statement as the user row. (Nothing writes
+//      entitlements or ai_searches any more, since tasks 256 and 255; rows
+//      left from before, in a developer's local database for example, still
+//      go with the account.)
 //   3. each of those tables again by user_id, explicitly, as a backstop in
 //      case foreign keys were ever not enforced. After step 2 they find
 //      nothing.
@@ -44,11 +46,6 @@
 // They run as one task handed to waitUntil, so a phone that disconnects does
 // not cut them short.
 //
-// The Apple subscription itself is Apple's: deleting the account does not
-// cancel it. `subscriptionMayRenew` tells the phone whether the account held
-// a subscription that may still renew, so it can point to Manage
-// Subscriptions.
-//
 // The three optional headers are never a reason to refuse: one that is
 // missing or of the wrong shape is ignored. They are headers, not a body,
 // because a DELETE's body has no defined meaning (RFC 9110) and OpenAPI
@@ -69,9 +66,6 @@ const CODE_PATTERN = /^[\x21-\x7e]+$/;
 const GOOGLE_TOKEN_PATTERN = /^[A-Za-z0-9\-._~+/]+=*$/;
 const MIN_GOOGLE_TOKEN_LENGTH = 16;
 const MAX_GOOGLE_TOKEN_LENGTH = 2048;
-
-/** Entitlement states that can no longer renew; any other (active, grace, billing retry, unknown) may. */
-const CLOSED_STATES = new Set(["expired", "revoked", "upgraded"]);
 
 /** Every table that holds rows keyed by the user's ID, deleted explicitly after the user row (step 3). */
 export const USER_TABLES = [
@@ -112,10 +106,6 @@ const AccountDeletedSchema = z
       description:
         "True when Apple confirmed that the app's Sign in with Apple access was revoked. False when no authorization code was sent, the server cannot revoke, or Apple refused or failed: then show the person how to remove Seasign under Settings > Apple Account > Sign in with Apple",
     }),
-    subscriptionMayRenew: z.boolean().openapi({
-      description:
-        "True when the account held an App Store subscription that may still renew. Deleting the account does not cancel it: tell the person to cancel it in the App Store's Manage Subscriptions",
-    }),
   })
   .openapi("AccountDeleted");
 
@@ -136,7 +126,7 @@ const deleteAccount = createRoute({
   operationId: "deleteAccount",
   summary: "Delete the signed-in account and everything stored with it",
   description:
-    "Needs a session: `Authorization: Bearer <token>` from sign-in; no subscription is needed. Deletes the account, every session of it, its subscription records, synced data and AI search results, at once. The App Store subscription is not cancelled (see subscriptionMayRenew). After a 200 every request with this account's sessions is 401; a retry after a lost answer is therefore 401 too, which means the account is gone",
+    "Needs a session: `Authorization: Bearer <token>` from sign-in. Deletes the account, every session of it and its synced data, at once. After a 200 every request with this account's sessions is 401; a retry after a lost answer is therefore 401 too, which means the account is gone",
   security: [{ bearerAuth: [] }],
   middleware: [requireSession] as const,
   request: { headers: AccountDeleteHeadersSchema },
@@ -187,16 +177,11 @@ account.openapi(deleteAccount, async (c) => {
   const db = c.env.DB;
   const now = Date.now();
   let sub: string | null;
-  let subscriptions: { id: string; state: string }[];
   let channels: { id: string; resourceId: string }[] = [];
   try {
     // What the steps after the batch need, read by the session's user ID.
-    const [accountRows, entitlementRows] = await db.batch([
-      db.prepare("SELECT account_id AS sub FROM account WHERE user_id = ?1 AND provider_id = 'apple' LIMIT 1").bind(userId),
-      db.prepare("SELECT original_transaction_id AS id, state FROM entitlements WHERE user_id = ?1").bind(userId),
-    ]);
-    sub = ((accountRows!.results as { sub: string }[])[0]?.sub ?? null) || null;
-    subscriptions = entitlementRows!.results as { id: string; state: string }[];
+    const accountRow = await db.prepare("SELECT account_id AS sub FROM account WHERE user_id = ?1 AND provider_id = 'apple' LIMIT 1").bind(userId).first<{ sub: string }>();
+    sub = accountRow?.sub || null;
 
     const statements: D1PreparedStatement[] = [];
     const channelIndex = statements.length;
@@ -231,7 +216,6 @@ account.openapi(deleteAccount, async (c) => {
     {
       deleted: true,
       appleAccessRevoked: outcome === "revoked",
-      subscriptionMayRenew: subscriptions.some((row) => !CLOSED_STATES.has(row.state)),
     },
     200,
   );
