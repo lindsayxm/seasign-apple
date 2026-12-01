@@ -168,11 +168,16 @@ export function checkedLink(kind: ListenKind, canonical: string): CheckedLink {
     return { kind, id: canonical };
   }
   if (canonical.length > MAX_URL_LENGTH) throw new ListenFailure("invalid_url");
+  let url: URL;
   try {
-    return { kind, url: parseSafeUrl(canonical) };
+    url = parseSafeUrl(canonical);
   } catch (error) {
     throw new ListenFailure(listenErrorCode(error));
   }
+  // A YouTube address sent as a podcast would be fetched as given: refused,
+  // as parseListenLink refuses one it cannot read as a channel or playlist.
+  if (isYouTubeFamily(url.hostname.toLowerCase().replace(/\.+$/, ""))) throw new ListenFailure("unsupported_link");
+  return { kind, url };
 }
 
 // ---------------------------------------------------------------------------
@@ -433,7 +438,8 @@ export async function readChannel(channelId: string, timeoutMs: number, now: num
   let feed: MediaFeed | null = null;
   let videos: VideoList = "regular";
   try {
-    const regular = await youtubeFeed(youtubeFeedPath("playlist_id", `UULF${channelId.slice(2)}`), timeoutMs);
+    // At most half the time, so a list that hangs still leaves time for the fallback.
+    const regular = await youtubeFeed(youtubeFeedPath("playlist_id", `UULF${channelId.slice(2)}`), timeoutMs / 2);
     if (regular.entries.some((entry) => entry.videoId !== null)) feed = regular;
   } catch {
     // Fall back to the channel feed.

@@ -459,8 +459,23 @@ describe("POST /v1/listen/feed", () => {
       { kind: "podcast", canonical: "http://feeds.example.com/startalk" },
       { kind: "podcast", canonical: "https://10.1.2.3/feed" },
       { kind: "podcast", canonical: CHANNEL },
+      // A YouTube address is never fetched as given, whatever kind it is sent as.
+      { kind: "podcast", canonical: `https://www.youtube.com/feeds/videos.xml?channel_id=${CHANNEL}` },
+      { kind: "podcast", canonical: "https://music.youtube.com/playlist?list=PLx" },
+      { kind: "podcast", canonical: "https://youtube.com/@TheDiaryOfACEO/videos" },
+      { kind: "podcast", canonical: "https://youtu.be/dQw4w9WgXcQ" },
+      { kind: "podcast", canonical: "https://WWW.YouTube.com./x" },
     ]);
-    expect(rows.map((row) => row.error)).toEqual(["unsupported_link", "unsupported_link", "unsupported_link", "unsupported_link", "invalid_url", "blocked_host", "invalid_url"]);
+    expect(rows.map((row) => row.error)).toEqual([
+      "unsupported_link",
+      "unsupported_link",
+      "unsupported_link",
+      "unsupported_link",
+      "invalid_url",
+      "blocked_host",
+      "invalid_url",
+      ...Array<string>(5).fill("unsupported_link"),
+    ]);
     expect(spy).not.toHaveBeenCalled();
   });
 
