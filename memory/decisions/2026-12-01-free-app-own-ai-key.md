@@ -18,6 +18,8 @@ Later the same day the user changed the account rule. Their words: "an account s
 - **Signed out later (or the session ended): data stays on the phone and keeps showing; Settings locks until they sign in again; AI search stops.** Rejected: going back to the starter state.
 - **Wording from task 257 approved:** the section title "Account", "Your account keeps your settings on all your devices." above the sign-in button, and the delete-account confirmation without the subscription sentence.
 
+- **Wording from task 258 approved** ("wording is approved"): "Choose a provider and add your API key below to let AI search."; "AI search sends your interests to Anthropic." (and OpenAI, and "the provider you choose"); the confirmation alert "Send your interests to <Provider>?" with its message; "To use Let AI Search on this iPhone, choose a provider and add your API key below." and "..., add your API key below."; "Choose a provider to add its API key."
+
 This also settles the lead's open question on Google Calendar push: connecting Google needs an account, so push waiting for a session stays as it is. Built by task 260.
 
 The lead's calls (told to the user, not asked):

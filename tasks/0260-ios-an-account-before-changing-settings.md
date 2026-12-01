@@ -1,11 +1,11 @@
 ---
 id: 260
 title: iOS: an account before changing settings: first-open sign-in prompt with Not now, Settings locked without a session (zip free)
-status: todo
-owner: 
+status: in-progress
+owner: implementer-2
 depends_on: [258]
 created: 2026-12-01T15:44:52Z
-updated: 2026-12-01T15:44:52Z
+updated: 2026-12-01T16:26:40Z
 ---
 
 ## Goal
@@ -33,3 +33,4 @@ Follow the section 'Added later on 2026-12-01' of plans/2026-12-01-free-app-own-
 ## Log
 
 - 2026-12-01T15:44:52Z [li] created (todo)
+- 2026-12-01T16:26:40Z [implementer-2] status: todo → in-progress — claimed by implementer-2
