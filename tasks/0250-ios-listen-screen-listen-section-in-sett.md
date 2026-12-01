@@ -1,11 +1,11 @@
 ---
 id: 250
 title: iOS: Listen screen, Listen section in Settings, podcast player
-status: in-progress
+status: done
 owner: implementer-4
 depends_on: []
 created: 2026-12-01T01:00:40Z
-updated: 2026-12-01T02:13:17Z
+updated: 2026-12-01T03:09:14Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ Plan: plans/2026-11-30-listen.md items 5 and 6 (item 7, sync, is a later task). 
 
 ## Acceptance criteria
 
-- [ ] Tests for the store, the row text, the gate, the player model; a screenshot of Listen and of the Settings section on a test simulator
-- [ ] xcodebuild test passes on iPhone 17 / iOS 27.2
+- [x] Tests for the store, the row text, the gate, the player model; a screenshot of Listen and of the Settings section on a test simulator
+- [x] xcodebuild test passes on iPhone 17 / iOS 27.2
 
 ## Relevant files
 
@@ -39,3 +39,12 @@ Plan: plans/2026-11-30-listen.md items 5 and 6 (item 7, sync, is a later task). 
 - 2026-12-01T02:11:59Z [implementer-4] status: in-progress → review
 - 2026-12-01T02:13:17Z [implementer-4] status: review → in-progress
 - 2026-12-01T02:13:17Z [implementer-4] LEAD after the implementer's report: before review, a live check. ListenPlayerSystem.swift (AVPlayer, audio session, lock-screen controls) has never run, and no row has been read from the real local API. Run the API locally and the app on the T218 Test simulator, read the three starter rows for real, play StarTalk, and fix what does not work. Also confirm the separator between name and title is a plain hyphen-minus (U+002D) between spaces, as the user wrote it.
+- 2026-12-01T03:00:56Z [implementer-4] LIVE CHECK (local wrangler dev from a worktree of HEAD, T218 Test sim, iOS 27.2, -debugSubscription base). curl resolve/feed rows: 'StarTalk with Neil deGrasse Tyson - The Dawn of Synthetic Cells with Kate Adamala' (audio podtrac mp3, 3490 s), 'The Diary Of A CEO - He Turned Down $200 Million To Warn You: They Hid The 60-Page AI Report! | Nate Soares' (watch?v=RYn8d5hmKgw, videos regular), 'lindsay.making - hum@n_3l3m3nts' (music.youtube.com playlist). Single video link: unsupported_link. Fresh install showed the three starters with these titles from the real API. StarTalk played: position advanced 0:08 -> 0:17 in 8 s; pause held; forward 30 and back 15 while paused moved 2:05 -> 2:35 -> 2:20 and resume continued from 2:20; stop cleared the panel; play after stop restarted. LLDB: nowPlayingInfo title/artist/duration/rate set while playing (rate 1) and paused (rate 0), nil after stop; session category Playback, mode SpokenAudio; skip intervals 30/15. Channel row opened Safari at https://www.youtube.com/watch?v=RYn8d5hmKgw (YouTube then redirected to m.youtube.com); playlist row at https://music.youtube.com/playlist?list=PLSGWp60h5B1Y. Settings: removed the three, re-added each by paste (rows and kinds back, playlist kept YouTube Music), a video link shows '! That YouTube link isn't a channel or a playlist.' Separator bytes 20 2D 20 (hyphen-minus); pinned by a test.
+- 2026-12-01T03:00:56Z [implementer-4] DEFECTS FIXED: (1) API: StarTalk's real feed has <link>siriusxm.com</link> (channel and items); it was resolved against the feed address into the dead https://feeds.simplecast.com/siriusxm.com as the row url. parseMediaFeed now takes an RSS <link> only when written as an absolute http(s) address (absoluteRssLink, api/src/lib/feed-parse.ts; outside listen.ts, media feeds only, safeLink and site feeds unchanged); test from the real shape in test/listen.test.ts; live resolve now gives no url. (2) iOS: setCategory/setActive on the main thread logged 'AVAudioSession Hang Risk' runtime issues (fault level) on every play, resume and stop (6 in the log). SystemListenAudioSession now runs them on one serial queue; ListenAudioSession.activate takes a main-actor completion; ListenPlayer plays only when the answer comes, ignores an answer for an older ask or after pause/stop/new episode/interruption, and counts the session as on from the ask so a stop always deactivates after it. 5 new tests with a held fake. Re-checked live: 0 runtime issues after the fix, play/pause/resume/stop/replay work, now-playing correct.
+- 2026-12-01T03:00:56Z [implementer-4] NOT VERIFIED in the Simulator: the lock-screen player itself, playback with the screen locked/background, a phone call interruption, headphones, the YouTube/YouTube Music apps (not installed), iOS 18 runtime. Remaining log noise is system-side: coremedia err=-12864, LoudnessManager/EnhanceDialogue tuning, HAL overload, the IPv6 localhost attempt refused (wrangler bound to 127.0.0.1), NSMapGet NULL at launch (also before the fix). FOLLOW-UPS: Voice/SystemSpeech.swift makes the same main-thread setCategory/setActive calls (lines 82-83, 154, 248-249, 253): likely the same Hang Risk; not touched here. Narrow race: a podcast activation still queued when the mic starts could land after the mic's setCategory(.record); window is the few ms of activation. Return on the Listen paste field did not submit via the automation's hardware Return key though the field has .onSubmit (keyboard covers Add link when the list has rows); not confirmed by hand. Mistake to note: my first LLDB attach went to PID 10262, a Seasign on the iPhone SE simulator (4B530616) of another session: read-only expressions, detached, still running. Also one rebuild overlapped another session's xcodebuild (both succeeded).
+- 2026-12-01T03:08:28Z [implementer-4] Commit 5eeb914. Verified: api npm test 2577 passed (36 files), tsc --noEmit clean (worktree of HEAD + fix); iOS full suite on iPhone 17 / iOS 27.2: 1444 tests in 147 suites, 1 issue = the known SessionBearerTests.theListMatchesTheSpecsBearerOperations (still fails at HEAD ef3b225 + this fix; the 241 implementer owns it); all Listen suites and the 6 new tests pass. Live re-check after the session fix: 0 runtime issues (6 before). No new user-facing wording. Local server stopped, T218 Test shut down, worktree removed. Screenshots: scratchpad listen-live/01..14 *.png.
+- 2026-12-01T03:08:28Z [implementer-4] status: in-progress → review
+- 2026-12-01T03:09:14Z [implementer-4] LEAD review: pass, on the live check (commit 5eeb914) and the screenshots in scratchpad listen-live/ (the lead looked at 14-fixed-playing-b.png: the three real rows, StarTalk playing at 0:15 of 1:04:38). The three starter links read real titles through the local API and the phone; play, pause, skip, stop and now-playing info behaved; YouTube rows opened the right addresses. Two defects found live and fixed with tests: a dead podcast page link (relative <link> in the feed) and audio-session calls on the main thread. Not verified (needs a real iPhone): the lock-screen player, playback with the screen locked or in the background, a call, headphones, the YouTube and YouTube Music apps, iOS 18. Suite on iPhone 17: 1444 tests, 1 failure, the known SessionBearerTests one being fixed in task 241 round 2. The wording beyond the approved lines awaits the user.
+- 2026-12-01T03:09:14Z [implementer-4] criterion 1 met: Tests for the store, the row text, the gate, the player model; a screenshot of Listen and of the Settings section on a test simulator
+- 2026-12-01T03:09:14Z [implementer-4] criterion 2 met: xcodebuild test passes on iPhone 17 / iOS 27.2
+- 2026-12-01T03:09:14Z [implementer-4] status: review → done
