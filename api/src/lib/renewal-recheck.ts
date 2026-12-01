@@ -14,9 +14,7 @@
 //   - no row of the account is active now (`isActive`);
 //   - some row "looks lapsed": state "active", no revocation, its expiry has
 //     passed, and Apple has not confirmed it since that expiry, or did but
-//     more than STAMP_MAX_AGE_MS (24 hours) ago (`looksLapsedSinceConfirmed`;
-//     the AI gate in src/lib/ai-gate.ts uses the first half, and its hourly
-//     re-check covers the second).
+//     more than STAMP_MAX_AGE_MS (24 hours) ago (`looksLapsedSinceConfirmed`).
 // Then `refreshFromApple` re-asks Apple for those rows, with the per-account
 // limiter (RATE_LIMIT_APPLE_USER), and records Apple's answer. A renewal
 // becomes an active row and `requireEntitlement` lets the request through; a

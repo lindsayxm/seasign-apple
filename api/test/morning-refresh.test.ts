@@ -306,7 +306,6 @@ describe("never AI, never Apple", () => {
     await account([ACTIVE_BASE], [WORLD]);
     const withSecrets = {
       ...env,
-      ANTHROPIC_API_KEY: "test-only-anthropic-key-225-not-real-0123456789",
       APPSTORE_KEY: "-----BEGIN PRIVATE KEY-----\ntest-only\n-----END PRIVATE KEY-----\n",
       APPSTORE_KEY_ID: "TESTKEY225",
       APPSTORE_ISSUER_ID: "57246542-96fe-1a63-e053-0824d0110225",

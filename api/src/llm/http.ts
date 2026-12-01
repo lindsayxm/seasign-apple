@@ -1,9 +1,7 @@
 import { DiscoverFailure, type Adapter, type ProviderOutput, type SearchQuery } from "./types.ts";
 
-// The one call to Anthropic. Since task 243 the route uses the day whatever
-// the call did, so its failures carry only a code (the flag that said whether
-// Anthropic may have charged, DiscoverFailure.billable, was removed by task
-// 241: nothing read it).
+// The one call to the chosen provider, on the person's own key (task 255).
+// Its failures carry only a fixed code.
 
 /** Time for one provider call, from sending the request to the end of the body. */
 export const PROVIDER_TIMEOUT_MS = 25_000;
@@ -28,8 +26,7 @@ export const providerDeadline = { ms: PROVIDER_TIMEOUT_MS };
  *   call is aborted and the result is `timeout`.
  * - The body is counted while it is read and dropped past the cap.
  * - Every failure is a DiscoverFailure with a fixed code.
- * - Nothing the
- *   provider sent (status text, error message, headers) and nothing of the
+ * - Nothing the provider sent (status text, error message, headers) and nothing of the
  *   key is ever put into an error, a log line or a return value, except the
  *   parsed 2xx body handed to the adapter.
  */

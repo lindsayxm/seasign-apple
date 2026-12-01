@@ -16,7 +16,6 @@ import {
   user,
   verification,
 } from "../src/db/schema.ts";
-import { aiSearchAllowed } from "../src/lib/ai-gate.ts";
 import { refreshFromApple } from "../src/lib/apple-recheck.ts";
 import { TRANSACTION_ID_NOT_FOUND, appStoreConfig } from "../src/lib/appstore.ts";
 import { AI_SUBSCRIPTION_PRODUCT_ID, ENTITLEMENT_UNAVAILABLE, SUBSCRIPTION_REQUIRED, isActive, recordVerifiedSubscription } from "../src/lib/entitlements.ts";
@@ -276,9 +275,6 @@ describe("a row that looks lapsed is re-checked with Apple before sync refuses",
     for (const path of PATHS) expect((await call("GET", path, bearer)).status, path).toBe(403);
     expect(outbound.appleCalls).toHaveLength(asked);
     expect(perUser.keys).toHaveLength(1);
-    // The AI gate does not ask about it either, and refuses it as a lapse (403), not as unknown (503).
-    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: false, refusal: { status: 403, body: SUBSCRIPTION_REQUIRED } });
-    expect(outbound.appleCalls).toHaveLength(asked);
   });
 
   it("stamps on Apple's other explicit answer too: 400 InvalidTransactionIdError (4000006) (task 233)", async () => {
@@ -334,32 +330,17 @@ describe("a row that looks lapsed is re-checked with Apple before sync refuses",
     expect(outbound.appleCalls).toHaveLength(2);
   });
 
-  it("the AI gate asks again about a stamped row once the stamp is an hour old (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const { userId, row } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID, state: "active", expiresAt: Date.now() - 3 * DAY, confirmedAt: Date.now() - 2 * HOUR });
-    const outbound = stubApple((id) => appleAnswer({ originalTransactionId: id, productId: AI_SUBSCRIPTION_PRODUCT_ID, expiresAt: Date.now() + 30 * DAY }));
-    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: true });
-    expect(outbound.appleCalls).toEqual([row!.originalTransactionId]);
-  });
-
-  it("probe: the AI gate's clock behind a stamp made exactly at the expiry is never allowed (503); at the expiry itself the row is stamped and refused 403 (task 233)", async () => {
+  it("probe: at the expiry itself the row is stamped and no longer active (task 233)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const expiry = Date.now() - 10_000;
     const { userId, row } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID, state: "active", expiresAt: expiry, confirmedAt: expiry - 2 * HOUR });
-    const outbound = stubApple(() => appleNotFound());
+    stubApple(() => appleNotFound());
     // The re-check runs with its clock exactly at the expiry: the expiry equals now, so the row grants nothing and is stamped at that instant.
     expect(await refreshFromApple(db(), appStoreConfig(bindings()), userId, expiry, { confirmedBefore: expiry })).toEqual({ outcome: "unavailable" });
     const [stamped] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
     expect(stamped).toEqual({ ...row!, confirmedAt: expiry });
     expect(isActive(stamped!, expiry)).toBe(false);
-    expect(await aiSearchAllowed(bindings(), userId, expiry)).toEqual({ allowed: false, refusal: { status: 403, body: SUBSCRIPTION_REQUIRED } });
-    // A clock 1 ms, 1 s and 60 s behind the stamp: the row reads as active there, but the stamp is not a confirmation within [now - 1 hour, now].
-    const asked = outbound.appleCalls.length;
-    for (const behind of [1, 1000, 60_000]) {
-      expect(await aiSearchAllowed(bindings(), userId, expiry - behind), `${behind} ms behind`).toEqual({ allowed: false, refusal: { status: 503, body: ENTITLEMENT_UNAVAILABLE } });
-    }
-    expect(outbound.appleCalls).toHaveLength(asked);
   });
 
   it("probe: a link racing the Apple call wins; the stamp writes nothing (task 233)", async () => {
@@ -423,28 +404,12 @@ describe("a row that looks lapsed is re-checked with Apple before sync refuses",
     await unchanged();
   });
 
-  it("never stamps an unexpired active row Apple does not know: the AI gate still refuses it as unknown and its confirmation time stays (task 233)", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { userId, row } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID, confirmedAt: Date.now() - 2 * HOUR });
-    const outbound = stubApple(() => appleNotFound());
-    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: false, refusal: { status: 503, body: ENTITLEMENT_UNAVAILABLE } });
-    expect(outbound.appleCalls.length).toBeGreaterThan(0);
-    const [stored] = await db().select().from(entitlements).where(eq(entitlements.userId, userId));
-    expect(stored).toEqual(row);
-  });
-
-  it("a confirmed AI row beside a lapsed-looking row Apple does not know: AI search and sync still pass (task 233)", async () => {
+  it("a confirmed AI row beside a lapsed-looking row Apple does not know: sync still passes (task 233)", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { bearer, userId } = await account({ productId: AI_SUBSCRIPTION_PRODUCT_ID });
-    const dead = await insertRow(userId, lapsedShape());
-    const outbound = stubApple(() => appleNotFound());
-    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: true });
-    expect(outbound.appleCalls).toEqual([dead.originalTransactionId]);
+    await insertRow(userId, lapsedShape());
+    stubApple(() => appleNotFound());
     expect((await call("GET", "/v1/sync/sites", bearer)).status).toBe(200);
-    // Stamped: asked once, not on every AI search.
-    expect(await aiSearchAllowed(bindings(), userId, Date.now())).toEqual({ allowed: true });
-    expect(outbound.appleCalls).toHaveLength(1);
   });
 
   it("asks Apple nothing for an account with an active row beside a lapsed-looking one", async () => {

@@ -9,19 +9,19 @@
 // What goes, in ONE D1 batch (a batch is one SQL transaction: a failed
 // statement rolls the whole batch back,
 // https://developers.cloudflare.com/d1/worker-api/d1-database/#batch):
-//   1. expired AI-use marks are cleared, and a mark is written for each of
-//      the account's subscriptions and each day (today, yesterday) on which
-//      it has an ai_searches row (src/lib/ai-use-marks.ts). They name no
-//      person (keyed hash of the transaction ID and day) and live two days.
-//   2. the calling phone's Google watch channels, when it sends its APNs
+//   1. the calling phone's Google watch channels, when it sends its APNs
 //      device token (a channel row holds no user ID, so only the phone can
 //      name its own; the same thing POST /v1/google/unwatch does).
-//   3. the user row. Its foreign keys cascade to session, account,
+//   2. the user row. Its foreign keys cascade to session, account,
 //      entitlements, ai_searches and the six sync tables, and the account
 //      row goes in the same statement as the user row.
-//   4. each of those tables again by user_id, explicitly, as a backstop in
-//      case foreign keys were ever not enforced. After step 3 they find
+//   3. each of those tables again by user_id, explicitly, as a backstop in
+//      case foreign keys were ever not enforced. After step 2 they find
 //      nothing.
+// (Until task 255 a step before these wrote AI-use marks, so a subscription's
+// daily AI search could not be repeated through a new account. AI search now
+// runs on the person's own key with no daily limit, so nothing is marked;
+// ai_searches rows left from before are still deleted with the account.)
 // The user row goes before any child, so even outside a transaction no
 // point could leave a user row without its account row (task 13's
 // invariant); inside one, a failure anywhere leaves everything as it was
@@ -57,7 +57,6 @@
 // the session is checked.
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { HTTPException } from "hono/http-exception";
-import { markStatements } from "../lib/ai-use-marks.ts";
 import { revokeAppleAccess, signInWithAppleConfig, type RevokeOutcome } from "../lib/apple-revoke.ts";
 import { RATE_LIMITED, retryAfterHeader } from "../lib/rate-limit.ts";
 import { requireSession, type SessionVariables } from "../lib/session.ts";
@@ -74,7 +73,7 @@ const MAX_GOOGLE_TOKEN_LENGTH = 2048;
 /** Entitlement states that can no longer renew; any other (active, grace, billing retry, unknown) may. */
 const CLOSED_STATES = new Set(["expired", "revoked", "upgraded"]);
 
-/** Every table that holds rows keyed by the user's ID, deleted explicitly after the user row (step 4). */
+/** Every table that holds rows keyed by the user's ID, deleted explicitly after the user row (step 3). */
 export const USER_TABLES = [
   "session",
   "account",
@@ -176,10 +175,7 @@ const header = (value: string | undefined) => (typeof value === "string" ? value
 account.openapi(deleteAccount, async (c) => {
   c.header("cache-control", "no-store");
   const userId = c.get("userId");
-  const secret = c.env.BETTER_AUTH_SECRET;
   if (typeof userId !== "string" || userId.length === 0) return c.json(UNAUTHORIZED, 401);
-  // requireSession has already refused without the secret; this is for the type checker.
-  if (typeof secret !== "string") return c.json(DELETION_UNAVAILABLE, 503);
 
   const code = header(c.req.header("x-apple-authorization-code"));
   const usableCode = code.length > 0 && code.length <= MAX_CODE_LENGTH && CODE_PATTERN.test(code) ? code : null;
@@ -202,13 +198,7 @@ account.openapi(deleteAccount, async (c) => {
     sub = ((accountRows!.results as { sub: string }[])[0]?.sub ?? null) || null;
     subscriptions = entitlementRows!.results as { id: string; state: string }[];
 
-    const statements: D1PreparedStatement[] = await markStatements(
-      db,
-      secret,
-      userId,
-      subscriptions.map((row) => row.id),
-      now,
-    );
+    const statements: D1PreparedStatement[] = [];
     const channelIndex = statements.length;
     if (deviceToken) {
       statements.push(db.prepare("SELECT id, resource_id AS resourceId FROM calendar_channels WHERE device_token = ?1").bind(deviceToken));

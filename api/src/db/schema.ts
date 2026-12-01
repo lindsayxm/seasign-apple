@@ -253,7 +253,10 @@ export type Entitlement = typeof entitlements.$inferSelect;
  *   logged, and deleted with the account (cascade). A user's days before
  *   yesterday are deleted when a new day is reserved.
  *
- * Written and read only by src/lib/ai-searches.ts.
+ * No longer written or read since task 255 (AI search runs on the person's
+ * own key, with no daily limit and nothing kept; the code that used it,
+ * src/lib/ai-searches.ts, was deleted). The table stays so that no migration
+ * drops anything; DELETE /v1/account still deletes a person's old rows.
  */
 export const aiSearches = sqliteTable(
   "ai_searches",
@@ -478,6 +481,10 @@ export const syncListenLinks = sqliteTable(
  * guessed from it, and nothing else is stored. Written only in the deletion's
  * batch (src/routes/account.ts); read only by POST /v1/discover before it
  * reserves the day; rows past `expires_at` are cleared by each deletion.
+ *
+ * No longer written or read since task 255 (src/lib/ai-use-marks.ts was
+ * deleted with the daily limit); the morning refresh still clears expired
+ * rows. The table stays so that no migration drops anything.
  */
 export const aiSearchMarks = sqliteTable("ai_search_marks", {
   /** Lowercase hex HMAC-SHA-256 of `<original transaction ID>:<UTC day>`. */

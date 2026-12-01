@@ -29,8 +29,9 @@ setUpWorld();
 // The AI mode and the interests sync between a subscriber's phones (task 244;
 // the user's decision of 2026-11-30) as the settings `aiMode` and
 // `aiInterests`: last writer wins per key, like the other settings; the
-// interests are encrypted at rest and never logged. THE HARD RULE: syncing a
-// mode of ai_search is data only, and POST /v1/discover keeps its own checks.
+// interests are encrypted at rest and never logged. THE HARD RULE (since task
+// 255: Seasign never pays for AI): syncing a mode of ai_search is data only;
+// POST /v1/discover runs only on a key sent in that request.
 
 const T0 = Date.UTC(2026, 10, 1, 12, 0, 0);
 /** Words that must never reach a log line or a stored row in plain text. */
@@ -324,27 +325,38 @@ describe("aiMode and aiInterests go with the account", () => {
 
 // ───────────────────────── THE HARD RULE ─────────────────────────
 
-describe("THE HARD RULE: a synced mode of ai_search never lets AI run", () => {
-  /** POST /v1/discover with the synced interests, a fake Anthropic key in place: only the gate can refuse. */
-  const discover = (bearer: string) =>
+describe("THE HARD RULE (Seasign never pays for AI): a synced mode of ai_search never makes the server call AI", () => {
+  /** POST /v1/discover as a signed-in phone with the synced interests, and no X-LLM-Key: the server has no key of its own to use. */
+  const discover = (bearer: string, provider = "anthropic") =>
     app.request(
       `${BASE}/v1/discover`,
-      { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` }, body: JSON.stringify({ interests: ["tide pools", "new telescopes"] }) },
-      bindings({ ANTHROPIC_API_KEY: "sk-ant-test-244-not-a-real-key" }),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
+        body: JSON.stringify({ provider, interests: ["tide pools", "new telescopes"] }),
+      },
+      bindings(),
     );
+  const INVALID_DISCOVER = { error: "invalid_request", message: "Send an X-LLM-Key header and a JSON body with provider and 1 to 20 interests of 1 to 80 characters" };
 
-  it("a 2.99 (base) account with synced mode ai_search and interests gets 403 ai_plan_required and no call to Anthropic", async () => {
-    const { a, b } = await twoPhones({ productId: SUBSCRIPTION_PRODUCT_ID });
-    // Sync takes the mode from a base account: it is only data.
+  const accounts: [string, Parameters<typeof insertRow>[1]][] = [
+    ["the plan without AI", { productId: SUBSCRIPTION_PRODUCT_ID }],
+    ["the AI plan", { productId: AI_SUBSCRIPTION_PRODUCT_ID }],
+  ];
+  it.each(accounts)("an account on %s with synced mode ai_search and interests, sending no key, gets 400 and no outbound call", async (_name, row) => {
+    const { a, b } = await twoPhones(row);
+    // Sync takes the mode: it is only data.
     expect((await settings(a, { aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: INTERESTS, updatedAt: T0 } })).status).toBe(200);
     expect(((await pullSettings(b)).body.aiMode as { value: string }).value).toBe("ai_search");
     const world = stubApple();
     for (const bearer of [a, b]) {
-      const response = await discover(bearer);
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: "ai_plan_required", message: "AI search is part of the AI plan" });
+      for (const provider of ["anthropic", "openai"]) {
+        const response = await discover(bearer, provider);
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual(INVALID_DISCOVER);
+      }
     }
-    // Any request to Anthropic (or anywhere but Apple) would be recorded here.
+    // Any request to Anthropic, OpenAI (or anywhere) would be recorded here.
     expect(world.problems).toEqual([]);
     expect(world.spy).not.toHaveBeenCalled();
   });
@@ -352,29 +364,25 @@ describe("THE HARD RULE: a synced mode of ai_search never lets AI run", () => {
   const lapsed: [string, Parameters<typeof insertRow>[1]][] = [
     ["expired", { state: "expired", expiresAt: Date.now() - DAY }],
     ["in billing retry", { state: "billing_retry" }],
-    ["in its grace period", { state: "grace_period" }],
     ["revoked", { state: "revoked", revokedAt: Date.now() - DAY }],
     ["refunded", { revokedAt: Date.now() - MINUTE }],
   ];
-  it.each(lapsed)(
-    "an AI-plan account that synced mode ai_search while active and is now %s gets 403 subscription_required, no call to Anthropic, and sync pauses",
-    async (_name, lapse) => {
-      const { a, b, userId } = await twoPhones({ productId: AI_SUBSCRIPTION_PRODUCT_ID });
-      expect((await settings(a, { aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: INTERESTS, updatedAt: T0 } })).status).toBe(200);
-      await db().update(entitlements).set(lapse!).where(eq(entitlements.userId, userId));
-      const world = stubApple();
-      for (const bearer of [a, b]) {
-        const response = await discover(bearer);
-        expect(response.status).toBe(403);
-        expect(await response.json()).toEqual({ error: "subscription_required", message: "This needs an active subscription" });
-      }
-      // Sync pauses too; the stored mode and interests stay, untouched and still encrypted.
-      expect((await call("GET", "/v1/sync/settings", b)).status).toBe(403);
-      const stored = await storedSettings(userId);
-      expect(stored.map((row) => row.key).sort()).toEqual(["aiInterests", "aiMode"]);
-      expect(JSON.stringify(stored)).not.toContain(SECRET_WORD);
-      expect(world.problems).toEqual([]);
-      expect(world.spy).not.toHaveBeenCalled();
-    },
-  );
+  it.each(lapsed)("an account that synced mode ai_search and is now %s, sending no key, gets 400 and no outbound call", async (_name, lapse) => {
+    const { a, b, userId } = await twoPhones({ productId: AI_SUBSCRIPTION_PRODUCT_ID });
+    expect((await settings(a, { aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: INTERESTS, updatedAt: T0 } })).status).toBe(200);
+    await db().update(entitlements).set(lapse!).where(eq(entitlements.userId, userId));
+    const world = stubApple();
+    for (const bearer of [a, b]) {
+      const response = await discover(bearer);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual(INVALID_DISCOVER);
+    }
+    // The stored mode and interests stay, untouched and still encrypted.
+    const stored = await storedSettings(userId);
+    expect(stored.map((row) => row.key).sort()).toEqual(["aiInterests", "aiMode"]);
+    expect(JSON.stringify(stored)).not.toContain(SECRET_WORD);
+    expect(world.problems).toEqual([]);
+    expect(world.spy).not.toHaveBeenCalled();
+  });
 });
+

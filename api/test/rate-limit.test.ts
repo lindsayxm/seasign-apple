@@ -8,6 +8,8 @@ import { startWorker } from "./start-worker.ts";
 
 startWorker();
 
+/** An obviously fake LLM key, for the route that needs one (task 255: the person's own key). */
+const FAKE_KEY = "fake-llm-key-for-tests-0000";
 /** An obviously fake Google access token, for the Google routes. */
 const FAKE_GOOGLE_TOKEN = "ya29.fake-google-token-for-tests";
 /**
@@ -30,8 +32,11 @@ const ROUTES: Record<RateLimitGroup, { path: string; init: () => RequestInit; of
   calendar: { path: "/v1/calendar/events", init: () => json({ links: ["https://calendar.example.com/a.ics"] }) },
   resolve: { path: "/v1/sites/resolve", init: () => json({ url: "https://news.example.com/" }) },
   feed: { path: "/v1/feed", init: () => json({ sites: [{ url: "https://news.example.com/", mode: "links" }] }) },
-  // AI search (task 224): without a session it is answered 401 before Apple or Anthropic is asked.
-  discover: { path: "/v1/discover", init: () => json({ interests: ["tide pools"] }), offline: true, answer: 401 },
+  // AI search on the person's own key (task 255): the key is in X-LLM-Key; no session.
+  discover: {
+    path: "/v1/discover",
+    init: () => json({ provider: "openai", interests: ["tide pools"] }, { "x-llm-key": FAKE_KEY }),
+  },
   google: { path: "/v1/google/events", init: () => json({ calendars: ["primary"] }, { "x-google-token": FAKE_GOOGLE_TOKEN }) },
   // Google's webhook: a sync message is answered 200 at once, with no fetch and no database read.
   notify: { path: "/v1/google/notify", init: () => googleCall(), offline: true },
@@ -58,8 +63,7 @@ const INVALID: Record<RateLimitGroup, { path: string; init: () => RequestInit; s
   calendar: { path: "/v1/calendar/events", init: () => json({ links: [] }) },
   resolve: { path: "/v1/sites/resolve", init: () => json({}) },
   feed: { path: "/v1/feed", init: () => json({ sites: [] }) },
-  // The session is checked first: no bearer token is the 401.
-  discover: { path: "/v1/discover", init: () => json({ interests: [] }), status: 401 },
+  discover: { path: "/v1/discover", init: () => json({ provider: "openai", interests: [] }, { "x-llm-key": FAKE_KEY }) },
   google: { path: "/v1/google/events", init: () => json({ calendars: [] }, { "x-google-token": FAKE_GOOGLE_TOKEN }) },
   // The webhook refuses nothing: whatever arrives is answered 200.
   notify: { path: "/v1/google/notify", init: () => googleCall(), status: 200 },

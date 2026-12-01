@@ -1,60 +1,38 @@
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
-import { drizzle, type DrizzleD1Database } from "drizzle-orm/d1";
 import { HTTPException } from "hono/http-exception";
-import { aiSearchAllowed } from "../lib/ai-gate.ts";
-import { carriedUseToday } from "../lib/ai-use-marks.ts";
-import { keepDailySearch, reserveDailySearch, secondsToNextUtcDay, type KeptSearch } from "../lib/ai-searches.ts";
 import { isTimeZone } from "../lib/calendar.ts";
-import { requireSession, type SessionVariables } from "../lib/session.ts";
 import { isJsonContentType } from "../lib/site-reader.ts";
 import { retryAfterHeader } from "../lib/rate-limit.ts";
 import { collapseSpace } from "../lib/text.ts";
-import { anthropic } from "../llm/anthropic.ts";
 import { callProvider } from "../llm/http.ts";
+import { ADAPTERS } from "../llm/index.ts";
 import { finalItems, holdsKeyRun, keyRuns } from "../llm/results.ts";
-import { DiscoverFailure, type DiscoverErrorCode, type SearchQuery } from "../llm/types.ts";
+import { DISCOVER_ERRORS, DiscoverFailure, PROVIDERS, type Adapter, type DiscoverErrorCode, type ProviderOutput } from "../llm/types.ts";
 
-// AI search on Seasign's own Claude API key (task 224; plan
-// plans/2026-11-27-two-tiers-and-own-ai-key.md). It spends the project's
-// money, so THE HARD RULE (memory/decisions/2026-11-24-subscription-gate-and-
-// ai-lapse-rule.md) is enforced here, and every refusal comes before the
-// day's reservation and before any call to Anthropic:
+// AI search on the person's own key (task 255; plan
+// plans/2026-12-01-free-app-own-ai-key.md). THE HARD RULE: Seasign never pays
+// for AI. The server holds no AI key and reads none from its environment: the
+// only key this route ever uses is the one in the request's X-LLM-Key header,
+// for one call to the chosen provider's fixed host. No session, no D1, no KV:
+// the route needs no account and keeps nothing.
 //
+// Order, every refusal before any outbound call:
 //   1. the per-address limit and the body cap (app.ts);
-//   2. a session (requireSession): 401, or 503 when it cannot be read;
-//   3. the body (400), so a bad request costs no call to Apple;
-//   4. the key, the Worker secret ANTHROPIC_API_KEY: missing or malformed 503;
-//   5. the AI gate (src/lib/ai-gate.ts): active, AI tier, confirmed with
-//      Apple within the hour (re-asked when not): 403 or 503;
-//   6. the day's reservation, one D1 statement (src/lib/ai-searches.ts):
-//      a kept result is answered with no call, a used day is 429;
-//   7. the one call to Anthropic; then the result is kept. Both run under
-//      ctx.waitUntil, so a client that disconnects does not cancel them.
-//      Whatever Anthropic answers, the day stays used: nothing gives it
-//      back (task 243, the user's decision of 2026-11-30), so one account
-//      causes at most one call to Anthropic a UTC day.
+//   2. the header and the body (400 invalid_request, one fixed text);
+//   3. the one call to the provider (src/llm/http.ts), then the items.
 //
-// The key is used only in Anthropic's auth header. It is never logged,
-// stored, cached or echoed: every error answer is one of the fixed bodies
-// below, log lines carry only a code, and an item holding any 8 consecutive
-// characters of it is not returned. The kept result holds the person's
-// interests: it is keyed by the session's user ID only and never logged.
+// The key is never logged, stored, cached or echoed: every error answer is
+// one of the fixed bodies below, log lines carry only the provider and a
+// code, and an item holding any 8 consecutive characters of it is not
+// returned.
 
 const MAX_INTERESTS = 20;
 const MAX_INTEREST_CHARS = 80;
-/** Bounds on the key secret. Anthropic's keys are about 100 characters. */
+/** Bounds on the key header. Real keys are about 50 to 200 characters. */
 export const MIN_KEY_LENGTH = 16;
 export const MAX_KEY_LENGTH = 512;
-/** Printable ASCII without spaces: how Anthropic's keys are written. */
+/** Printable ASCII without spaces: how both providers' keys are written. */
 const KEY_PATTERN = /^[\x21-\x7e]+$/;
-
-/** The key from the Worker secret, or null when it is not set or not shaped like a key. Never logged. */
-export function anthropicKey(env: Partial<CloudflareBindings>): string | null {
-  const key = env.ANTHROPIC_API_KEY;
-  if (typeof key !== "string") return null;
-  const trimmed = key.trim();
-  return trimmed.length >= MIN_KEY_LENGTH && trimmed.length <= MAX_KEY_LENGTH && KEY_PATTERN.test(trimmed) ? trimmed : null;
-}
 
 /**
  * `timezone` is an IANA zone name: `UTC`, or a name in one of the database's
@@ -74,8 +52,22 @@ function cleanInterest(text: string): string | null {
   return length >= 1 && length <= MAX_INTEREST_CHARS ? clean : null;
 }
 
+const DiscoverHeadersSchema = z.object({
+  "x-llm-key": z
+    .string()
+    .min(MIN_KEY_LENGTH)
+    .max(MAX_KEY_LENGTH)
+    .regex(KEY_PATTERN)
+    .openapi({
+      description:
+        "The person's own API key for the chosen provider, from the phone's Keychain. Used for this one call and never stored, logged or echoed. 16 to 512 printable ASCII characters, no spaces. Required: without it nothing is sent anywhere",
+      example: "example-key-not-real-0000",
+    }),
+});
+
 const DiscoverRequestSchema = z
   .object({
+    provider: z.enum(PROVIDERS).openapi({ description: "Whose API the key is for: anthropic or openai" }),
     interests: z
       .array(z.string().max(400).refine((text) => cleanInterest(text) !== null))
       .min(1)
@@ -90,7 +82,7 @@ const DiscoverRequestSchema = z
       .optional()
       .openapi({
         description:
-          "IANA time zone name of the device (`UTC`, or Area/Location such as America/Chicago); sets what \"today\" is in the search. Offsets such as +05:00 and abbreviations such as CST are refused. Defaults to UTC. The daily limit counts UTC days whatever this says",
+          "IANA time zone name of the device (`UTC`, or Area/Location such as America/Chicago); sets what \"today\" is in the search. Offsets such as +05:00 and abbreviations such as CST are refused. Defaults to UTC",
         example: "America/Chicago",
       }),
   })
@@ -100,7 +92,7 @@ const DiscoverItemSchema = z
   .object({
     title: z.string().openapi({ description: "Headline as plain text, at most 300 characters", example: "A new telescope sees first light" }),
     link: z.string().openapi({
-      description: "The page's address as the web search returned it: an absolute https URL",
+      description: "The page's address as the provider's search returned it: an absolute https URL",
       example: "https://news.example.com/science/new-telescope-first-light/",
     }),
     source: z.string().openapi({ description: "Publication or site name, at most 120 characters; the host name when none is given", example: "Example News" }),
@@ -121,35 +113,19 @@ const DiscoverSchema = z
   .object({
     items: z.array(DiscoverItemSchema).openapi({
       description:
-        "Recent publications found by Claude's web search, at most 20, each link once. Only pages the search results or citations include are returned; may be empty",
+        "Recent publications found by the provider's web search, at most 20, each link once. Only pages the provider's own search results or citations include are returned; may be empty",
     }),
+    provider: z.enum(PROVIDERS).openapi({ description: "The provider that was asked" }),
     searchedAt: z.string().openapi({ format: "date-time", description: "When the search was answered, UTC, second precision", example: "2026-11-15T14:00:00Z" }),
-    kept: z.boolean().openapi({
-      description:
-        "True when this is the account's search of the day answered again: one search per account per UTC day, and later requests the same day get its result with no new search. False for a new search",
-    }),
   })
   .openapi("Discover");
 
-const ERROR_CODES = [
-  "invalid_request",
-  "unauthorized",
-  "subscription_required",
-  "ai_plan_required",
-  "rate_limited",
-  "daily_limit_reached",
-  "internal_error",
-  "provider_error",
-  "auth_unavailable",
-  "entitlement_unavailable",
-  "search_unavailable",
-  "timeout",
-] as const;
+const ERROR_CODES = ["invalid_request", ...DISCOVER_ERRORS, "internal_error"] as const;
 
 const DiscoverErrorSchema = z
   .object({
     error: z.enum(ERROR_CODES).openapi({ description: "Machine-readable reason" }),
-    message: z.string().openapi({ description: "Fixed human-readable text for the code; never Anthropic's own words" }),
+    message: z.string().openapi({ description: "Fixed human-readable text for the code; never the provider's own words" }),
   })
   .openapi("DiscoverError");
 
@@ -159,54 +135,49 @@ const postDiscover = createRoute({
   method: "post",
   path: "/v1/discover",
   operationId: "postDiscover",
-  summary: "Recent publications on the user's interests, found by Claude with web search (AI plan only, one search a day)",
+  summary: "Recent publications on the person's interests, found by their own AI provider on their own key",
   description:
-    "Needs a session (`Authorization: Bearer <token>` from sign-in) and an active subscription of the AI plan, which the server checks with Apple at least hourly. One search per account per UTC day: a later request the same day answers that search's result again, marked `kept`, whatever interests it sends",
-  security: [{ bearerAuth: [] }],
-  middleware: [requireSession] as const,
+    "Needs no account. The person's own Anthropic or OpenAI key is sent in X-LLM-Key and used for one call to that provider; Seasign holds no AI key and never makes an AI call without one from the request. Nothing is stored",
   request: {
+    headers: DiscoverHeadersSchema,
     body: { required: true, content: { "application/json": { schema: DiscoverRequestSchema } } },
   },
   responses: {
-    200: { description: "What the search found, new or kept from earlier today", content: { "application/json": { schema: DiscoverSchema } } },
+    200: { description: "What the search found", content: { "application/json": { schema: DiscoverSchema } } },
     400: errorResponse(
-      "invalid_request: a body that is not JSON or not sent as application/json, no interests or more than 20, an interest empty or over 80 characters, or a time zone that is not a known IANA name",
+      "invalid_request: no X-LLM-Key header or one of the wrong shape, a body that is not JSON or not sent as application/json, a provider other than anthropic or openai, no interests or more than 20, an interest empty or over 80 characters, or a time zone that is not a known IANA name. Nothing was sent to any provider",
     ),
-    401: errorResponse("unauthorized: no session, or one that has ended; sign in again"),
-    403: errorResponse(
-      "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). ai_plan_required: the subscription is active but is the plan without AI search",
-    ),
+    401: errorResponse("invalid_key: the provider did not accept the key (not a Seasign sign-in problem)"),
+    402: errorResponse("quota_exceeded: the key's account has no credit or quota left with the provider; retrying will not help until it is topped up"),
     429: {
       ...errorResponse(
-        "rate_limited: too many requests from this network (Retry-After gives the seconds to wait). daily_limit_reached: this account's search of the day has already been used (it is still running, or it failed) and there is no result kept to answer with (Retry-After gives the seconds to the next UTC day)",
+        "rate_limited: too many requests from this network (Retry-After gives the seconds to wait), or the provider is limiting requests for this key (no Retry-After); try again later. The body is the same either way",
       ),
-      headers: retryAfterHeader(true),
+      headers: retryAfterHeader(false),
     },
-    500: errorResponse("internal_error: something went wrong in the API; once the search had started, it counts as the day's search"),
-    502: errorResponse(
-      "provider_error: the search could not be completed (Anthropic failed, refused or answered in a way that could not be read); it counts as the day's search, so the next one is on the next UTC day",
-    ),
-    503: errorResponse(
-      "auth_unavailable: accounts are not set up on this server, or the session could not be read. entitlement_unavailable: the subscription could not be checked (Apple unreachable or not confirming it, the server's App Store keys missing, or a storage error); not a lapse. search_unavailable: AI search is not set up on this server, or the day's search could not be recorded. Nothing was sent to Anthropic. Try again later",
-    ),
-    504: errorResponse("timeout: the search took more than 25 seconds; it counts as the day's search"),
+    500: errorResponse("internal_error: something went wrong in the API"),
+    502: errorResponse("provider_error: the provider failed, refused or answered in a way that could not be read"),
+    504: errorResponse("timeout: the provider took more than 25 seconds"),
   },
 });
 
 const INVALID_REQUEST = {
   error: "invalid_request" as const,
-  message: "Send a JSON body with 1 to 20 interests of 1 to 80 characters",
+  message: "Send an X-LLM-Key header and a JSON body with provider and 1 to 20 interests of 1 to 80 characters",
 };
 
 const INTERNAL_ERROR = { error: "internal_error" as const, message: "Something went wrong" };
-const UNAUTHORIZED = { error: "unauthorized" as const, message: "Sign in again" };
-const SEARCH_UNAVAILABLE = { error: "search_unavailable" as const, message: "AI search is not available right now. Try again later" };
-const DAILY_LIMIT = { error: "daily_limit_reached" as const, message: "Today's AI search has already been used. Try again tomorrow" };
-const PROVIDER_ERROR = { error: "provider_error" as const, message: "The search could not be completed. It counts as today's search; try again tomorrow" };
-const TIMEOUT = { error: "timeout" as const, message: "The search took too long" };
 
-export const discover = new OpenAPIHono<{ Bindings: CloudflareBindings; Variables: SessionVariables }>({
-  // A fixed message: the validator's report could quote the body.
+const FAILURES: Record<DiscoverErrorCode, { status: 401 | 402 | 429 | 502 | 504; message: string }> = {
+  invalid_key: { status: 401, message: "The provider did not accept the API key" },
+  quota_exceeded: { status: 402, message: "The provider says the key's account has no credit or quota left" },
+  rate_limited: { status: 429, message: "The provider is limiting requests for this key; try again later" },
+  provider_error: { status: 502, message: "The provider could not complete the search" },
+  timeout: { status: 504, message: "The provider took too long to answer" },
+};
+
+export const discover = new OpenAPIHono<{ Bindings: CloudflareBindings }>({
+  // A fixed message: the validator's report could quote the body or the key.
   defaultHook: (result, c) => {
     if (!result.success) return c.json(INVALID_REQUEST, 400, { "cache-control": "no-store" });
   },
@@ -227,13 +198,14 @@ const dateIn = (now: number, timeZone: string) =>
 const instantOf = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 discover.openapi(postDiscover, async (c) => {
-  // Every answer of this route is about one account: never cached.
+  // Every answer of this route is about one person's search: never cached.
   c.header("cache-control", "no-store");
   if (!isJsonContentType(c.req.header("content-type"))) return c.json(INVALID_REQUEST, 400);
+  const key = c.req.valid("header")["x-llm-key"];
   const body = c.req.valid("json") as Partial<z.infer<typeof DiscoverRequestSchema>> | undefined;
-  if (!body || !Array.isArray(body.interests)) return c.json(INVALID_REQUEST, 400);
-  const userId = c.get("userId");
-  if (typeof userId !== "string" || userId.length === 0) return c.json(UNAUTHORIZED, 401);
+  if (typeof key !== "string" || !body || typeof body.provider !== "string" || !Array.isArray(body.interests)) return c.json(INVALID_REQUEST, 400);
+  const adapter: Adapter | undefined = Object.hasOwn(ADAPTERS, body.provider) ? ADAPTERS[body.provider] : undefined;
+  if (!adapter) return c.json(INVALID_REQUEST, 400);
 
   // Cleaned, and each one once whatever its case.
   const interests: string[] = [];
@@ -243,105 +215,35 @@ discover.openapi(postDiscover, async (c) => {
     if (!interests.some((known) => known.toLowerCase() === interest.toLowerCase())) interests.push(interest);
   }
 
-  const key = anthropicKey(c.env);
-  if (!key) {
-    console.error("discover: ANTHROPIC_API_KEY is not set");
-    return c.json(SEARCH_UNAVAILABLE, 503);
-  }
+  const query = { interests, today: dateIn(Date.now(), body.timezone ?? "UTC"), timezone: body.timezone };
 
-  // One clock reading for the gate, the day of the limit and the search.
-  const now = Date.now();
-  const query = { interests, today: dateIn(now, body.timezone ?? "UTC"), timezone: body.timezone };
-
-  const gate = await aiSearchAllowed(c.env, userId, now);
-  if (!gate.allowed) return c.json(gate.refusal.body, gate.refusal.status);
-
-  // A subscription whose search of today was used by an account since
-  // deleted keeps today used (task 223, src/lib/ai-use-marks.ts). A read
-  // error refuses, never lets the search through.
-  const carried = await carriedUseToday(c.env.DB, c.env.BETTER_AUTH_SECRET ?? "", userId, now);
-  if (carried === "unavailable") return c.json(SEARCH_UNAVAILABLE, 503);
-  if (carried === "carried") {
-    c.header("Retry-After", String(secondsToNextUtcDay(now)));
-    return c.json(DAILY_LIMIT, 429);
-  }
-
-  const db = drizzle(c.env.DB);
-  const reservation = await reserveDailySearch(db, userId, now);
-  if (reservation.outcome === "unavailable") return c.json(SEARCH_UNAVAILABLE, 503);
-  if (reservation.outcome === "kept") return c.json({ ...reservation.kept, kept: true }, 200);
-  if (reservation.outcome === "used") {
-    c.header("Retry-After", String(secondsToNextUtcDay(now)));
-    return c.json(DAILY_LIMIT, 429);
-  }
-
-  // The day is used from here on, whatever happens next. The call and the
-  // keep run as one task handed to ctx.waitUntil: a client that disconnects
-  // mid-search cancels the handler, but not this task (Workers docs, Limits >
-  // Duration: waitUntil extends execution up to 30 s after a disconnect,
-  // beyond the 25 s deadline of the call), so a search that succeeds is kept
-  // and answered `kept` to the next request. The handler awaits the same
-  // task to answer.
-  const search = runSearch({ db, userId, now, key, query, interests });
+  let output: ProviderOutput;
   try {
-    c.executionCtx.waitUntil(search);
-  } catch {
-    // No execution context (the tests' app.request without one): awaiting below is all there is.
-  }
-  const outcome = await search;
-  if (outcome.kind === "found") return c.json({ ...outcome.result, kept: false }, 200);
-  if (outcome.kind === "bug") return c.json(INTERNAL_ERROR, 500);
-  return outcome.code === "timeout" ? c.json(TIMEOUT, 504) : c.json(PROVIDER_ERROR, 502);
-});
-
-type SearchOutcome = { kind: "found"; result: KeptSearch } | { kind: "failed"; code: DiscoverErrorCode } | { kind: "bug" };
-
-/**
- * The one call to Anthropic for a reservation this request holds, then the
- * keep. A failure leaves the reservation as it is, so the day stays used.
- * Never throws, so the task handed to waitUntil always settles. Log lines
- * are fixed text and a code.
- */
-async function runSearch(job: {
-  db: DrizzleD1Database;
-  userId: string;
-  now: number;
-  key: string;
-  query: SearchQuery;
-  interests: string[];
-}): Promise<SearchOutcome> {
-  const { db, userId, now, key, query, interests } = job;
-  let output;
-  try {
-    output = await callProvider(anthropic, key, query);
+    output = await callProvider(adapter, key, query);
   } catch (error) {
+    // Only the provider and our code: the error's own text is never written anywhere.
     if (!(error instanceof DiscoverFailure)) {
-      // Every Anthropic and network failure is a DiscoverFailure by now, so
-      // this is a bug here. The day stays used, as after any failure.
-      console.error("discover: anthropic unexpected failure");
-      return { kind: "bug" };
+      // Every provider and network failure is a DiscoverFailure by now, so this is a bug here.
+      console.error(`discover: ${adapter.id} unexpected failure`);
+      return c.json(INTERNAL_ERROR, 500);
     }
-    // The day stays used (no give-back since task 243).
     const code: DiscoverErrorCode = error.code;
-    console.warn(`discover: anthropic failed: ${code}`);
-    return { kind: "failed", code };
+    console.warn(`discover: ${adapter.id} failed: ${code}`);
+    const failure = FAILURES[code];
+    return c.json({ error: code, message: failure.message }, failure.status);
   }
 
   try {
     const finishedAt = Date.now();
-    // Anthropic or a page could put the key, or part of it, into the model's
-    // text; an item holding any 8 consecutive characters of it is not
-    // returned (nor kept).
+    // A provider or a page could put the key, or part of it, into the model's
+    // text; an item holding any 8 consecutive characters of it is not returned.
     const runs = keyRuns(key);
     const items = finalItems(output, interests, Math.floor(finishedAt / 1000)).filter(
       (item) => !Object.values(item).some((value) => typeof value === "string" && holdsKeyRun(value, runs)),
     );
-    const result = { items, searchedAt: instantOf(finishedAt) };
-    // A result that could not be kept leaves the day used with nothing to answer later (logged there).
-    await keepDailySearch(db, userId, now, result);
-    return { kind: "found", result };
+    return c.json({ items, provider: adapter.id, searchedAt: instantOf(finishedAt) }, 200);
   } catch {
-    console.error("discover: reading the answer failed unexpectedly");
-    return { kind: "bug" };
+    console.error(`discover: ${adapter.id} reading the answer failed unexpectedly`);
+    return c.json(INTERNAL_ERROR, 500);
   }
-}
+});

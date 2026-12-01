@@ -1,10 +1,12 @@
-// Anthropic responses for the /v1/discover tests, written by hand in the shape
-// Anthropic documents (read 2026-11-15): the web search tool page and the
-// errors page. Anthropic was never called and no key is real. The other three
-// providers were removed with task 224 (AI search runs on Seasign's own Claude
-// key).
+// Provider responses for the /v1/discover tests, written by hand in the shape
+// each provider documents: Anthropic's web search tool page and errors page
+// (read 2026-11-15/16), OpenAI's web search guide, Responses reference and
+// error codes page (read again 2026-12-01, task 255). No provider was called
+// and no key is real. Gemini and Perplexity were removed by task 224 and stay
+// removed.
+import type { ProviderId } from "../src/llm/types.ts";
 
-/** An obviously fake ANTHROPIC_API_KEY, given to the Worker as a binding in the tests. Its tail is checked too. */
+/** An obviously fake key, sent in X-LLM-Key by the tests. Its tail is checked too, since OpenAI quotes the end of a key. */
 export const FAKE_KEY = "fake-llm-key-NOT-REAL-0000-tail9k7q";
 export const KEY_TAIL = "tail9k7q";
 export const KEY_PREFIX = "fake-llm";
@@ -12,12 +14,17 @@ export const KEY_PREFIX = "fake-llm";
 /** Monday 16 November 2026, 15:00 UTC. */
 export const NOW = new Date("2026-11-16T15:00:00Z");
 
-/** The one URL the Worker may send a search to. */
-export const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
+/** The one URL the Worker may send a search to, per provider. */
+export const HOSTS: Record<ProviderId, string> = {
+  anthropic: "https://api.anthropic.com/v1/messages",
+  openai: "https://api.openai.com/v1/responses",
+};
+export const ANTHROPIC_URL = HOSTS.anthropic;
+export const OPENAI_URL = HOSTS.openai;
 
 export type Cite = { url: string; title: string; date?: string };
 
-/** What the web search found, as Anthropic's metadata gives it (`date` is `page_age`). */
+/** What the providers' searches found, as their metadata gives it (`date` is Anthropic's `page_age`; OpenAI gives no date). */
 export const CITES: Cite[] = [
   { url: "https://news.example.com/science/tide-pools-warming", title: "Tide pools are warming faster than expected - Example News", date: "2026-11-14" },
   { url: "https://observatory.example.org/news/first-light/", title: "First light for the new telescope", date: "2026-11-15" },
@@ -149,13 +156,60 @@ export function anthropicBody(text: string, cites: Cite[] = CITES): unknown {
   };
 }
 
+export function openaiBody(text: string, cites: Cite[] = CITES): unknown {
+  return {
+    id: "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b",
+    object: "response",
+    created_at: 1795359600,
+    status: "completed",
+    error: null,
+    incomplete_details: null,
+    model: "gpt-6-luna",
+    output: [
+      { type: "reasoning", id: "rs_01", summary: [] },
+      {
+        type: "web_search_call",
+        id: "ws_67c9fa0502748190b7dd390736892e100be649c1a5ff9609",
+        status: "completed",
+        action: { type: "search", query: "tide pools news this week", sources: cites.map((cite) => ({ type: "url", url: cite.url })) },
+      },
+      {
+        id: "msg_67c9fa077e288190af08fdffda2e34f20be649c1a5ff9609",
+        type: "message",
+        status: "completed",
+        role: "assistant",
+        content: [
+          {
+            type: "output_text",
+            text,
+            annotations: cites.slice(0, 1).map((cite) => ({ type: "url_citation", start_index: 0, end_index: 10, url: cite.url, title: cite.title })),
+          },
+        ],
+      },
+    ],
+    store: false,
+    usage: { input_tokens: 9000, output_tokens: 1200, total_tokens: 10200 },
+  };
+}
+
+/** A successful answer per provider: the model's text, and the pages its search found. */
+export const SUCCESS: Record<ProviderId, (text: string, cites?: Cite[]) => unknown> = {
+  anthropic: anthropicBody,
+  openai: openaiBody,
+};
+
 // ---------------------------------------------------------------------------
-// Error bodies, as Anthropic documents them (read again 2026-11-16; the URLs
-// are in the adapter's classifyError), one quoting the key.
+// Error bodies, as each provider documents them (the URLs are in each
+// adapter's classifyError), some quoting part of the key. Where a page gives
+// the code but no body, the body is the provider's usual envelope with it.
 
-type ErrorCase = { status: number; body: unknown };
+export type ErrorCase = { status: number; body: unknown };
+export type ProviderErrors = { invalidKey: ErrorCase; rateLimited: ErrorCase[]; quota: ErrorCase[]; server: ErrorCase };
 
-export const ERRORS: { invalidKey: ErrorCase; rateLimited: ErrorCase[]; quota: ErrorCase[]; server: ErrorCase } = {
+const openaiError = (code: string | null, type: string | null, message: string) => ({ error: { message, type, param: null, code } });
+
+export const ERRORS: Record<ProviderId, ProviderErrors> = {
+  anthropic: {
     invalidKey: { status: 401, body: { type: "error", error: { type: "authentication_error", message: `invalid x-api-key ${FAKE_KEY}` } } },
     rateLimited: [
       { status: 429, body: { type: "error", error: { type: "rate_limit_error", message: "Number of request tokens has exceeded your per-minute rate limit" } } },
@@ -203,4 +257,23 @@ export const ERRORS: { invalidKey: ErrorCase; rateLimited: ErrorCase[]; quota: E
       },
     ],
     server: { status: 529, body: { type: "error", error: { type: "overloaded_error", message: "Overloaded" } } },
+  },
+  openai: {
+    invalidKey: {
+      status: 401,
+      body: { error: { message: `Incorrect API key provided: fake-llm**********${KEY_TAIL}.`, type: "invalid_request_error", param: null, code: "invalid_api_key" } },
+    },
+    rateLimited: [
+      { status: 429, body: openaiError("rate_limit_exceeded", "requests", "Rate limit reached for requests") },
+      { status: 429, body: openaiError("slow_down", "rate_limit_error", "Your request rate increased too quickly.") },
+    ],
+    quota: [
+      { status: 429, body: openaiError("credit_balance_exhausted", "insufficient_quota", "Your organization has no prepaid credits remaining.") },
+      { status: 429, body: openaiError("organization_spend_limit_exceeded", null, "Your organization reached its enforced spend limit.") },
+      { status: 429, body: openaiError("project_spend_limit_exceeded", null, "Your project reached its enforced spend limit.") },
+      { status: 429, body: openaiError("organization_usage_limit_exceeded", null, "Your organization reached its OpenAI-assigned usage limit.") },
+      { status: 429, body: openaiError("insufficient_quota", "insufficient_quota", "You exceeded your current quota.") },
+    ],
+    server: { status: 503, body: openaiError("server_is_overloaded", "service_unavailable_error", "Model temporarily overloaded") },
+  },
 };

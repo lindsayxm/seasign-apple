@@ -98,7 +98,8 @@ const MAX_CURSOR = 10_000_000;
 const isUsableClock = (now: number) => Number.isInteger(now) && now >= 1.6e12 && now < 1e13;
 
 /**
- * Removes the expired rows of `ai_search_marks` (src/lib/ai-use-marks.ts):
+ * Removes the expired rows of `ai_search_marks` (written by account deletion
+ * until task 255 removed the daily AI limit; nothing writes them now):
  * marks are ignored once `expires_at` is not later than now, but until this
  * run only the next account deletion removed them. One DELETE of anonymous
  * rows (a mark's ID is a keyed hash, its only other column the expiry); the

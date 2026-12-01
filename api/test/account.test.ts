@@ -7,13 +7,10 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { app } from "../src/app.ts";
 import { accountEmail } from "../src/auth.ts";
-import { markId } from "../src/lib/ai-use-marks.ts";
-import { utcDay } from "../src/lib/ai-searches.ts";
 import { appleRevokeDeadline, APPLE_REVOKE_TIMEOUT_MS } from "../src/lib/apple-revoke.ts";
 import { USER_TABLES } from "../src/routes/account.ts";
 import { postSignIn, signInAs } from "./apple-sign-in.ts";
-import { anthropicBody, modelJson } from "./discover-fixtures.ts";
-import { BASE, BUNDLE_ID, bindings, discover, fakeExecutionContext, insertRow, nextTransactionId, resetLimiter, setUpWorld, stubOutbound, type AnthropicReply } from "./discover-world.ts";
+import { BASE, BUNDLE_ID, bindings, fakeExecutionContext, insertRow, nextTransactionId, resetLimiter, setUpWorld } from "./discover-world.ts";
 
 setUpWorld();
 
@@ -25,7 +22,6 @@ const ACCESS = "a-access-token-223-NOT-REAL";
 const GOOGLE_TOKEN = "ya29.fake-google-token-223-NOT-REAL";
 const DEVICE = "aa".repeat(32);
 const OTHER_DEVICE = "bb".repeat(32);
-const SECRET = env.BETTER_AUTH_SECRET as string;
 const DAY = 86_400_000;
 
 let siwaPem = "";
@@ -75,7 +71,7 @@ async function populate(userId: string, device: string, otid = nextTransactionId
   await insertRow(userId, { originalTransactionId: otid });
   await db.batch([
     db.prepare("UPDATE user SET apple_email = ?1 WHERE id = ?2").bind(`${userId.slice(0, 8)}@privaterelay.appleid.com`, userId),
-    db.prepare("INSERT INTO ai_searches (user_id, day, state, result, created_at, updated_at, give_backs) VALUES (?1, ?2, 'done', ?3, ?4, ?4, 0)").bind(userId, utcDay(now), JSON.stringify({ items: [], searchedAt: new Date(now).toISOString() }), now),
+    db.prepare("INSERT INTO ai_searches (user_id, day, state, result, created_at, updated_at, give_backs) VALUES (?1, ?2, 'done', ?3, ?4, ?4, 0)").bind(userId, new Date(now).toISOString().slice(0, 10), JSON.stringify({ items: [], searchedAt: new Date(now).toISOString() }), now),
     db.prepare("INSERT INTO sync_state (user_id, revision) VALUES (?1, 6)").bind(userId),
     db.prepare("INSERT INTO sync_settings (user_id, key, value, updated_at, changed_at) VALUES (?1, 'zip', '\"10001\"', ?2, ?2)").bind(userId, now),
     db.prepare("INSERT INTO sync_calendar_links (user_id, id, updated_at, revision, changed_at, name, url_ciphertext) VALUES (?1, ?2, ?3, 1, ?3, 'Work', 'v1.AAAA')").bind(userId, crypto.randomUUID(), now),
@@ -185,7 +181,7 @@ describe("DELETE /v1/account: what is deleted", () => {
     const second = await signInAs(sub); // a second phone: same user, another session
     expect(second.userId).toBe(first.userId);
     const other = await signInAs(nextSub());
-    const otid = await populate(first.userId, DEVICE);
+    await populate(first.userId, DEVICE);
     await populate(other.userId, OTHER_DEVICE);
 
     const mine = await holdings(first.userId, DEVICE);
@@ -212,18 +208,8 @@ describe("DELETE /v1/account: what is deleted", () => {
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM account WHERE account_id = ?1").bind(sub).first<{ n: number }>()).toEqual({ n: 0 });
     expect(await holdings(other.userId, OTHER_DEVICE)).toEqual(theirsBefore);
 
-    // The only thing written: one mark (one subscription, today's row), naming nobody.
-    const marks = await env.DB.prepare("SELECT id, expires_at AS expiresAt FROM ai_search_marks").all<{ id: string; expiresAt: number }>();
-    expect(marks.results).toHaveLength(marksBefore + 1);
-    const today = utcDay(Date.now());
-    const expected = await markId(SECRET, otid, today);
-    const mark = marks.results.find((row) => row.id === expected);
-    for (const row of marks.results) {
-      expect(row.id).toMatch(/^[0-9a-f]{64}$/);
-      expect(row.id).not.toContain(otid);
-      expect(row.id).not.toContain(first.userId);
-    }
-    expect(mark?.expiresAt).toBe(Date.parse(`${today}T00:00:00Z`) + 2 * DAY);
+    // Nothing is written: since task 255 no AI-use mark is kept (AI search has no daily limit).
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_search_marks").first<{ n: number }>())!.n).toBe(marksBefore);
 
     // Both sessions stop at once: the bearer that deleted and the other phone's.
     for (const bearer of [first.bearer, second.bearer]) {
@@ -351,7 +337,7 @@ describe("DELETE /v1/account: a failure in the middle", () => {
     stubWorld();
     const logs = captureConsole();
 
-    // A real SQL failure inside the batch: the marks and the channel delete have run when the user delete aborts.
+    // A real SQL failure inside the batch: the channel delete has run when the user delete aborts.
     await env.DB.prepare("CREATE TRIGGER t223_abort_user_delete BEFORE DELETE ON user BEGIN SELECT RAISE(ABORT, 'test abort 223'); END").run();
     let response: Response;
     try {
@@ -708,131 +694,5 @@ describe("DELETE /v1/account: Google watch channels", () => {
     const response = await deleteAccount(person.bearer, { "x-device-token": device, "x-google-token": GOOGLE_TOKEN });
     expect(response.status).toBe(200);
     expect((await holdings(person.userId, device)).user).toBe(0);
-  });
-});
-
-describe("delete and relink: the day's AI search is kept (hard rule: no repeat search)", () => {
-  const goodAnswer: AnthropicReply = () => new Response(JSON.stringify(anthropicBody(modelJson())), { status: 200, headers: { "content-type": "application/json" } });
-
-  it("refuses the same subscription's second search of the day on a new account, with no call to Anthropic", async () => {
-    const sub = nextSub();
-    const first = await signInAs(sub);
-    const otid = nextTransactionId();
-    await insertRow(first.userId, { originalTransactionId: otid });
-    // The day's search, run for real.
-    let world = stubOutbound({ anthropic: goodAnswer });
-    expect((await discover(first.bearer)).status).toBe(200);
-    expect(world.anthropicCalls).toHaveLength(1);
-    vi.restoreAllMocks();
-
-    stubWorld();
-    expect((await deleteAccount(first.bearer)).status).toBe(200);
-    vi.restoreAllMocks();
-
-    // The same person signs in again (a new account) and the same subscription is linked to it.
-    const second = await signInAs(sub);
-    expect(second.userId).not.toBe(first.userId);
-    await insertRow(second.userId, { originalTransactionId: otid });
-    world = stubOutbound({ anthropic: goodAnswer });
-    const response = await discover(second.bearer);
-    expect(response.status).toBe(429);
-    expect(await response.json()).toEqual({ error: "daily_limit_reached", message: "Today's AI search has already been used. Try again tomorrow" });
-    expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
-    expect(world.anthropicCalls).toHaveLength(0);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_searches WHERE user_id = ?1").bind(second.userId).first()).toEqual({ n: 0 });
-  });
-
-  it("counts a given-back (released) day too, and leaves other subscriptions and accounts free", async () => {
-    const first = await signInAs(nextSub());
-    const otid = nextTransactionId();
-    await insertRow(first.userId, { originalTransactionId: otid });
-    await env.DB.prepare("INSERT INTO ai_searches (user_id, day, state, result, created_at, updated_at, give_backs) VALUES (?1, ?2, 'released', NULL, ?3, ?3, 1)")
-      .bind(first.userId, utcDay(Date.now()), Date.now())
-      .run();
-    stubWorld();
-    expect((await deleteAccount(first.bearer)).status).toBe(200);
-    vi.restoreAllMocks();
-
-    const relinked = await signInAs(nextSub());
-    await insertRow(relinked.userId, { originalTransactionId: otid });
-    let world = stubOutbound({ anthropic: goodAnswer });
-    expect((await discover(relinked.bearer)).status).toBe(429);
-    expect(world.anthropicCalls).toHaveLength(0);
-    vi.restoreAllMocks();
-
-    // Another subscription is not marked.
-    const fresh = await signInAs(nextSub());
-    await insertRow(fresh.userId);
-    world = stubOutbound({ anthropic: goodAnswer });
-    expect((await discover(fresh.bearer)).status).toBe(200);
-    expect(world.anthropicCalls).toHaveLength(1);
-  });
-
-  it("writes no mark when the deleted account had not searched that day", async () => {
-    const first = await signInAs(nextSub());
-    const otid = nextTransactionId();
-    await insertRow(first.userId, { originalTransactionId: otid });
-    stubWorld();
-    expect((await deleteAccount(first.bearer)).status).toBe(200);
-    vi.restoreAllMocks();
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_search_marks WHERE id = ?1").bind(await markId(SECRET, otid, utcDay(Date.now()))).first()).toEqual({ n: 0 });
-    const relinked = await signInAs(nextSub());
-    await insertRow(relinked.userId, { originalTransactionId: otid });
-    const world = stubOutbound({ anthropic: goodAnswer });
-    expect((await discover(relinked.bearer)).status).toBe(200);
-    expect(world.anthropicCalls).toHaveLength(1);
-  });
-
-  it("ignores an expired mark, and clears expired marks at the next deletion", async () => {
-    const otid = nextTransactionId();
-    const id = await markId(SECRET, otid, utcDay(Date.now()));
-    await env.DB.prepare("INSERT INTO ai_search_marks (id, expires_at) VALUES (?1, ?2)").bind(id, Date.now() - 1).run();
-    const person = await signInAs(nextSub());
-    await insertRow(person.userId, { originalTransactionId: otid });
-    const world = stubOutbound({ anthropic: goodAnswer });
-    expect((await discover(person.bearer)).status).toBe(200);
-    expect(world.anthropicCalls).toHaveLength(1);
-    vi.restoreAllMocks();
-    stubWorld();
-    const someone = await signInAs(nextSub());
-    expect((await deleteAccount(someone.bearer)).status).toBe(200);
-    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ai_search_marks WHERE id = ?1").bind(id).first()).toEqual({ n: 0 });
-  });
-
-  it("refuses the search (503, no call to Anthropic) when the marks cannot be read", async () => {
-    const person = await signInAs(nextSub());
-    await insertRow(person.userId);
-    const real = env.DB;
-    const db = new Proxy(real, {
-      get(target, property) {
-        if (property === "prepare")
-          return (query: string) => {
-            if (/ai_search_marks/.test(query)) throw new Error("D1 down (test)");
-            return target.prepare(query);
-          };
-        const value = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-    const world = stubOutbound({ anthropic: goodAnswer });
-    const logs = captureConsole();
-    const response = await discover(person.bearer, undefined, bindings({ DB: db }));
-    expect(response.status).toBe(503);
-    expect(world.anthropicCalls).toHaveLength(0);
-    expect(logs.text()).toContain("ai-use-marks: could not check for a carried search");
-    expect(logs.text()).not.toContain("D1 down");
-  });
-});
-
-describe("the AI-use mark", () => {
-  it("is keyed: the same transaction and day give another ID under another secret, and the ID is not the plain SHA-256", async () => {
-    const otid = "2000000223000001";
-    const day = "2026-11-27";
-    const a = await markId(SECRET, otid, day);
-    expect(a).toBe(await markId(SECRET, otid, day));
-    expect(a).not.toBe(await markId(`${SECRET}-other`, otid, day));
-    expect(a).not.toBe(await markId(SECRET, otid, "2026-11-28"));
-    const plain = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${otid}:${day}`)))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    expect(a).not.toBe(plain);
   });
 });
