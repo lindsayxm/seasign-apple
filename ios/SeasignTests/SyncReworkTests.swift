@@ -314,7 +314,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     @Test func textIsCleanedOnlyInThePushedCopy() async throws {
         server.clockSource = { [clock] in SyncTime.ms(clock.now) - 2_000 }
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        let typed = "Go\u{200b} outside \u{200e}now"
+        // U+2060, not U+200E: the direction marks are allowed since task 241 item (e).
+        let typed = "Go\u{200b} outside \u{2060}now"
         let id = phone.addItem(typed).id
         let long = String(repeating: "\u{1F30A}", count: 700)
         let longID = phone.addItem(long).id
@@ -335,7 +336,8 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     /// cleaned (it ticks the item): this phone takes the tick and keeps its
     /// text as typed, hidden characters included.
     @Test func aChangeElsewhereToAnotherFieldKeepsTheTextAsTyped() async throws {
-        let typed = "Go\u{200b} outside \u{200e}now"
+        // U+2060, not U+200E: the direction marks are allowed since task 241 item (e).
+        let typed = "Go\u{200b} outside \u{2060}now"
         let mine = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let id = mine.addItem(typed).id
         await mine.sync()
@@ -378,10 +380,12 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(server.live(.savedItems).count == 1)
     }
 
-    /// The guard's two thresholds: more than 3 rows AND more than 20
-    /// percent. Fewer goes as today.
-    @Test(arguments: [(rows: 10, gone: 3, removed: true), (rows: 10, gone: 4, removed: false), (rows: 30, gone: 4, removed: true)])
-    func removalByAbsenceIsGuarded(_ case: (rows: Int, gone: Int, removed: Bool)) async throws {
+    /// Changed by task 241 (the lead's ruling 5): no size guard; the reason
+    /// decides. Deletions dropped by the server's cap answer this phone's
+    /// stored cursor `tombstones_dropped`, so every row deleted elsewhere is
+    /// removed, however many (was removalByAbsenceIsGuarded: 4 of 10 kept).
+    @Test(arguments: [(rows: 10, gone: 3, removed: true), (rows: 10, gone: 4, removed: true), (rows: 30, gone: 4, removed: true), (rows: 10, gone: 10, removed: true)])
+    func removalByAbsenceFollowsTheReasonNotTheSize(_ case: (rows: Int, gone: Int, removed: Bool)) async throws {
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let ids = (0..<`case`.rows).map { phone.addItem("Row \($0)").id }
         await phone.sync()

@@ -205,10 +205,15 @@ enum SyncRekey {
     static let aiOnceName = "sync-247-ai-once"
 
     /// The AI mode and the interests chosen before they synced (no change
-    /// time, not a fresh install's value) take `now` as their change time.
+    /// time, not a fresh install's value) take `SyncTime.starter` + 1 ms as
+    /// their change time (task 241 item (g), from task 247's review): later
+    /// than a fresh phone's defaults, earlier than any real edit made on
+    /// another phone, so an old choice never overwrites a newer one. `now`
+    /// is not used (kept for the caller's shape).
     static func stampChosenAISettings(_ settings: Settings, now: Date) {
-        if settings.aiModeChangedAt == nil, settings.aiModeRaw == AIMode.aiSearch.rawValue { settings.aiModeChangedAt = now }
-        if settings.aiInterestsChangedAt == nil, !(settings.aiInterestsText ?? "").isEmpty { settings.aiInterestsChangedAt = now }
+        let stamp = SyncTime.date(SyncTime.starter + 1)
+        if settings.aiModeChangedAt == nil, settings.aiModeRaw == AIMode.aiSearch.rawValue { settings.aiModeChangedAt = stamp }
+        if settings.aiInterestsChangedAt == nil, !(settings.aiInterestsText ?? "").isEmpty { settings.aiInterestsChangedAt = stamp }
     }
 
     /// A setting chosen before sync (no change time, not a fresh install's

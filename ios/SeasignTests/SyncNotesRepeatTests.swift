@@ -27,8 +27,11 @@ private func savedRow(_ link: String, notes: String, at time: Int, excerpt: Any 
 
 /// A Devanagari conjunct: one character, three UTF-16 units.
 private let conjunct = "\u{0915}\u{094D}\u{0937}"
-/// Over the excerpt cap (1200 units): the row is held by its excerpt.
-private let longExcerpt = String(repeating: conjunct, count: 450)
+/// Over the category cap (200 units): the row is held by its category (an
+/// AI-found article's category is its interest, up to 80 characters). Was
+/// an excerpt over its cap, which task 241 item (c) trims in the pushed
+/// copy instead of holding the row.
+private let longCategory = String(repeating: conjunct, count: 80)
 /// Over the notes cap (4000 units).
 private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
 
@@ -40,10 +43,14 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
 
     private func serverNotes() -> String { (server.live(.savedItems).values.first?.values["notes"] as? String) ?? "<none>" }
 
-    private func phoneWithMine(_ link: String, excerpt: String?) throws -> (SyncTestPhone, SavedModel) {
+    private func phoneWithMine(_ link: String, held: Bool) throws -> (SyncTestPhone, SavedModel) {
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let saved = phone.saved
-        saved.save(reading(link, excerpt: excerpt))
+        saved.save(reading(link))
+        if held {
+            try #require(phone.savedItems().first).category = longCategory
+            try phone.context.save()
+        }
         let id = try #require(saved.entries.first).id
         saved.editNotes("Mine", for: id)
         #expect(saved.flushNotes())
@@ -58,7 +65,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// remote edit replaces the one merged before; idle cycles add nothing.
     @Test func aHeldRowTakesEachOlderRemoteEditInPlaceOfTheLast() async throws {
         let link = "https://news.example.com/r5-growth-older"
-        let (phone, _) = try phoneWithMine(link, excerpt: longExcerpt)
+        let (phone, _) = try phoneWithMine(link, held: true)
         let localTime = ms(try #require(phone.savedItems().first).updatedAt)
         for k in 1...4 {
             server.write(.savedItems, savedRow(link, notes: "Theirs v\(k)", at: localTime - 60_000 + k * 1000, excerpt: "Short"))
@@ -84,7 +91,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// reach the server; once synced, last writer wins.
     @Test func aRowWhosePushesFailTakesEachNewerRemoteEditInPlaceOfTheLast() async throws {
         let link = "https://news.example.com/r5-growth-503"
-        let (phone, _) = try phoneWithMine(link, excerpt: nil)
+        let (phone, _) = try phoneWithMine(link, held: false)
         for k in 1...4 {
             clock.advance(3600)
             server.write(.savedItems, savedRow(link, notes: "Theirs v\(k)", at: ms(clock.now)))
@@ -112,7 +119,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// The echo of this phone's own push is not merged back.
     @Test func aTrimAfterALostAnswerStaysATrim() async throws {
         let link = "https://news.example.com/r5-lost-answer"
-        let (phone, saved) = try phoneWithMine(link, excerpt: nil)
+        let (phone, saved) = try phoneWithMine(link, held: false)
         clock.advance(120)
         server.write(.savedItems, savedRow(link, notes: "Theirs", at: ms(clock.now)))
         server.loseAnswerNext(path: SyncFakeServer.path(.savedItems))
@@ -226,7 +233,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// text is appended once; idle cycles add nothing.
     @Test func aBlockEditedOfflineIsKeptAndTheNextEditAppended() async throws {
         let link = "https://news.example.com/t242-edited-block"
-        let (phone, saved) = try phoneWithMine(link, excerpt: longExcerpt)
+        let (phone, saved) = try phoneWithMine(link, held: true)
         #expect(phone.engine.forget(.signedIn(account: "user-a")))
         let localTime = ms(try #require(phone.savedItems().first).updatedAt)
         server.write(.savedItems, savedRow(link, notes: "Theirs v1", at: localTime - 60_000, excerpt: "Short"))
@@ -256,7 +263,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// marks, so the latest remote version still replaces the last.
     @Test func aSameAccountSignInMidwayKeepsWhatWasJoined() async throws {
         let link = "https://news.example.com/t242-503-signin"
-        let (phone, _) = try phoneWithMine(link, excerpt: nil)
+        let (phone, _) = try phoneWithMine(link, held: false)
         #expect(phone.engine.forget(.signedIn(account: "user-a")))
         for k in 1...3 {
             clock.advance(3600)
@@ -279,7 +286,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// nothing of account A's server is taken for B's.
     @Test func aSignInToAnotherAccountForgetsWhatWasJoined() async throws {
         let link = "https://news.example.com/t242-other-account"
-        let (phone, _) = try phoneWithMine(link, excerpt: nil)
+        let (phone, _) = try phoneWithMine(link, held: false)
         #expect(phone.engine.forget(.signedIn(account: "user-a")))
         clock.advance(3600)
         server.write(.savedItems, savedRow(link, notes: "Theirs A", at: ms(clock.now)))
@@ -306,7 +313,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// text for the echo).
     @Test func anEchoLaterThanTheSendIsMergedAsAnotherPhonesText() async throws {
         let link = "https://news.example.com/t242-echo-later"
-        let (phone, saved) = try phoneWithMine(link, excerpt: nil)
+        let (phone, saved) = try phoneWithMine(link, held: false)
         clock.advance(120)
         server.write(.savedItems, savedRow(link, notes: "Theirs", at: ms(clock.now)))
         server.loseAnswerNext(path: SyncFakeServer.path(.savedItems))
@@ -333,7 +340,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// the trim goes up: the trim is not lost, the remote text is added.
     @Test func aTrimAfterALostAnswerMeetsARealRemoteEdit() async throws {
         let link = "https://news.example.com/t242-trim-then-remote"
-        let (phone, saved) = try phoneWithMine(link, excerpt: nil)
+        let (phone, saved) = try phoneWithMine(link, held: false)
         clock.advance(120)
         server.write(.savedItems, savedRow(link, notes: "Theirs", at: ms(clock.now)))
         server.loseAnswerNext(path: SyncFakeServer.path(.savedItems))
@@ -357,7 +364,7 @@ private func count(_ needle: String, in hay: String) -> Int { hay.components(sep
     /// remote text, never replaced by it.
     @Test func aTrimWhosePushFailsAfterTheEchoMeetsANewerRemoteEdit() async throws {
         let link = "https://news.example.com/t242-echo-then-503"
-        let (phone, saved) = try phoneWithMine(link, excerpt: nil)
+        let (phone, saved) = try phoneWithMine(link, held: false)
         clock.advance(120)
         server.write(.savedItems, savedRow(link, notes: "Theirs", at: ms(clock.now)))
         server.loseAnswerNext(path: SyncFakeServer.path(.savedItems))

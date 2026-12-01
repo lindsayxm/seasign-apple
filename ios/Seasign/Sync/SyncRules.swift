@@ -116,13 +116,18 @@ enum SyncCaps {
 /// 2. U+200C and U+200D are allowed directly after a letter or a mark, or
 ///    directly between two characters that are neither Cc, Cf, Cs, Z nor
 ///    JavaScript white space, each joiner judged by the text as it is;
-/// 3. tab, line feed and carriage return are allowed;
+/// 3. tab, line feed and carriage return are allowed, and so are the
+///    direction marks LRM, RLM and ALM (U+200E, U+200F, U+061C; task 235,
+///    `api/src/lib/hidden-characters.ts`, in text fields, never addresses),
+///    which still count as format characters beside a joiner (rule 2);
 /// 4. anything else in Cc, Cf, Cs, Zl or Zp is refused.
 ///
 /// Swift strings hold no lone surrogates, so Cs never occurs here.
 enum SyncText {
     private static let joiners: Set<UInt32> = [0x200C, 0x200D]
     private static let kept: Set<UInt32> = [0x09, 0x0A, 0x0D]
+    /// LRM, RLM, ALM (task 241 item (e), the vectors of task 235).
+    private static let directionMarks: Set<UInt32> = [0x200E, 0x200F, 0x061C]
     /// JavaScript's `\s` beyond the Z category and the C0 controls.
     private static let jsSpace: Set<UInt32> = [
         0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF,
@@ -199,7 +204,7 @@ enum SyncText {
                 bad.insert(entry.index)
                 continue
             }
-            if kept.contains(value) { continue }
+            if kept.contains(value) || directionMarks.contains(value) { continue }
             if isHidden(entry.scalar) { bad.insert(entry.index) }
         }
         return bad

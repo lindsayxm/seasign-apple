@@ -158,10 +158,11 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
     @Test func aFreshPhonesDefaultsNeverWin() async throws {
         let fresh = try AIPhone(server: server, clock: clock)
         await fresh.sync()
-        // A fresh install pushes its defaults at the starter time.
+        // A fresh install pushes its defaults at the starter time, except
+        // empty interests, which it never pushes (task 241 item (h); was
+        // "" at the starter time).
         #expect(serverValue("aiMode") == "my_list")
-        #expect(serverValue("aiInterests") == "")
-        #expect(server.setting("aiInterests")?.updatedAt == SyncTime.starter)
+        #expect(serverValue("aiInterests") == nil)
 
         let chosen = try AIPhone(server: server, clock: clock, confirmed: true)
         chosen.ai.setInterests("tide pools")
@@ -296,10 +297,13 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         // The 503 was for the interests: the zip and the list item went.
         #expect(serverValue("zip") == "10001")
         #expect(server.live(.listItems).values.contains { $0.values["title"] as? String == "Buy milk" })
-        #expect(serverValue("aiInterests") == "")
-        // Still waiting, and the engine backs off.
-        #expect(phone.phone.engine.hasLocalChanges())
-        #expect(phone.phone.engine.retryAt != nil)
+        // The fresh phone's empty interests at the starter time were never
+        // pushed (task 241 item (h)).
+        #expect(serverValue("aiInterests") == nil)
+        // Still waiting, on their own wait: the engine does not back off
+        // the rest (task 241 item (h); was retryAt != nil).
+        #expect(phone.phone.engine.interestsRetryAt != nil)
+        #expect(phone.phone.engine.retryAt == nil)
         #expect(phone.settings.aiInterestsText == "tide pools")
 
         server.interestsKeyMissing = false
@@ -307,6 +311,90 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         await phone.sync()
         #expect(serverValue("aiInterests") == "tide pools")
         #expect(!phone.phone.engine.hasLocalChanges())
+    }
+
+    /// Task 241 item (h), the review's probe rvKeyMissingThrottlesAllSyncForAFreshPhone:
+    /// a fresh phone (empty interests at the starter time) and a server
+    /// with no key for them. The empty interests are never pushed, nothing
+    /// backs off, and a list item goes at once.
+    @Test func aFreshPhoneWithTheInterestsKeyMissingSendsTheRestAtOnce() async throws {
+        server.interestsKeyMissing = true
+        let phone = try AIPhone(server: server, clock: clock)
+        await phone.sync()
+        #expect(phone.phone.engine.retryAt == nil)
+        _ = phone.phone.addItem("Buy milk")
+        await phone.sync()
+        #expect(server.live(.listItems).values.contains { $0.values["title"] as? String == "Buy milk" })
+        #expect(pushedSettings().allSatisfy { $0["aiInterests"] == nil })
+        #expect(!phone.phone.engine.hasLocalChanges())
+    }
+
+    /// Item (h): interests the server cannot store wait on their own,
+    /// doubling, and hold nothing else back; once the key is back they go.
+    @Test func interestsTheServerCannotStoreWaitAloneAndHoldNothingBack() async throws {
+        let phone = try AIPhone(server: server, clock: clock)
+        await phone.sync()
+        server.interestsKeyMissing = true
+        clock.advance(60)
+        phone.ai.setInterests("tide pools")
+        await phone.sync()
+        #expect(phone.phone.engine.retryAt == nil)
+        #expect(phone.phone.engine.interestsRetryAt != nil)
+        _ = phone.phone.addItem("Buy milk")
+        await phone.sync()
+        #expect(server.live(.listItems).values.contains { $0.values["title"] as? String == "Buy milk" })
+        server.clearRequests()
+        for _ in 0..<10 {
+            clock.advance(120)
+            await phone.sync()
+        }
+        let tries = pushedSettings().filter { $0["aiInterests"] != nil }.count
+        #expect(tries >= 1 && tries <= 6, "tries: \(tries)")
+        #expect(phone.phone.engine.retryAt == nil)
+        server.interestsKeyMissing = false
+        clock.advance(3600)
+        await phone.sync()
+        #expect(serverValue("aiInterests") == "tide pools")
+        #expect(phone.phone.engine.interestsRetryAt == nil)
+        #expect(!phone.phone.engine.hasLocalChanges())
+    }
+
+    /// Item (g), the review's probe rvUpgradeOrderStaleStoreAfterANewerEdit:
+    /// a store from before 247 with interests chosen long ago, opened after
+    /// another phone set newer ones. The stamp (starter + 1 ms) beats a
+    /// fresh phone's defaults but never that real edit.
+    @Test func aChoiceStampedAtTheUpgradeNeverBeatsANewerEditElsewhere() async throws {
+        let a = try AIPhone(server: server, clock: clock, confirmed: true)
+        a.ai.setInterests("comets")
+        await a.sync()
+        #expect(serverValue("aiInterests") == "comets")
+        let files = try TemporaryStore()
+        defer { files.remove() }
+        do {
+            let user: [any PersistentModel.Type] = SeasignSchema.userModels.map {
+                ObjectIdentifier($0) == ObjectIdentifier(Settings.self) ? Task247BeforeSchema.Settings.self : $0
+            }
+            let old = try ModelContainer(
+                for: Schema(user + SeasignSchema.cacheModels),
+                configurations: [
+                    ModelConfiguration("user", schema: Schema(user), url: files.files.user),
+                    ModelConfiguration("cache", schema: Schema(SeasignSchema.cacheModels), url: files.files.cache),
+                ]
+            )
+            let context = ModelContext(old)
+            let settings = Task247BeforeSchema.Settings(zip: "10001")
+            settings.aiInterestsText = "tide pools (old)"
+            context.insert(settings)
+            context.insert(StoreMigration(name: SyncRekey.onceName, doneAt: clock.now))
+            try context.save()
+        }
+        clock.advance(3600)
+        let opened = try StarterContent.open(files.files, now: clock.now)
+        let b = try SyncTestPhone(server: server, clock: clock, seeded: false, store: opened.container)
+        await b.sync()
+        await a.sync()
+        #expect(serverValue("aiInterests") == "comets", "the stale pre-247 text overwrote the newer edit")
+        #expect(b.settings().aiInterestsText == "comets")
     }
 
     /// A 400 to a push carrying the interests: the rest goes again without
@@ -549,15 +637,17 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
             let settings = try #require(try ModelContext(opened.container).fetch(FetchDescriptor<Settings>()).first)
             #expect(settings.zip == "10001" && settings.zipChangedAt == then)
             #expect(settings.aiModeRaw == "ai_search" && settings.aiInterestsText == "tide pools" && settings.aiSharingConfirmed == true)
-            #expect(settings.aiModeChangedAt == now)
-            #expect(settings.aiInterestsChangedAt == now)
+            // Task 241 item (g): starter + 1 ms (was `now`), so a fresh
+            // phone's defaults lose but a real edit elsewhere wins.
+            #expect(settings.aiModeChangedAt == SyncTime.date(SyncTime.starter + 1))
+            #expect(settings.aiInterestsChangedAt == SyncTime.date(SyncTime.starter + 1))
         }
         // Once: a later launch stamps nothing again.
         let reopened = try StarterContent.open(files.files, now: now.addingTimeInterval(3600))
         let context = ModelContext(reopened.container)
         let settings = try #require(try context.fetch(FetchDescriptor<Settings>()).first)
-        #expect(settings.aiModeChangedAt == now)
-        #expect(settings.aiInterestsChangedAt == now)
+        #expect(settings.aiModeChangedAt == SyncTime.date(SyncTime.starter + 1))
+        #expect(settings.aiInterestsChangedAt == SyncTime.date(SyncTime.starter + 1))
         #expect(try context.fetch(FetchDescriptor<StoreMigration>()).map(\.name).sorted() == [SyncRekey.onceName, SyncRekey.aiOnceName].sorted())
 
         // A fresh phone's defaults pushed first do not win over them.

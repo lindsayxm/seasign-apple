@@ -32,6 +32,22 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
 /// 450 characters, 1350 UTF-16 units: over the excerpt cap (1200 units),
 /// though the feed's clipping (600 characters) lets it through.
 private let longExcerpt = String(repeating: conjunct, count: 450)
+/// 80 characters, 240 UTF-16 units: over the category cap (200 units). An
+/// AI-found article's category is its interest, up to 80 characters
+/// (`InterestList.maxLength`). Since task 241 item (c) an excerpt over its
+/// cap is trimmed in the pushed copy and no longer holds a row, so the tests
+/// below that need a row held for a field other than its notes hold it by
+/// this category (their names still say "excerpt": the case is the same).
+private let longCategory = String(repeating: conjunct, count: 80)
+
+/// Saves the article and makes it unsendable by its category alone.
+@MainActor private func saveHeldByCategory(_ phone: SyncTestPhone, _ link: String) throws {
+    phone.saved.save(reading(link))
+    let row = try #require(phone.savedItems().first { $0.link == link })
+    row.category = longCategory
+    try phone.context.save()
+}
+
 /// Over the notes cap (4000 units).
 private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
 
@@ -47,6 +63,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
 
     @Test func theLongExcerptIsOverItsCap() {
         #expect(longExcerpt.count == 450 && longExcerpt.utf16.count > SyncCaps.savedExcerpt)
+        #expect(longCategory.count == 80 && longCategory.utf16.count > SyncCaps.savedCategory)
         #expect(longNote.utf16.count > SyncCaps.savedNotes)
     }
 
@@ -56,7 +73,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
     @Test func anExcerptOverItsCapNeverReplacesANewerServerCopysNotes() async throws {
         let link = "https://news.example.com/long-excerpt-newer"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        phone.saved.save(reading(link, excerpt: longExcerpt))
+        try saveHeldByCategory(phone, link)
         clock.advance(120)
         server.write(.savedItems, savedRow(link, notes: "Other phone's notes", at: ms(clock.now), excerpt: "Short"))
         await phone.sync()
@@ -70,7 +87,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
     @Test func anExcerptOverItsCapMergesNotesWithANewerServerCopy() async throws {
         let link = "https://news.example.com/long-excerpt-newer-2"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        phone.saved.save(reading(link, excerpt: longExcerpt))
+        try saveHeldByCategory(phone, link)
         let saved = phone.saved
         let id = try #require(saved.entries.first).id
         saved.editNotes("Mine", for: id)
@@ -91,7 +108,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
     @Test func aRowHeldByItsExcerptTakesALaterServerCopysNotes() async throws {
         let link = "https://news.example.com/long-excerpt-held"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        phone.saved.save(reading(link, excerpt: longExcerpt))
+        try saveHeldByCategory(phone, link)
         await phone.sync()
         #expect(phone.engine.heldTooLong[.savedItems] == 1, "premise: held by its excerpt")
         clock.advance(120)
@@ -108,7 +125,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
     @Test func anExcerptOverItsCapKeepsAnOlderServerCopysNotes() async throws {
         let link = "https://news.example.com/long-excerpt-older"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        phone.saved.save(reading(link, excerpt: longExcerpt))
+        try saveHeldByCategory(phone, link)
         let saved = phone.saved
         let id = try #require(saved.entries.first).id
         saved.editNotes("Mine", for: id)
@@ -128,7 +145,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
     @Test func anExcerptOverItsCapKeepsItsNotesThroughALaterRemoteEdit() async throws {
         let link = "https://news.example.com/long-excerpt-older-then-newer"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        phone.saved.save(reading(link, excerpt: longExcerpt))
+        try saveHeldByCategory(phone, link)
         let saved = phone.saved
         let id = try #require(saved.entries.first).id
         saved.editNotes("Mine", for: id)
@@ -182,7 +199,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
     @Test func anExcerptAndANoteOverTheirCapsKeepTheNoteAndSendNothing() async throws {
         let link = "https://news.example.com/both-long"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        phone.saved.save(reading(link, excerpt: longExcerpt))
+        try saveHeldByCategory(phone, link)
         let row = try #require(phone.savedItems().first)
         row.notes = longNote
         row.updatedAt = clock.now
@@ -195,7 +212,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
         #expect(server.pushes(SyncFakeServer.path(.savedItems)).isEmpty, "the held row was pushed")
         #expect(serverNotes() == "Theirs", "server notes now: \(String(describing: serverNotes()))")
         #expect(phone.savedItems().first?.notes == longNote)
-        #expect(phone.savedItems().first?.excerpt == "Short", "the other fields follow the merge rule")
+        #expect(phone.savedItems().first?.category == "Sci", "the other fields follow the merge rule")
         #expect(phone.engine.heldTooLong[.savedItems] == 1)
     }
 
@@ -214,7 +231,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
         server.write(.savedItems, savedRow(link, notes: "Theirs", at: ms(clock.now), excerpt: "Short"))
         clock.advance(60)
         let row = try #require(phone.savedItems().first)
-        row.excerpt = longExcerpt
+        row.category = longCategory
         row.notes = "Mine"
         row.updatedAt = clock.now
         try phone.context.save()
@@ -238,7 +255,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
         await phone.sync()
         clock.advance(60)
         let row = try #require(phone.savedItems().first)
-        row.excerpt = longExcerpt
+        row.category = longCategory
         row.notes = "Mine"
         row.updatedAt = clock.now
         try phone.context.save()

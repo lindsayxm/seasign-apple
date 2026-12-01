@@ -22,7 +22,15 @@ import OpenAPIRuntime
 ///   server's clock, a deletion wins a tie, a live row of equal time keeps
 ///   what is stored; a deletion of an unknown ID is stored;
 /// - one revision counter per account, bumped per pushed row, pages by
-///   revision, the cursor `<revision>.<floor>`, `reset`;
+///   revision, the cursor `<revision>.<floor>.<epoch>` (always three parts,
+///   an empty collection's too; "0" alone is the start, never checked, and
+///   is answered only on a reset; two-part and bare cursors read as epoch
+///   0), `reset` with `resetReason` exactly as `resetReasonFor` decides
+///   (task 241);
+/// - the sync epoch, one for the whole database: `snapshot()` and
+///   `restore(to:)` model a D1 Time Travel restore (everything rolls back,
+///   the epoch included) and `runbookStep()` the restore runbook's epoch
+///   bump (`max(now, stored + 1)`);
 /// - the live-row limits (`limit_reached`), tombstones capped at the limit
 ///   and at 90 days with the floor raised to the highest dropped revision;
 /// - settings merged per key by time; since task 247 also `aiMode` (exactly
@@ -32,8 +40,7 @@ import OpenAPIRuntime
 ///   names them in `unreadable`, and a push carrying them is a 503 storing
 ///   nothing (task 241's contract);
 /// - every pull page carries `resetReason` and `epoch`, and the settings pull
-///   `epoch` (task 241's fields; the epoch is fixed, `epoch`, and the cursor
-///   keeps its old form: the phone treats both as opaque).
+///   `epoch` (task 241).
 ///
 /// WHERE IT MAY DIFFER FROM THE REAL SERVER. The hidden-character rule is
 /// the app's own Swift port (`SyncText.isClean`), pinned separately against
@@ -104,12 +111,13 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         set { lock.withLock { noInterestsKey = newValue } }
     }
     private var noInterestsKey = false
-    /// The sync epoch every answer carries.
+    /// The sync epoch every answer carries (decimal; "0" before any runbook
+    /// step).
     var epoch: String {
-        get { lock.withLock { epochValue } }
-        set { lock.withLock { epochValue = newValue } }
+        get { lock.withLock { String(epochValue) } }
+        set { lock.withLock { epochValue = Int(newValue) ?? 0 } }
     }
-    private var epochValue = "0"
+    private var epochValue = 0
     /// Nil: the network is down for every request (no answer at all).
     var reachable: Bool {
         get { lock.withLock { isReachable } }
@@ -172,6 +180,54 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         set { lock.withLock { endless = newValue } }
     }
     private var endless = false
+
+    /// Everything the database holds for the account, and the epoch: what a
+    /// D1 Time Travel restore rolls back to.
+    struct Snapshot {
+        fileprivate var rows: [String: [String: Stored]]
+        fileprivate var settings: [String: (value: Any, updatedAt: Int)]
+        fileprivate var revision: Int
+        fileprivate var floors: [String: Int]
+        fileprivate var epoch: Int
+    }
+
+    func snapshot() -> Snapshot {
+        lock.withLock { Snapshot(rows: rows, settings: settings, revision: revision, floors: floors, epoch: epochValue) }
+    }
+
+    /// A restore to `point`: rows, settings, the counter, the floors AND the
+    /// epoch roll back (the epoch lives in the database too).
+    func restore(to point: Snapshot) {
+        lock.withLock {
+            rows = point.rows
+            settings = point.settings
+            revision = point.revision
+            floors = point.floors
+            epochValue = point.epoch
+        }
+    }
+
+    /// The runbook's step after a restore (`scripts/sync-epoch-bump.sql`):
+    /// the epoch becomes `max(now, stored + 1)`, unlike any given out before.
+    func runbookStep() {
+        lock.withLock { epochValue = max(clock, epochValue + 1) }
+    }
+
+    /// Every tombstone dropped now, as 90 days passing would, the floors
+    /// raised to the highest revision dropped.
+    func dropTombstones() {
+        lock.withLock {
+            for (path, table) in rows {
+                let doomed = table.filter { $0.value.deleted }
+                guard let highest = doomed.map(\.value.revision).max() else { continue }
+                floors[path] = max(floors[path] ?? 0, highest)
+                rows[path] = table.filter { !$0.value.deleted }
+            }
+        }
+    }
+
+    /// The table's floor (for tests).
+    func floor(_ table: SyncTable) -> Int { lock.withLock { floors[Self.path(table)] ?? 0 } }
 
     /// Another account: nothing stored.
     func wipeAccount() {
@@ -455,17 +511,29 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             if kv.count == 2 { params[kv[0]] = kv[1] }
         }
         let text = params["cursor"] ?? "0"
-        guard let match = text.wholeMatch(of: /(0|[1-9]\d{0,14})(?:\.(0|[1-9]\d{0,14}))?/),
+        // `parseCursor` (sync-store.ts): at most three parts of 1 to 16
+        // digits, no leading zero, at most 50 characters.
+        guard text.count <= 50,
+              let match = text.wholeMatch(of: /(0|[1-9]\d{0,15})(?:\.(0|[1-9]\d{0,15})(?:\.(0|[1-9]\d{0,15}))?)?/),
               let cursorRevision = Int(match.1)
         else { return (400, error("invalid_request"), nil) }
         let cursorFloor = match.2.flatMap { Int($0) } ?? 0
+        let cursorEpoch = match.3.flatMap { Int($0) } ?? 0
         let asked = Int(params["limit"] ?? "100") ?? 100
         guard (1...200).contains(asked) else { return (400, error("invalid_request"), nil) }
         let limit = min(asked, pageCap ?? asked)
         let floor = floors[path] ?? 0
-        if cursorRevision > revision || (cursorRevision != 0 && cursorRevision < floor && cursorFloor != floor) {
-            let reason = cursorRevision > revision ? "restored" : "tombstones_dropped"
-            return (200, ["rows": [], "cursor": "0", "more": false, "reset": true, "resetReason": reason, "epoch": epochValue], nil)
+        // `resetReasonFor`: "0" alone is the start, never checked.
+        if text != "0" {
+            var reason: String?
+            if cursorEpoch != epochValue || cursorRevision > revision || cursorFloor > floor {
+                reason = "restored"
+            } else if cursorFloor < floor && cursorRevision < floor {
+                reason = "tombstones_dropped"
+            }
+            if let reason {
+                return (200, ["rows": [], "cursor": "0", "more": false, "reset": true, "resetReason": reason, "epoch": String(epochValue)], nil)
+            }
         }
         let page = (rows[path] ?? [:]).filter { $0.value.revision > cursorRevision }.sorted { $0.value.revision < $1.value.revision }.prefix(limit)
         var out: [[String: Any]] = []
@@ -484,14 +552,14 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             out.append(json)
             lastRevision = row.revision
         }
-        let cursor = lastRevision == 0 && floor == 0 ? "0" : "\(lastRevision).\(floor)"
-        return (200, ["rows": out, "cursor": cursor, "more": endless || cut || page.count == limit, "reset": false, "resetReason": NSNull(), "epoch": epochValue], nil)
+        let cursor = "\(lastRevision).\(floor).\(epochValue)"
+        return (200, ["rows": out, "cursor": cursor, "more": endless || cut || page.count == limit, "reset": false, "resetReason": NSNull(), "epoch": String(epochValue)], nil)
     }
 
     // MARK: Settings
 
     private func pullSettings() -> [String: Any] {
-        var out: [String: Any] = ["epoch": epochValue]
+        var out: [String: Any] = ["epoch": String(epochValue)]
         for (key, entry) in settings {
             if key == "aiInterests", noInterestsKey {
                 out["unreadable"] = ["aiInterests"]

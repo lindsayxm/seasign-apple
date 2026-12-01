@@ -55,7 +55,12 @@ struct SyncLocal {
     /// cap once cleaned makes the row `.tooLong` (held, never cut); an
     /// address the server would refuse, a site or saved article whose ID is
     /// not its address's, or a list title or calendar name that is empty
-    /// once cleaned makes it `.invalid`.
+    /// once cleaned makes it `.invalid`. Text that comes from the site, not
+    /// the person (a site's title, an article's title, source and excerpt),
+    /// is trimmed in the copy at whole characters to its cap instead
+    /// (`SyncLocal.siteText`, task 241 item (c)); the person's own text
+    /// (notes, list titles, calendar names, categories, interests) is never
+    /// cut.
     func outgoing(_ table: SyncTable, id: String) -> SyncOutgoing {
         guard let uuid = UUID(uuidString: id) else { return .invalid }
         var invalid = false
@@ -65,6 +70,11 @@ struct SyncLocal {
             if !SyncText.isClean(cleaned) || cleaned.utf16.count < min { invalid = true }
             if cleaned.utf16.count > cap { tooLong = true }
             return cleaned
+        }
+        func siteText(_ value: String, _ cap: Int) -> String {
+            let trimmed = Self.siteText(value, cap)
+            if !SyncText.isClean(trimmed) { invalid = true }
+            return trimmed
         }
         func result(_ row: SyncRow) -> SyncOutgoing {
             invalid ? .invalid : tooLong ? .tooLong : .row(row)
@@ -83,7 +93,7 @@ struct SyncLocal {
             else { return .invalid }
             return result(SyncRow(id: id, updatedAt: time(row.updatedAt ?? row.createdAt), fields: [
                 "url": .text(row.url),
-                "title": .text(text(row.title, SyncCaps.siteTitle)),
+                "title": .text(siteText(row.title, SyncCaps.siteTitle)),
                 "category": .text(text(row.category, SyncCaps.siteCategory)),
                 "mode": .text(row.mode.rawValue),
                 "feedUrl": row.feedUrl.map(SyncValue.text) ?? .null,
@@ -96,11 +106,11 @@ struct SyncLocal {
             let interest: SyncValue = isAI ? row.interest.map { .text(text($0, SyncCaps.savedInterest)) } ?? .null : .null
             return result(SyncRow(id: id, updatedAt: time(row.updatedAt), fields: [
                 "link": .text(row.link),
-                "title": .text(text(row.title, SyncCaps.savedTitle)),
-                "source": .text(text(row.source, SyncCaps.savedSource)),
+                "title": .text(siteText(row.title, SyncCaps.savedTitle)),
+                "source": .text(siteText(row.source, SyncCaps.savedSource)),
                 "published": .int(min(max(SyncTime.ms(row.published), 0), SyncTime.latest)),
                 "dateSource": .text(dateSource.rawValue),
-                "excerpt": row.excerpt.map { .text(text($0, SyncCaps.savedExcerpt)) } ?? .null,
+                "excerpt": row.excerpt.map { .text(siteText($0, SyncCaps.savedExcerpt)) } ?? .null,
                 "category": .text(text(row.category, SyncCaps.savedCategory)),
                 "notes": .text(text(row.notes, SyncCaps.savedNotes)),
                 "savedAt": .int(time(row.savedAt)),
@@ -116,6 +126,15 @@ struct SyncLocal {
                 "createdAt": .int(time(row.createdAt)),
             ]))
         }
+    }
+
+    /// Site-derived text as pushed: cleaned, then cut at whole characters to
+    /// `cap` UTF-16 units (cleaned again, so a joiner left last is never
+    /// sent).
+    nonisolated static func siteText(_ value: String, _ cap: Int) -> String {
+        let cleaned = SyncText.clean(value)
+        guard cleaned.utf16.count > cap else { return cleaned }
+        return SyncText.clean(SyncText.clip(cleaned, maxUnits: cap))
     }
 
     /// True when the row as this phone would push it now holds what `row`
@@ -193,7 +212,7 @@ struct SyncLocal {
             let feedUrl = fields["feedUrl"]?.text
             if let local = site(uuid) {
                 if local.url != url { local.url = url }
-                if local.title != title { local.title = typed(local.title, title) }
+                if local.title != title { local.title = typed(local.title, title, cap: SyncCaps.siteTitle) }
                 if local.category != category { local.category = typed(local.category, category) }
                 if local.modeRaw != mode.rawValue { local.modeRaw = mode.rawValue }
                 if local.feedUrl != feedUrl { local.feedUrl = feedUrl }
@@ -219,11 +238,11 @@ struct SyncLocal {
                 context.insert(local)
             }
             if local.link != link { local.link = link }
-            if local.title != title { local.title = typed(local.title, title) }
-            if local.source != source { local.source = typed(local.source, source) }
+            if local.title != title { local.title = typed(local.title, title, cap: SyncCaps.savedTitle) }
+            if local.source != source { local.source = typed(local.source, source, cap: SyncCaps.savedSource) }
             local.published = SyncTime.date(published)
             if local.dateSourceRaw != dateSource.rawValue { local.dateSourceRaw = dateSource.rawValue }
-            if local.excerpt != excerpt { local.excerpt = typed(optional: local.excerpt, excerpt) }
+            if local.excerpt != excerpt { local.excerpt = typed(optional: local.excerpt, excerpt, cap: SyncCaps.savedExcerpt) }
             if local.category != category { local.category = typed(local.category, category) }
             if local.notes != notes { local.notes = typed(local.notes, notes) }
             local.savedAt = SyncTime.date(savedAt)
@@ -254,13 +273,17 @@ struct SyncLocal {
     /// when the server's is just its cleaned copy (the person's text is
     /// never altered by its own echo, also when another field of the row
     /// changed elsewhere), the server's otherwise.
-    private func typed(_ mine: String, _ theirs: String) -> String {
-        SyncText.clean(mine) == theirs ? mine : theirs
+    /// With `cap` (site-derived text, trimmed in the pushed copy): also when
+    /// it is the trimmed copy of this phone's (task 241 item (c)).
+    private func typed(_ mine: String, _ theirs: String, cap: Int? = nil) -> String {
+        if SyncText.clean(mine) == theirs { return mine }
+        if let cap, Self.siteText(mine, cap) == theirs { return mine }
+        return theirs
     }
 
-    private func typed(optional mine: String?, _ theirs: String?) -> String? {
+    private func typed(optional mine: String?, _ theirs: String?, cap: Int? = nil) -> String? {
         guard let mine, let theirs else { return theirs }
-        return typed(mine, theirs)
+        return typed(mine, theirs, cap: cap)
     }
 
     /// Removes the local row with this ID, leaving no tombstone (the server

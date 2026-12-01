@@ -136,15 +136,23 @@ struct SyncChanges: Equatable, Sendable {
 ///   synced at the server's time where last-writer-wins would have taken
 ///   the server's (or where it never synced): the server's notes are
 ///   remembered and merged once the note is short enough, before its push.
-/// - After every pull that ran unbroken from cursor "0" to the end (a first
-///   pull, one after the server's reset, or one asked for after a stale
-///   answer), a synced row the pull did not return is removed, since the
-///   server dropped its deletion; a dirty or limit-held one is kept and
-///   uploaded again instead. Rows never synced are uploaded, never removed.
-///   More than 3 rows AND more than 20 percent of the collection's synced
-///   rows, or any when the pull returned no rows at all, are never removed
-///   this way: they are uploaded again (a restored server). The cursor is stored only once such a pull has finished, so a
-///   pull cut short starts again from "0".
+/// - Removal by absence (task 241, the contract in the architecture entry
+///   "Sync after a database restore", with the lead's rulings): only after a
+///   full pull that a `tombstones_dropped` reset of the STORED cursor
+///   started, every page under that reset's epoch, run unbroken to its end,
+///   is a synced row the pull did not return removed (the server dropped
+///   its deletion); a dirty or limit-held one is uploaded again instead.
+///   Any other full pull (a `restored` reset, another or no reason, one cut
+///   short and started again, the phone's own from a stored "0") removes
+///   nothing: those rows lose their mark and go up again, and a row the
+///   server returns OLDER than it was known to hold (not its own echo held
+///   back to the server's clock) is kept and goes up again. No size guard.
+///   The cursor is stored exactly as given, at the end of a full pull (a
+///   pull cut short starts again from "0"). After the calendar links are
+///   pulled, the same link held twice keeps the row created first.
+/// - Settings: pushed again, each with its own time, when the settings
+///   epoch changes (a restore); a server value older than the one held as
+///   synced is never taken.
 /// - The person's text is never altered on the phone. The pushed copy is
 ///   cleaned by the server's hidden-character rule; a row whose cleaned text
 ///   is longer than the server takes is held and counted (`heldTooLong`); a
@@ -179,10 +187,6 @@ final class SyncEngine {
     /// about 60 pages: 1000 saved articles at every field's cap, about 20 to
     /// a 512 KiB page, and up to 1000 deletions, 100 to a page.
     static let maxPagesPerPull = 100
-    /// A removal by absence of more rows than this AND more than this share
-    /// of the collection's synced rows is not made (`dropUnreturned`).
-    static let removalGuardRows = 3
-    static let removalGuardShare = 0.2
     nonisolated static let maxPushRows = 100
     /// Below the server's 64 KB body cap, with room for the envelope.
     nonisolated static let maxPushBytes = 60_000
@@ -244,6 +248,11 @@ final class SyncEngine {
     @ObservationIgnored private var lastEnd: Date?
     /// Nothing is sent before then (a 429, a failure's backoff).
     @ObservationIgnored private(set) var retryAt: Date?
+    /// The interests wait until then before they are pushed again: the
+    /// server could not store them (503, no key for them). Their own wait;
+    /// nothing else waits for it (task 241 item (h)).
+    @ObservationIgnored private(set) var interestsRetryAt: Date?
+    @ObservationIgnored private var interestsFailures = 0
     /// A 403 paused sync until then, or until a purchase is linked.
     @ObservationIgnored private(set) var refusedUntil: Date?
     @ObservationIgnored private var failures = 0
@@ -489,6 +498,9 @@ final class SyncEngine {
             defaults.removeObject(forKey: Self.toldLimitKeyPrefix + table.rawValue)
         }
         defaults.removeObject(forKey: Self.limitNoteKey)
+        defaults.removeObject(forKey: Self.settingsEpochKey)
+        interestsRetryAt = nil
+        interestsFailures = 0
         limitNote = nil
         for mark in (try? context.fetch(FetchDescriptor<SyncMark>())) ?? [] { context.delete(mark) }
         if deletions {
@@ -555,9 +567,8 @@ final class SyncEngine {
     private func dirtyParts() -> (settings: Bool, tables: Set<SyncTable>) {
         let marks = marksByKey()
         var settings = false
-        for (key, setting) in local.settings() {
-            let mark = marks[MarkKey(SyncMark.settingsTable, key.rawValue)]
-            if mark?.serverUpdatedAt != setting.updatedAt, mark?.holdAt != setting.updatedAt { settings = true }
+        for (key, setting) in local.settings() where waitsToPush(key, setting, marks[MarkKey(SyncMark.settingsTable, key.rawValue)]) {
+            settings = true
         }
         var tables = Set<SyncTable>()
         for table in SyncTable.allCases {
@@ -594,10 +605,11 @@ final class SyncEngine {
         sentThisCycle = 0
         var stop: Stop?
         var calendarUnavailable = false
-        var interestsUnavailable = false
         let dirty = full ? (settings: true, tables: Set(SyncTable.allCases)) : dirtyParts()
         do {
-            if dirty.settings { interestsUnavailable = try await syncSettings(gen) }
+            // Interests the server cannot store wait on their own (task 241
+            // item (h)); what `syncSettings` says of them changes nothing here.
+            if dirty.settings { _ = try await syncSettings(gen) }
             for table in SyncTable.cycleOrder where dirty.tables.contains(table) {
                 do {
                     try await sync(table, gen)
@@ -616,7 +628,9 @@ final class SyncEngine {
         switch stop {
         case nil:
             lastEnd = current
-            if calendarUnavailable || interestsUnavailable { backOff() } else { failures = 0 }
+            // Interests the server cannot store wait on their own
+            // (`interestsRetryAt`, task 241 item (h)): nothing else backs off.
+            if calendarUnavailable { backOff() } else { failures = 0 }
         case .cap:
             lastEnd = current
             scheduleFollowUp(after: Self.capPause)
@@ -672,73 +686,31 @@ final class SyncEngine {
 
     // MARK: Settings
 
+    /// The epoch of the last settings pull (task 241), per account: wiped
+    /// with the cursors.
+    static let settingsEpochKey = "syncSettingsEpoch"
+
+    /// Whether `key` waits to be pushed as this phone holds it now: changed
+    /// since the server was known to hold it and not held at this time;
+    /// never the empty interests of a phone that never chose any (the
+    /// starter time: nothing to tell another phone), nor interests waiting
+    /// out the server's 503 (task 241 item (h)). One rule for what is dirty
+    /// (`dirtyParts`) and what is pushed, so a key never pushed is never
+    /// "waiting" either.
+    private func waitsToPush(_ key: SyncSettingKey, _ setting: SyncSetting, _ mark: SyncMark?) -> Bool {
+        guard mark?.serverUpdatedAt != setting.updatedAt, mark?.holdAt != setting.updatedAt else { return false }
+        if key == .aiInterests {
+            if setting.updatedAt == SyncTime.starter, setting.value == .text("") { return false }
+            if let interestsRetryAt, now() < interestsRetryAt { return false }
+        }
+        return true
+    }
+
     /// Returns true when the server could not take the interests (503 to a
-    /// push carrying them): they stay waiting, the rest went on, and the
-    /// cycle backs off at its end.
+    /// push carrying them): they wait on their own (`interestsRetryAt`),
+    /// the rest went on, and nothing else backs off (task 241 item (h)).
     private func syncSettings(_ gen: Int) async throws -> Bool {
-        let marks = marksByKey()
-        let mine = local.settings()
-        var outgoing: [SyncSettingKey: SyncSetting] = [:]
-        for (key, setting) in mine {
-            let mark = marks[MarkKey(SyncMark.settingsTable, key.rawValue)]
-            guard mark?.serverUpdatedAt != setting.updatedAt, mark?.holdAt != setting.updatedAt else { continue }
-            if let reason = local.unsendable(key) {
-                // Too long once cleaned: held at its time, never cut.
-                hold(mark ?? ensureMark(SyncMark.settingsTable, key.rawValue), reason, at: setting.updatedAt)
-            } else {
-                outgoing[key] = setting
-            }
-        }
-        var interestsUnavailable = false
-        if !outgoing.isEmpty {
-            try await request(gen)
-            var answer = await transport.pushSettings(outgoing)
-            try checkGeneration(gen)
-            if case .failure(let failure) = answer, failure == .unavailable || failure == .invalidRequest,
-               let interests = outgoing[.aiInterests] {
-                // The interests may be what the server cannot take (503: its
-                // key for them is missing) or refuses (400): the others go
-                // without them.
-                outgoing[.aiInterests] = nil
-                if failure == .unavailable { interestsUnavailable = true }
-                if !outgoing.isEmpty {
-                    try await request(gen)
-                    answer = await transport.pushSettings(outgoing)
-                    try checkGeneration(gen)
-                }
-                let othersWent: Bool = if case .success = answer { true } else { false }
-                if failure == .invalidRequest, outgoing.isEmpty || othersWent {
-                    // The 400 was theirs (they went alone, or the rest went
-                    // without them): held until they change. Any other
-                    // answer to the rest proves nothing, so nothing is held.
-                    hold(ensureMark(SyncMark.settingsTable, SyncSettingKey.aiInterests.rawValue), .refused, at: interests.updatedAt)
-                    if outgoing.isEmpty { answer = .success([:]) }
-                } else if outgoing.isEmpty {
-                    answer = .success([:])
-                }
-            }
-            switch answer {
-            case .success(let outcomes):
-                for (key, setting) in outgoing {
-                    let mark = ensureMark(SyncMark.settingsTable, key.rawValue)
-                    switch outcomes[key] {
-                    case .applied?:
-                        mark.serverUpdatedAt = setting.updatedAt
-                        clearHold(mark)
-                    case .stale?, .limitReached?:
-                        hold(mark, .stale, at: setting.updatedAt)
-                    case nil:
-                        break
-                    }
-                }
-            case .failure(.invalidRequest):
-                for (key, setting) in outgoing { hold(ensureMark(SyncMark.settingsTable, key.rawValue), .refused, at: setting.updatedAt) }
-            case .failure(let failure):
-                save()
-                throw Stop.failed(failure)
-            }
-        }
-        save()
+        var interestsUnavailable = try await pushSettings(gen)
 
         try await request(gen)
         let pulled = await transport.pullSettings()
@@ -751,6 +723,21 @@ final class SyncEngine {
         let current = local.settings()
         let aiBefore = local.aiSettings()
         var zipChanged = false
+        // Task 241: another epoch than the last pull's (not the first pull
+        // ever): the server may have lost changes (a restore). Every setting
+        // this phone holds as synced goes up again with its own time; the
+        // merge below then keeps the later one. A key the server cannot read
+        // now is left as it is (a push of it would be refused).
+        let lastEpoch = defaults.string(forKey: Self.settingsEpochKey)
+        let epochChanged = lastEpoch != nil && lastEpoch != answer.epoch
+        var pushAgain = epochChanged
+        if epochChanged {
+            for key in SyncSettingKey.allCases where !answer.unreadable.contains(key) {
+                if let mark = SyncLedger.mark(SyncMark.settingsTable, key.rawValue, in: context), mark.serverUpdatedAt != nil {
+                    mark.serverUpdatedAt = nil
+                }
+            }
+        }
         // In `SyncSettingKey` order: the interests before the AI mode, which
         // reads them (`SyncLocal.take`). Each decision reads the setting as
         // it is now, with nothing awaited before the save.
@@ -766,6 +753,16 @@ final class SyncEngine {
                 continue
             }
             let value = local.settings()[key]?.value
+            if !dirty, setting.updatedAt < mine, value != setting.value {
+                // Task 241, the lead's ruling 3: the server holds an OLDER
+                // value than the one it was known to hold (it lost a change):
+                // never taken; this phone's goes up again. (The same value
+                // at an older time is the server's clock holding the time
+                // back: taken as below.)
+                mark.serverUpdatedAt = nil
+                pushAgain = true
+                continue
+            }
             if value != setting.value || mine != setting.updatedAt {
                 guard local.take(key, setting) else { continue }
                 if key == .zip, current[key]?.value != setting.value { zipChanged = true }
@@ -775,7 +772,90 @@ final class SyncEngine {
         }
         let aiChanged = local.aiSettings() != aiBefore
         save()
+        defaults.set(answer.epoch, forKey: Self.settingsEpochKey)
         if zipChanged || aiChanged { notify(SyncChanges(zip: zipChanged, ai: aiChanged)) }
+        if pushAgain, try await pushSettings(gen) { interestsUnavailable = true }
+        return interestsUnavailable
+    }
+
+    /// Pushes the settings that wait (`waitsToPush`). True when the server
+    /// could not store the interests (503): they wait on their own, doubling
+    /// from `firstBackoff` to `longestBackoff`.
+    private func pushSettings(_ gen: Int) async throws -> Bool {
+        let marks = marksByKey()
+        let mine = local.settings()
+        var outgoing: [SyncSettingKey: SyncSetting] = [:]
+        for (key, setting) in mine {
+            let mark = marks[MarkKey(SyncMark.settingsTable, key.rawValue)]
+            guard waitsToPush(key, setting, mark) else { continue }
+            if let reason = local.unsendable(key) {
+                // Too long once cleaned: held at its time, never cut.
+                hold(mark ?? ensureMark(SyncMark.settingsTable, key.rawValue), reason, at: setting.updatedAt)
+            } else {
+                outgoing[key] = setting
+            }
+        }
+        var interestsUnavailable = false
+        guard !outgoing.isEmpty else {
+            save()
+            return false
+        }
+        try await request(gen)
+        var answer = await transport.pushSettings(outgoing)
+        try checkGeneration(gen)
+        if case .failure(let failure) = answer, failure == .unavailable || failure == .invalidRequest,
+           let interests = outgoing[.aiInterests] {
+            // The interests may be what the server cannot take (503: its
+            // key for them is missing) or refuses (400): the others go
+            // without them.
+            outgoing[.aiInterests] = nil
+            if failure == .unavailable {
+                interestsUnavailable = true
+                interestsFailures += 1
+                let wait = min(Self.firstBackoff * Double(1 << min(interestsFailures - 1, 10)), Self.longestBackoff)
+                interestsRetryAt = now().addingTimeInterval(wait)
+            }
+            if !outgoing.isEmpty {
+                try await request(gen)
+                answer = await transport.pushSettings(outgoing)
+                try checkGeneration(gen)
+            }
+            let othersWent: Bool = if case .success = answer { true } else { false }
+            if failure == .invalidRequest, outgoing.isEmpty || othersWent {
+                // The 400 was theirs (they went alone, or the rest went
+                // without them): held until they change. Any other
+                // answer to the rest proves nothing, so nothing is held.
+                hold(ensureMark(SyncMark.settingsTable, SyncSettingKey.aiInterests.rawValue), .refused, at: interests.updatedAt)
+                if outgoing.isEmpty { answer = .success([:]) }
+            } else if outgoing.isEmpty {
+                answer = .success([:])
+            }
+        }
+        switch answer {
+        case .success(let outcomes):
+            for (key, setting) in outgoing {
+                let mark = ensureMark(SyncMark.settingsTable, key.rawValue)
+                switch outcomes[key] {
+                case .applied?:
+                    mark.serverUpdatedAt = setting.updatedAt
+                    clearHold(mark)
+                    if key == .aiInterests {
+                        interestsRetryAt = nil
+                        interestsFailures = 0
+                    }
+                case .stale?, .limitReached?:
+                    hold(mark, .stale, at: setting.updatedAt)
+                case nil:
+                    break
+                }
+            }
+        case .failure(.invalidRequest):
+            for (key, setting) in outgoing { hold(ensureMark(SyncMark.settingsTable, key.rawValue), .refused, at: setting.updatedAt) }
+        case .failure(let failure):
+            save()
+            throw Stop.failed(failure)
+        }
+        save()
         return interestsUnavailable
     }
 
@@ -791,6 +871,11 @@ final class SyncEngine {
     private func sync(_ table: SyncTable, _ gen: Int) async throws {
         var roomMade = false
         var returned = try await pull(table, gen, &roomMade)
+        // Only after a pull that ran to its end (one cut short throws).
+        if table == .calendarLinks, dedupeCalendarLinks() {
+            save()
+            notify(SyncChanges(tables: [table]))
+        }
         if roomMade {
             // A deletion made room on the server: rows it had none for go now.
             releaseLimitHolds(table)
@@ -812,6 +897,61 @@ final class SyncEngine {
             defaults.set("0", forKey: Self.cursorKeyPrefix + table.rawValue)
         }
         if roomMade { releaseLimitHolds(table) }
+    }
+
+    /// Task 241 item (f): the same calendar on two phones is two rows
+    /// (calendar links have random IDs). Among the live rows with the same
+    /// link (trimmed; webcal read as https) the one created first is kept
+    /// (`createdAt` in whole ms, as it travels; a tie to the smaller ID), so
+    /// every phone picks the same one, and the others are deleted with a
+    /// tombstone no earlier than their own time (a deletion wins a tie), so
+    /// the phones converge. A row with changes not yet sent, or never
+    /// synced, is never removed this way: it goes up first and is decided
+    /// at a later pull. The kept row is not touched. True when a row went.
+    private func dedupeCalendarLinks() -> Bool {
+        let rows = (try? context.fetch(FetchDescriptor<CalendarLink>())) ?? []
+        guard rows.count > 1 else { return false }
+        func created(_ row: CalendarLink) -> Int { SyncTime.clamped(SyncTime.ms(row.createdAt)) }
+        var removed = false
+        for group in Dictionary(grouping: rows, by: { Self.calendarKey($0.url) }).values where group.count > 1 {
+            let ordered = group.sorted {
+                (created($0), SyncIDs.wire($0.id)) < (created($1), SyncIDs.wire($1.id))
+            }
+            // The row kept must itself be on the server as it is here
+            // (synced at its current time, nothing held): one held (a name
+            // too long, refused) or not yet sent would leave the server, and
+            // the phone whose copy went, with no calendar at all.
+            guard let kept = ordered.first, isSyncedAsItIs(kept) else { continue }
+            for loser in ordered.dropFirst() {
+                let id = SyncIDs.wire(loser.id)
+                let time = SyncTime.clamped(SyncTime.ms(loser.updatedAt ?? loser.createdAt))
+                guard let mark = SyncLedger.mark(SyncTable.calendarLinks.rawValue, id, in: context),
+                      mark.serverUpdatedAt == time, mark.hold == nil
+                else { continue }
+                let at = max(SyncTime.clamped(SyncTime.ms(now())), time)
+                SyncLedger.recordDeletion(.calendarLinks, id: loser.id, at: SyncTime.date(at), in: context)
+                context.delete(loser)
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    private func isSyncedAsItIs(_ link: CalendarLink) -> Bool {
+        let time = SyncTime.clamped(SyncTime.ms(link.updatedAt ?? link.createdAt))
+        guard let mark = SyncLedger.mark(SyncTable.calendarLinks.rawValue, SyncIDs.wire(link.id), in: context) else { return false }
+        return mark.serverUpdatedAt == time && mark.hold == nil
+    }
+
+    /// A calendar link as compared for duplicates: white space trimmed,
+    /// `webcal://` read as `https://`; the rest exactly (a secret address's
+    /// letters matter).
+    nonisolated static func calendarKey(_ url: String) -> String {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scheme = "webcal://"
+        if trimmed.lowercased().hasPrefix(scheme) { return "https://" + trimmed.dropFirst(scheme.count) }
+        if trimmed.lowercased().hasPrefix("https://") { return "https://" + trimmed.dropFirst(8) }
+        return trimmed
     }
 
     private func releaseLimitHolds(_ table: SyncTable) {
@@ -841,7 +981,13 @@ final class SyncEngine {
         }
         for (id, time) in times.sorted(by: { $0.value < $1.value }) {
             let mark = marks[id]
-            guard mark?.serverUpdatedAt != time, mark?.holdAt != time else { continue }
+            guard mark?.serverUpdatedAt != time else { continue }
+            // A row held at this time is not sent again unchanged, except a
+            // hold this phone decided alone (too long, invalid): looked at
+            // again, with no request, since what can be sent may have
+            // changed with the build (task 241 item (c): site-derived text is
+            // now trimmed instead of held).
+            if mark?.holdAt == time, mark?.hold != .tooLong, mark?.hold != .invalid { continue }
             switch local.outgoing(table, id: id) {
             case .row(let row):
                 rows.append(row)
@@ -974,6 +1120,15 @@ final class SyncEngine {
         let key = Self.cursorKeyPrefix + table.rawValue
         var cursor = defaults.string(forKey: key) ?? "0"
         var full = cursor == "0"
+        // Task 241: the permission to remove rows by absence. Only a
+        // `tombstones_dropped` reset answering the STORED cursor (the first
+        // request of this pull, not "0") grants it, as the epoch of that
+        // answer; any later reset, and any page under another epoch, takes
+        // it away. Kept in memory only: a full pull cut short stored "0", so
+        // the pull that follows is one this phone started itself and never
+        // has it (the lead's rulings 2 and 4).
+        var fromStored = !full
+        var licence: String?
         var returned = Set<String>()
         var resets = 0
         var pages = 0
@@ -996,18 +1151,26 @@ final class SyncEngine {
             if page.reset {
                 resets += 1
                 guard resets <= 2 else { throw Stop.failed(.unavailable) }
+                licence = fromStored && page.resetReason == "tombstones_dropped" ? page.epoch : nil
+                fromStored = false
                 cursor = "0"
                 full = true
                 returned = []
                 defaults.set("0", forKey: key)
                 continue
             }
+            fromStored = false
+            if let held = licence, page.epoch != held { licence = nil }
             // Each row is decided by the store as it is now, in this one
             // main-actor step: nothing is awaited between reading and writing.
+            // In a full pull with no permission the server may have lost data
+            // (a restore): a row older than the server was known to hold is
+            // not taken over this phone's.
+            let distrustOlder = full && licence == nil
             var changed = false
             for row in page.rows {
                 returned.insert(row.id)
-                if apply(table, row, &roomMade) { changed = true }
+                if apply(table, row, &roomMade, distrustOlder: distrustOlder) { changed = true }
             }
             save()
             // Before anything is awaited again: no model holds a removed row.
@@ -1026,7 +1189,7 @@ final class SyncEngine {
             if !page.more { break }
         }
         if full {
-            let dropped = dropUnreturned(table, returned)
+            let dropped = dropUnreturned(table, returned, licensed: licence != nil)
             save()
             if dropped { notify(SyncChanges(tables: [table])) }
             defaults.set(cursor, forKey: key)
@@ -1039,10 +1202,21 @@ final class SyncEngine {
     /// here, at the moment of applying, never from before an await (task
     /// 237 rework: an edit or a deletion made during a pull was overwritten
     /// or undone). True when a local row changed.
-    private func apply(_ table: SyncTable, _ row: SyncRow, _ roomMade: inout Bool) -> Bool {
+    private func apply(_ table: SyncTable, _ row: SyncRow, _ roomMade: inout Bool, distrustOlder: Bool = false) -> Bool {
         let localTime = local.liveTime(table, id: row.id)
         let mark = SyncLedger.mark(table.rawValue, row.id, in: context)
         let dirty = localTime != nil && mark?.serverUpdatedAt != localTime
+        if distrustOlder, localTime != nil, let mark, let known = mark.serverUpdatedAt, row.updatedAt < known,
+           row.deleted || !local.matches(table, row) {
+            // Task 241: the server now holds an OLDER copy (or deletion) than
+            // it was known to hold, in a full pull no tombstones_dropped
+            // reset permitted: it lost a change (a restore to an earlier
+            // point). This phone's row is kept as it is and goes up again
+            // (later, so last-writer-wins takes it). The server's own echo
+            // held back to its clock matches, and is not this.
+            mark.serverUpdatedAt = nil
+            return false
+        }
         // A saved article whose NOTES FIELD itself cannot be sent as it is
         // now (over its cap or not clean once cleaned) keeps its own notes
         // exactly as they are, whatever the server's copy says, even where
@@ -1248,47 +1422,36 @@ final class SyncEngine {
         hold(mark, reason, at: time)
     }
 
-    /// After a full pull: synced rows the server no longer holds go, since
-    /// the server dropped their deletions. A row changed here or waiting for
-    /// room is uploaded again instead. And a pull that would remove more
-    /// than `removalGuardRows` rows AND more than `removalGuardShare` of the
-    /// collection's synced rows removes nothing: that looks like a server
-    /// that lost data (a restore), not deletions; those rows are uploaded
-    /// again (the lead's ruling, task 237 rework). Nor does a pull that
-    /// returned no rows at all (round 3: a restore to an empty server,
-    /// whatever the collection's size). A restore to an earlier point that
-    /// lacks only a few rows is not told apart from dropped deletions: a
-    /// known limit, until the server says why it reset.
-    private func dropUnreturned(_ table: SyncTable, _ returned: Set<String>) -> Bool {
+    /// After a full pull (task 241, the contract and the lead's rulings):
+    /// with the permission (`licensed`: a `tombstones_dropped` reset of the
+    /// stored cursor started it, every page under that reset's epoch, not
+    /// cut short), synced rows the pull did not return go, since the server
+    /// dropped their deletions; one changed here or waiting for room is
+    /// uploaded again instead. Without it (a `restored` reset, any other or
+    /// no reason, a full pull this phone started itself), nothing is removed
+    /// because it is missing: every such row loses its mark and is uploaded
+    /// again. No size guard: the reason decides.
+    private func dropUnreturned(_ table: SyncTable, _ returned: Set<String>, licensed: Bool) -> Bool {
         let times = local.liveTimes(table)
-        var synced = 0
-        var doomed: [SyncMark] = []
+        var removed = false
         for mark in marks(table) {
             guard let time = times[mark.rowID] else {
                 // A mark with no row: nothing to keep.
                 context.delete(mark)
                 continue
             }
-            guard mark.serverUpdatedAt != nil else { continue }
-            synced += 1
-            guard !returned.contains(mark.rowID) else { continue }
-            if mark.serverUpdatedAt != time || mark.hold == .limitReached {
-                // Changed here, or waiting for room: uploaded again as new.
-                mark.serverUpdatedAt = nil
+            guard mark.serverUpdatedAt != nil, !returned.contains(mark.rowID) else { continue }
+            if licensed, mark.serverUpdatedAt == time, mark.hold != .limitReached {
+                local.remove(table, id: mark.rowID)
+                context.delete(mark)
+                removed = true
             } else {
-                doomed.append(mark)
+                // Changed here, waiting for room, or no permission: uploaded
+                // again as new.
+                mark.serverUpdatedAt = nil
             }
         }
-        let nothingReturned = returned.isEmpty
-        if nothingReturned || (doomed.count > Self.removalGuardRows && Double(doomed.count) > Self.removalGuardShare * Double(synced)) {
-            for mark in doomed { mark.serverUpdatedAt = nil }
-            return false
-        }
-        for mark in doomed {
-            local.remove(table, id: mark.rowID)
-            context.delete(mark)
-        }
-        return !doomed.isEmpty
+        return removed
     }
 
     // MARK: Batching
@@ -1357,8 +1520,8 @@ final class SyncEngine {
     }
 
     private func hold(_ mark: SyncMark, _ reason: SyncHold, at time: Int) {
-        mark.holdAt = time
-        mark.holdRaw = reason.rawValue
+        if mark.holdAt != time { mark.holdAt = time }
+        if mark.holdRaw != reason.rawValue { mark.holdRaw = reason.rawValue }
     }
 
     private func clearHold(_ mark: SyncMark) {

@@ -129,9 +129,11 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(SyncTime.clamped(Int.max) == SyncTime.latest)
     }
 
-    /// The API's own vectors (`api/test/sync.test.ts`, task 233).
+    /// The API's own vectors (`api/test/sync.test.ts`, task 233; the
+    /// direction marks LRM, RLM and ALM allowed since task 235, vectors from
+    /// its log, applied here by task 241 item (e)).
     @Test func hiddenCharacterRuleMatchesTheAPIsVectors() {
-        let hidden = ["\u{0085}", "\u{009b}", "\u{2028}", "\u{2029}", "\u{202e}", "\u{2066}", "\u{200e}", "\u{200b}", "\u{2060}", "\u{feff}", "\u{00ad}", "\u{061c}", "\u{E0041}", "\u{200d}", "\u{200c}"]
+        let hidden = ["\u{0085}", "\u{009b}", "\u{2028}", "\u{2029}", "\u{202e}", "\u{2066}", "\u{200b}", "\u{2060}", "\u{feff}", "\u{00ad}", "\u{E0041}", "\u{200d}", "\u{200c}"]
         for character in hidden {
             #expect(!SyncText.isClean("go \(character) outside"), "U+\(String(character.unicodeScalars.first!.value, radix: 16))")
             #expect(!SyncText.isClean("\(character)News"))
@@ -147,9 +149,17 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
             "\u{0d28}\u{0d4d}\u{200d}",
             "\u{0645}\u{06cc}\u{200c} \u{0631}",
             "\u{0645}\u{06cc}\u{200c} \u{0631}\u{200c}",
+            "\u{05e9}\u{05dc}\u{05d5}\u{05dd}\u{200f} world",
+            "\u{200f}\u{05e2}\u{05d1}\u{05e8}\u{05d9}\u{05ea} (Hebrew)",
+            "Rahaf\u{200e} \u{0645}\u{0639}",
+            "\u{0661}\u{0662}\u{061c}/\u{0663}",
+            "\u{200e}",
+            "\u{200e}\u{200f}\u{061c}",
+            "\u{0645}\u{06cc}\u{200c}\u{200f} \u{0631}",
         ]
         for text in kept { #expect(SyncText.isClean(text), "\(Array(text.unicodeScalars.map(\.value)))") }
-        for text in ["\u{200d}news", "\u{200c}news", "news \u{200d}", "news\t\u{200c}", "news\u{200d}\u{200d}", "\u{0d28}\u{0d4d}\u{200d}\u{200d}", "\u{1F30A}\u{200d}", "\u{1F30A}\u{200d} "] {
+        for text in ["\u{200d}news", "\u{200c}news", "news \u{200d}", "news\t\u{200c}", "news\u{200d}\u{200d}", "\u{0d28}\u{0d4d}\u{200d}\u{200d}", "\u{1F30A}\u{200d}", "\u{1F30A}\u{200d} ",
+                     "\u{05e9}\u{05dc}\u{05d5}\u{05dd}\u{200f}\u{200d}", "\u{200e}\u{200c}news", "news\u{061c}\u{200d}\u{0628}"] {
             #expect(!SyncText.isClean(text), "\(Array(text.unicodeScalars.map(\.value)))")
         }
     }
