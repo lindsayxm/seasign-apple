@@ -202,6 +202,13 @@ private let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}"
         #expect(line?.warning == true)
     }
 
+    /// The same through the default, the phone's own region (run with
+    /// `-testLanguage de -testRegion DE` to see it under another region).
+    @Test func theFullLineHasAPlainCommaInThePhonesRegion() {
+        let line = SavedModel.notesCounter(String(repeating: "a", count: 2000))
+        #expect(line?.text == "Notes are full (2,000 characters)", "region \(Locale.current.identifier)")
+    }
+
     /// The test's regions are ones that would write the number otherwise.
     @Test func theRegionsWriteTheNumberDifferently() {
         #expect(2000.formatted(.number.grouping(.automatic).locale(Locale(identifier: "de_DE"))) == "2.000")
