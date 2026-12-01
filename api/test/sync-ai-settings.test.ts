@@ -99,8 +99,8 @@ describe("aiMode and aiInterests: two phones, last writer wins per key", () => {
     expect(first.status).toBe(200);
     expect(await first.json()).toEqual({
       results: [
-        { key: "aiMode", outcome: "applied" },
-        { key: "aiInterests", outcome: "applied" },
+        { key: "aiMode", outcome: "applied", updatedAt: T0 },
+        { key: "aiInterests", outcome: "applied", updatedAt: T0 },
       ],
     });
     expect(await pullSettings(b)).toEqual({ status: 200, body: { aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: INTERESTS, updatedAt: T0 } } });
@@ -109,11 +109,11 @@ describe("aiMode and aiInterests: two phones, last writer wins per key", () => {
     const second = await settings(b, { aiMode: { value: "my_list", updatedAt: T0 - 1 }, aiInterests: { value: "lake ice", updatedAt: T0 + 1 } });
     expect(await second.json()).toEqual({
       results: [
-        { key: "aiMode", outcome: "stale" },
-        { key: "aiInterests", outcome: "applied" },
+        { key: "aiMode", outcome: "stale", updatedAt: T0 },
+        { key: "aiInterests", outcome: "applied", updatedAt: T0 + 1 },
       ],
     });
-    expect(await (await settings(b, { aiMode: { value: "my_list", updatedAt: T0 } })).json()).toEqual({ results: [{ key: "aiMode", outcome: "stale" }] });
+    expect(await (await settings(b, { aiMode: { value: "my_list", updatedAt: T0 } })).json()).toEqual({ results: [{ key: "aiMode", outcome: "stale", updatedAt: T0 }] });
     expect((await pullSettings(a)).body).toEqual({ aiMode: { value: "ai_search", updatedAt: T0 }, aiInterests: { value: "lake ice", updatedAt: T0 + 1 } });
 
     // Turning AI search off on phone B reaches phone A; empty interests are a value too.

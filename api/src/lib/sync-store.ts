@@ -141,6 +141,16 @@ export type PushRow = {
 /** applied: written. stale: the stored row is as new or newer. limit_reached: a new live row past the table's limit. */
 export type PushOutcome = "applied" | "stale" | "limit_reached";
 
+/**
+ * What a push did with one row, and the `updatedAt` the server holds for it
+ * after the push (task 241 round 2): the time stored when `applied` (the
+ * phone's time held to the server's clock, so it can be earlier than the
+ * time sent), the stored row's time when `stale`; none for `limit_reached`
+ * (nothing of this phone's was stored). A phone keeps it as the time the
+ * server is known to hold, never its own time sent.
+ */
+export type PushResult = { id: string; outcome: PushOutcome; updatedAt?: number };
+
 /** A stored row as the route reads it: the content columns are null on a tombstone. */
 export type StoredRow = { id: string; updatedAt: number; deletedAt: number | null; revision: number; values: Record<string, SqlValue> };
 
@@ -151,7 +161,7 @@ export const heldToServerClock = (updatedAt: number, now: number) => Math.min(up
  * Applies `rows` for `userId` (the session's user ID) in one D1 batch and
  * says, per row, what happened. Never throws anything but SyncStoreError.
  */
-export async function pushRows(d1: D1Database, name: SyncTableName, userId: string, rows: readonly PushRow[], now: number): Promise<{ id: string; outcome: PushOutcome }[]> {
+export async function pushRows(d1: D1Database, name: SyncTableName, userId: string, rows: readonly PushRow[], now: number): Promise<PushResult[]> {
   const spec = SYNC_TABLES[name];
   const { table, columns, cap } = spec;
   const contentList = columns.join(", ");
@@ -217,11 +227,13 @@ export async function pushRows(d1: D1Database, name: SyncTableName, userId: stri
     if (!found || !Array.isArray(found.results)) throw new SyncStoreError();
     for (const row of found.results) stored.set(row.id, { updatedAt: row.updated_at, deletedAt: row.deleted_at });
   }
-  return rows.map((row, i) => {
-    if (applied.has(i)) return { id: row.id, outcome: "applied" as const };
+  return rows.map((row, i): PushResult => {
+    // The time stored: the row's own, already held to the server's clock.
+    if (applied.has(i)) return { id: row.id, outcome: "applied", updatedAt: row.updatedAt };
     const current = stored.get(row.id);
     const newer = current !== undefined && (current.updatedAt > row.updatedAt || (current.updatedAt === row.updatedAt && !(row.deleted && current.deletedAt === null)));
-    return { id: row.id, outcome: row.deleted || newer ? ("stale" as const) : ("limit_reached" as const) };
+    if (row.deleted || newer) return current === undefined ? { id: row.id, outcome: "stale" } : { id: row.id, outcome: "stale", updatedAt: current.updatedAt };
+    return { id: row.id, outcome: "limit_reached" };
   });
 }
 
@@ -367,8 +379,15 @@ export type SyncedSettingKey = (typeof SYNCED_SETTING_KEYS)[number];
 
 export type SettingWrite = { key: SyncedSettingKey; value: unknown; updatedAt: number };
 
+/**
+ * What a settings push did with one setting, and the `updatedAt` the server
+ * holds for it after the push (task 241 round 2): the time stored when
+ * `applied` (held to the server's clock), the stored one when `stale`.
+ */
+export type SettingResult = { key: SyncedSettingKey; outcome: "applied" | "stale"; updatedAt?: number };
+
 /** Applies each setting by its own time, in one batch. Never throws anything but SyncStoreError. */
-export async function pushSettings(d1: D1Database, userId: string, writes: readonly SettingWrite[], now: number): Promise<{ key: SyncedSettingKey; outcome: "applied" | "stale" }[]> {
+export async function pushSettings(d1: D1Database, userId: string, writes: readonly SettingWrite[], now: number): Promise<SettingResult[]> {
   const upsert = d1.prepare(
     "INSERT INTO sync_settings (user_id, key, value, updated_at, changed_at) VALUES (?1, ?2, ?3, ?4, ?5) " +
       "ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, changed_at = excluded.changed_at " +
@@ -376,11 +395,23 @@ export async function pushSettings(d1: D1Database, userId: string, writes: reado
   );
   let results: D1Result[];
   try {
-    results = await d1.batch(writes.map((write) => upsert.bind(userId, write.key, JSON.stringify(write.value ?? null), write.updatedAt, now)));
+    // The stored times read inside the same batch, after the upserts (task
+    // 241 round 2): a stale setting is answered with the time the server holds.
+    results = await d1.batch([
+      ...writes.map((write) => upsert.bind(userId, write.key, JSON.stringify(write.value ?? null), write.updatedAt, now)),
+      d1.prepare("SELECT key, updated_at FROM sync_settings WHERE user_id = ?1").bind(userId),
+    ]);
   } catch {
     throw new SyncStoreError();
   }
-  return writes.map((write, i) => ({ key: write.key, outcome: (results[i]?.results?.length ?? 0) > 0 ? "applied" : "stale" }));
+  const found = results[writes.length] as D1Result<{ key: string; updated_at: number }> | undefined;
+  if (!found || !Array.isArray(found.results)) throw new SyncStoreError();
+  const stored = new Map(found.results.map((row) => [row.key, Number(row.updated_at)]));
+  return writes.map((write, i): SettingResult => {
+    if ((results[i]?.results?.length ?? 0) > 0) return { key: write.key, outcome: "applied", updatedAt: write.updatedAt };
+    const current = stored.get(write.key);
+    return current === undefined ? { key: write.key, outcome: "stale" } : { key: write.key, outcome: "stale", updatedAt: current };
+  });
 }
 
 /**

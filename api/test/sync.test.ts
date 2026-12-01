@@ -504,7 +504,7 @@ describe("isolation: rows are scoped by the session's user ID", () => {
       ["/v1/sync/sites", aSite.id],
       ["/v1/sync/saved-items", aSaved.id],
     ] as const) {
-      expect((await push(path, b.bearer, [tombstone(id, muchLater)])).body.results).toEqual([{ id, outcome: "applied" }]);
+      expect((await push(path, b.bearer, [tombstone(id, muchLater)])).body.results).toEqual([{ id, outcome: "applied", updatedAt: muchLater }]);
     }
 
     // A still has its own rows, as written.
@@ -558,10 +558,10 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
   it("a newer change wins, an older or equal one is stale and leaves the row", async () => {
     const { bearer } = await account();
     const id = uuid();
-    expect((await push("/v1/sync/list-items", bearer, [item(id, T0, { title: "one" })])).body.results).toEqual([{ id, outcome: "applied" }]);
-    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 10, { title: "two" })])).body.results).toEqual([{ id, outcome: "applied" }]);
-    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 5, { title: "late but older" })])).body.results).toEqual([{ id, outcome: "stale" }]);
-    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 10, { title: "same time" })])).body.results).toEqual([{ id, outcome: "stale" }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, T0, { title: "one" })])).body.results).toEqual([{ id, outcome: "applied", updatedAt: T0 }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 10, { title: "two" })])).body.results).toEqual([{ id, outcome: "applied", updatedAt: T0 + 10 }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 5, { title: "late but older" })])).body.results).toEqual([{ id, outcome: "stale", updatedAt: T0 + 10 }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 10, { title: "same time" })])).body.results).toEqual([{ id, outcome: "stale", updatedAt: T0 + 10 }]);
     expect((await pull("/v1/sync/list-items", bearer)).body.rows[0]).toMatchObject({ title: "two", updatedAt: T0 + 10 });
   });
 
@@ -569,11 +569,11 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     const { bearer } = await account();
     const id = uuid();
     await push("/v1/sync/list-items", bearer, [item(id, T0)]);
-    expect((await push("/v1/sync/list-items", bearer, [tombstone(id, T0)])).body.results).toEqual([{ id, outcome: "applied" }]);
-    expect((await push("/v1/sync/list-items", bearer, [item(id, T0)])).body.results).toEqual([{ id, outcome: "stale" }]);
+    expect((await push("/v1/sync/list-items", bearer, [tombstone(id, T0)])).body.results).toEqual([{ id, outcome: "applied", updatedAt: T0 }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, T0)])).body.results).toEqual([{ id, outcome: "stale", updatedAt: T0 }]);
     expect((await pull("/v1/sync/list-items", bearer)).body.rows).toEqual([{ id, updatedAt: T0, deleted: true, kind: null, title: null, isDone: null, createdAt: null }]);
     // A later edit brings it back (re-adding after a delete on another phone).
-    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 1, { title: "back" })])).body.results).toEqual([{ id, outcome: "applied" }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, T0 + 1, { title: "back" })])).body.results).toEqual([{ id, outcome: "applied", updatedAt: T0 + 1 }]);
     expect((await pull("/v1/sync/list-items", bearer)).body.rows[0]).toMatchObject({ deleted: false, title: "back" });
   });
 
@@ -589,9 +589,9 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
   it("a deletion of a row the server never had is kept, so a starter removed before sign-in stays removed", async () => {
     const { bearer } = await account();
     const id = STARTER_LIST_ITEM_IDS.concertTickets;
-    expect((await push("/v1/sync/list-items", bearer, [tombstone(id, T0)])).body.results).toEqual([{ id, outcome: "applied" }]);
+    expect((await push("/v1/sync/list-items", bearer, [tombstone(id, T0)])).body.results).toEqual([{ id, outcome: "applied", updatedAt: T0 }]);
     // A second phone's fresh seed carries the starter time and loses.
-    expect((await push("/v1/sync/list-items", bearer, [item(id, STARTER_UPDATED_AT, { kind: "get", title: "Concert tickets" })])).body.results).toEqual([{ id, outcome: "stale" }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, STARTER_UPDATED_AT, { kind: "get", title: "Concert tickets" })])).body.results).toEqual([{ id, outcome: "stale", updatedAt: T0 }]);
     expect((await pull("/v1/sync/list-items", bearer)).body.rows[0]).toMatchObject({ id, deleted: true });
   });
 
@@ -607,6 +607,59 @@ describe("merge: last writer wins by the phone's time; deletions are tombstones"
     // A real change made a little later on another phone still wins.
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect((await push("/v1/sync/list-items", bearer, [item(id, Date.now(), { title: "now" })])).body.results[0]!.outcome).toBe("applied");
+  });
+
+  it("answers each pushed row with the time it stored, held to the server's clock, the time the next pull returns (task 241 round 2)", async () => {
+    const { bearer } = await account();
+    const id = uuid();
+    const deletedId = uuid();
+    // A phone whose clock runs 10 minutes ahead.
+    const ahead = Date.now() + 10 * MINUTE;
+    const before = Date.now();
+    const answer = await push("/v1/sync/list-items", bearer, [item(id, ahead, { title: "from a phone ahead" }), tombstone(deletedId, ahead)]);
+    const after = Date.now();
+    expect(answer.status).toBe(200);
+    const [live, deletion] = answer.body.results as { id: string; outcome: string; updatedAt?: number }[];
+    for (const result of [live!, deletion!]) {
+      expect(result.outcome).toBe("applied");
+      expect(result.updatedAt).toBeGreaterThanOrEqual(before);
+      expect(result.updatedAt).toBeLessThanOrEqual(after);
+      expect(result.updatedAt).toBeLessThan(ahead);
+    }
+    const pulled = (await pull("/v1/sync/list-items", bearer)).body.rows;
+    expect(pulled.find((row) => row.id === id)?.updatedAt).toBe(live!.updatedAt);
+    expect(pulled.find((row) => row.id === deletedId)?.updatedAt).toBe(deletion!.updatedAt);
+    // Stale: the time the server holds, not the time sent.
+    const stale = await push("/v1/sync/list-items", bearer, [item(id, T0, { title: "older" })]);
+    expect(stale.body.results).toEqual([{ id, outcome: "stale", updatedAt: live!.updatedAt }]);
+    // A phone behind the server: stored as sent.
+    expect((await push("/v1/sync/list-items", bearer, [item(uuid(), T0 + 7)])).body.results[0]).toMatchObject({ outcome: "applied", updatedAt: T0 + 7 });
+  });
+
+  it("leaves the time out for limit_reached (nothing of the push was stored for that row)", async () => {
+    const { bearer } = await account();
+    const cap = SYNC_TABLES.calendarLinks.cap;
+    const ids = Array.from({ length: cap + 1 }, () => uuid());
+    const answer = await push("/v1/sync/calendar-links", bearer, ids.map((id) => link(id, T0)));
+    const last = answer.body.results.at(-1) as Record<string, unknown>;
+    expect(last).toEqual({ id: ids.at(-1), outcome: "limit_reached" });
+    expect(answer.body.results.slice(0, cap).every((result) => (result as { updatedAt?: number }).updatedAt === T0)).toBe(true);
+  });
+
+  it("answers each pushed setting with the time it stored, held to the server's clock (task 241 round 2)", async () => {
+    const { bearer } = await account();
+    const ahead = Date.now() + 10 * MINUTE;
+    const before = Date.now();
+    const first = (await (await call("POST", "/v1/sync/settings", bearer, { zip: { value: "10001", updatedAt: ahead } })).json()) as { results: { key: string; outcome: string; updatedAt: number }[] };
+    const after = Date.now();
+    const stored = first.results[0]!;
+    expect(stored.outcome).toBe("applied");
+    expect(stored.updatedAt).toBeGreaterThanOrEqual(before);
+    expect(stored.updatedAt).toBeLessThanOrEqual(after);
+    const pulled = (await (await call("GET", "/v1/sync/settings", bearer)).json()) as { zip: { updatedAt: number } };
+    expect(pulled.zip.updatedAt).toBe(stored.updatedAt);
+    const stale = await call("POST", "/v1/sync/settings", bearer, { zip: { value: "94110", updatedAt: T0 }, hudHue: { value: 10, updatedAt: T0 } });
+    expect(await stale.json()).toEqual({ results: [{ key: "zip", outcome: "stale", updatedAt: stored.updatedAt }, { key: "hudHue", outcome: "applied", updatedAt: T0 }] });
   });
 
   it("pulls follow the server's order of writes: a late push with an early time still reaches a phone that pulled before", async () => {
@@ -963,7 +1016,7 @@ describe("bounds", () => {
     const others = Array.from({ length: cap }, () => uuid());
     const answer = await push("/v1/sync/calendar-links", bearer, [link(x, T0), ...others.map((id, i) => tombstone(id, T0 + 200 + i))]);
     expect(answer.status).toBe(200);
-    expect(answer.body.results[0]).toEqual({ id: x, outcome: "stale" });
+    expect(answer.body.results[0]).toEqual({ id: x, outcome: "stale", updatedAt: T0 + 100 });
     expect(answer.body.results.slice(1).every((result) => result.outcome === "applied")).toBe(true);
     const stored = await db().select().from(syncCalendarLinks).where(eq(syncCalendarLinks.userId, userId));
     expect(stored.map((row) => row.id)).not.toContain(x);
@@ -1040,7 +1093,7 @@ describe("stable IDs", () => {
   it("accepts upper-case IDs and answers in lower case", async () => {
     const { bearer } = await account();
     const id = uuid().toUpperCase();
-    expect((await push("/v1/sync/list-items", bearer, [item(id, T0)])).body.results).toEqual([{ id: id.toLowerCase(), outcome: "applied" }]);
+    expect((await push("/v1/sync/list-items", bearer, [item(id, T0)])).body.results).toEqual([{ id: id.toLowerCase(), outcome: "applied", updatedAt: T0 }]);
     const upperSite = await site("https://news.example.com/", T0);
     expect((await push("/v1/sync/sites", bearer, [{ ...upperSite, id: upperSite.id.toUpperCase() }])).status).toBe(200);
   });
@@ -1108,10 +1161,10 @@ describe("settings: each key merged by its own time", () => {
   it("keeps two phones' changes to different settings, and the later change of one setting", async () => {
     const { bearer } = await account();
     const first = await call("POST", "/v1/sync/settings", bearer, { zip: { value: "10001", updatedAt: T0 }, hudHue: { value: 120, updatedAt: T0 } });
-    expect(await first.json()).toEqual({ results: [{ key: "zip", outcome: "applied" }, { key: "hudHue", outcome: "applied" }] });
+    expect(await first.json()).toEqual({ results: [{ key: "zip", outcome: "applied", updatedAt: T0 }, { key: "hudHue", outcome: "applied", updatedAt: T0 }] });
     // Another phone changed only the hue, later, and the zip earlier.
     const second = await call("POST", "/v1/sync/settings", bearer, { zip: { value: "90210", updatedAt: T0 - 1 }, hudHue: { value: 200, updatedAt: T0 + 1 } });
-    expect(await second.json()).toEqual({ results: [{ key: "zip", outcome: "stale" }, { key: "hudHue", outcome: "applied" }] });
+    expect(await second.json()).toEqual({ results: [{ key: "zip", outcome: "stale", updatedAt: T0 }, { key: "hudHue", outcome: "applied", updatedAt: T0 + 1 }] });
     await call("POST", "/v1/sync/settings", bearer, { hudLightness: { value: null, updatedAt: T0 } });
     const pulled = await call("GET", "/v1/sync/settings", bearer);
     expect(pulled.headers.get("cache-control")).toBe("no-store");

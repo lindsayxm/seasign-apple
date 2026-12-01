@@ -430,10 +430,18 @@ function pushRequestSchema(collection: Collection) {
     .openapi(`Sync${collection.title}Push`);
 }
 
+/**
+ * The words of a push result's `updatedAt` (task 241 round 2), the contract
+ * for the phone, also in memory/architecture.md (task 241 entry).
+ */
+const STORED_TIME_DESCRIPTION =
+  "The updatedAt the server holds for this row after the push, Unix ms: when applied, the time stored, which is the time sent held to the server's clock (earlier than the time sent when the phone's clock is ahead); when stale, the stored row's time. Left out for limit_reached. Keep it as the time the server is known to hold (not the time sent), and give the row that time too when it has not changed since it was sent, so the next pull's copy is not taken for an older one";
+
 const PushResultSchema = z
   .object({
     id: z.string().openapi({ description: "The row's id, lower case" }),
     outcome: z.enum(["applied", "stale", "limit_reached"]).openapi({ description: OUTCOME_DESCRIPTION }),
+    updatedAt: z.number().int().optional().openapi({ description: STORED_TIME_DESCRIPTION }),
   })
   .openapi("SyncPushResult");
 
@@ -771,6 +779,14 @@ const SettingsPushAnswerSchema = z
         .object({
           key: z.enum(SYNCED_SETTING_KEYS).openapi({ description: "The setting" }),
           outcome: z.enum(["applied", "stale"]).openapi({ description: "applied: stored. stale: the server holds a change as new or newer; pull to get it" }),
+          updatedAt: z
+            .number()
+            .int()
+            .optional()
+            .openapi({
+              description:
+                "The updatedAt the server holds for this setting after the push, Unix ms: when applied, the time stored (the time sent held to the server's clock); when stale, the stored one. Keep it as the time the server is known to hold, and give the setting that time too when it has not changed since it was sent",
+            }),
         })
         .openapi("SyncSettingResult"),
     ),

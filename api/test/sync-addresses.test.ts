@@ -99,7 +99,7 @@ describe("address rules on the sync routes (task 235)", () => {
     expect(await status("/v1/sync/sites", bearer, await site(url, T0 + 1, { mode: "links", feedUrl: null }))).toBe(400);
     const response = await call("POST", "/v1/sync/sites", bearer, { rows: [{ id, updatedAt: T0 + 2, deleted: true }] });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ results: [{ id, outcome: "applied" }] });
+    expect(await response.json()).toEqual({ results: [{ id, outcome: "applied", updatedAt: T0 + 2 }] });
     const [row] = await db().select().from(syncSites);
     expect(row).toMatchObject({ id, url: null, deletedAt: T0 + 2 });
   });

@@ -58,6 +58,8 @@ describe("/v1/sync/listen-links", () => {
     const { bearer } = await account();
     const first = await push(bearer, [await row("youtube_channel", CHANNEL)]);
     expect(first.body.results[0]!.outcome).toBe("applied");
+    // The time stored (task 241 round 2), shared with the other collections.
+    expect((first.body.results[0] as { updatedAt?: number }).updatedAt).toBe(T0);
     // A second phone adds the same channel later: the same row, updated.
     const second = await push(bearer, [await row("youtube_channel", CHANNEL, T0 + 1, { name: "Renamed" })]);
     expect(second.body.results[0]!.outcome).toBe("applied");
