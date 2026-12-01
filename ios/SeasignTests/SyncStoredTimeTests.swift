@@ -254,6 +254,26 @@ private final class Box<T>: @unchecked Sendable {
         #expect(await quietPushes(phone) == 0)
     }
 
+    /// A site and a calendar link (both start with no `updatedAt` of their
+    /// own, their time is `createdAt`) with the phone ahead: each takes the
+    /// stored time, and quiet cycles push nothing.
+    @Test func aSiteAndACalendarLinkTakeTheStoredTime() async throws {
+        skewed()
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let site = Site(url: "https://blog.example.com/", title: "A blog", category: "Sci", mode: .feed, feedUrl: nil, createdAt: clock.now)
+        _ = FeedStore(context: phone.context).insert(site)
+        let link = CalendarLink(name: "Family", url: "https://cal.example.com/family.ics", createdAt: clock.now)
+        _ = EventsStore(context: phone.context).insert(link)
+        await cycles(phone, 2)
+        for (table, id) in [(SyncTable.sites, SyncIDs.wire(site.id)), (.calendarLinks, SyncIDs.wire(link.id))] {
+            let stored = try #require(server.live(table)[id])
+            #expect(phone.marks().first { $0.table == table.rawValue && $0.rowID == id }?.serverUpdatedAt == stored.updatedAt)
+        }
+        #expect(phone.sites().first.map { ms($0.updatedAt ?? $0.createdAt) } == server.live(.sites).values.first?.updatedAt)
+        #expect(phone.links().first.map { ms($0.updatedAt ?? $0.createdAt) } == server.live(.calendarLinks).values.first?.updatedAt)
+        #expect(await quietPushes(phone) == 0)
+    }
+
     /// The phone's clock behind the server's (no clamp): stored as sent, the
     /// row's time unchanged, nothing pushed again.
     @Test func thePhoneBehindTheServerKeepsItsTime() async throws {

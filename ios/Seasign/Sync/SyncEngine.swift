@@ -852,7 +852,7 @@ final class SyncEngine {
                     // too when it has not changed since it was sent (read
                     // now, after the await), else it stays changed and goes.
                     let stored = Self.storedTime(outcomes[key]?.storedAt, sent: setting.updatedAt)
-                    if local.settings()[key] == setting { local.setTime(key, stored) }
+                    if stored != setting.updatedAt, local.settings()[key] == setting { local.setTime(key, stored) }
                     mark.serverUpdatedAt = stored
                     clearHold(mark)
                     if key == .aiInterests {
