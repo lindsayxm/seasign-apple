@@ -1,11 +1,11 @@
 ---
 id: 250
 title: iOS: Listen screen, Listen section in Settings, podcast player
-status: backlog
-owner: 
+status: in-progress
+owner: implementer-4
 depends_on: []
 created: 2026-12-01T01:00:40Z
-updated: 2026-12-01T01:10:50Z
+updated: 2026-12-01T01:29:09Z
 ---
 
 ## Goal
@@ -29,3 +29,5 @@ Plan: plans/2026-11-30-listen.md items 5 and 6 (item 7, sync, is a later task). 
 
 - 2026-12-01T01:00:40Z [li] created (backlog)
 - 2026-12-01T01:10:50Z [li] LEAD 2026-11-30, the user's answers (memory/decisions/2026-11-30-user-decisions.md): (1) background audio APPROVED: add UIBackgroundModes audio in ios/project.yml (keep remote-notification) and run xcodegen generate. (2) Starter rows on a fresh install, in this order: podcast StarTalk with Neil deGrasse Tyson (feed https://feeds.simplecast.com/4T39_jAj), YouTube channel The Diary Of A CEO (https://www.youtube.com/@TheDiaryOfACEO/videos; channel ID UCGq-a57w-aPwyi3pW7XLiHw), YouTube Music playlist https://music.youtube.com/playlist?list=PLSGWp60h5B1Y (owner lindsay.making, name hum@n_3l3m3nts). Store their canonical forms and names so the screen shows them before the first refresh. (3) Wording approved, use exactly: section header 'Listen'; 'Paste a link to add it to Listen.'; 'A podcast feed plays inside Seasign, with the screen off too. Paste the show's RSS feed address.'; 'A YouTube channel or playlist shows its newest video or its name and opens in YouTube. Paste the channel's page or the playlist's link.'; at the limit 'Listen holds up to 20 links. Remove one to add another.' Any other line a person sees (errors for a link that cannot be read, player labels) is new wording: keep it short, in the style of the Sites section, and list it in the report for approval. Row text: 'name - title' with a plain hyphen between spaces, text only, no thumbnail. A YouTube Music playlist opens with its music.youtube.com link, a channel row opens the newest video's watch link.
+- 2026-12-01T01:29:09Z [li] status: backlog → todo
+- 2026-12-01T01:29:09Z [implementer-4] status: todo → in-progress — claimed by implementer-4
