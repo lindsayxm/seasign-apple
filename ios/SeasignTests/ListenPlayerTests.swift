@@ -179,6 +179,24 @@ final class PauseProbeSpeaker: SpeechSpeaking {
         #expect(outputs.value.count == 1)
     }
 
+    /// AVPlayer's own pause can arrive before the interruption, and the
+    /// output may start again when it ends: the output is paused again and
+    /// the player stays paused.
+    @Test func anOutputThatResumesOnItsOwnIsPausedAgain() throws {
+        let player = player()
+        player.play(episode())
+        let output = try #require(outputs.value.first)
+        output.onEvent?(.playing(true))
+        output.onEvent?(.playing(false))
+        #expect(player.phase == .paused)
+        let pausesBefore = output.calls.filter { $0 == "pause" }.count
+        events.handler?(.interrupted)
+        output.onEvent?(.playing(true))
+        #expect(output.calls.filter { $0 == "pause" }.count == pausesBefore + 2)
+        #expect(player.phase == .paused)
+        #expect(nowPlaying.shown.last?.isPlaying == false)
+    }
+
     @Test func anotherEpisodeReplacesTheOneLoaded() throws {
         let player = player()
         player.play(episode("a"))

@@ -219,6 +219,9 @@ final class ListenPlayer {
     func handle(_ event: ListenSessionEvent) {
         switch event {
         case .interrupted, .routeLost:
+            // The output too, even when AVPlayer's own pause already
+            // arrived and the phase reads paused.
+            if phase == .paused { output?.pause() }
             pause()
         case .servicesReset:
             // The player and the session are no longer usable.
@@ -240,6 +243,10 @@ final class ListenPlayer {
             if playing, phase == .loading {
                 phase = .playing
                 publish()
+            } else if playing, phase == .paused {
+                // Sound that nobody asked for (the output resuming on its
+                // own after an interruption): it never starts by itself.
+                output?.pause()
             } else if !playing, phase == .playing {
                 // The output stopped on its own (headphones pulled out).
                 phase = .paused
