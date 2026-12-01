@@ -328,6 +328,26 @@ enum AISharingNotice {
     static let decline = "Not now"
 }
 
+/// The line on a phone that took Let AI Search from another phone (task
+/// 247: the mode syncs) but has not given its own one-time confirmation
+/// here (`aiSharingConfirmed` is this phone's and never syncs), so the pill
+/// shows Use My List and Search now is off (task 254; wording approved by
+/// the user on 2026-11-30). Text only: it enables nothing, and moving the
+/// pill still asks the confirmation (`AISharingNotice`).
+enum AIConfirmHereNotice {
+    static let line = "Turn on Let AI Search on this iPhone to use it here."
+
+    /// The line, only when the stored choice is Let AI Search, an interest
+    /// is set, this phone has not confirmed, and every other precondition
+    /// is met (so no other reason line shows). `.ready` already needs the
+    /// AI tier and a session (`AIRule.mayRun`), so a free, 2.99, lapsed,
+    /// unknown or signed-out phone never gets it and keeps its own line.
+    static func line(storedMode: AIMode, interests: [String], confirmed: Bool, precondition: AIPrecondition) -> String? {
+        guard storedMode == .aiSearch, !interests.isEmpty, !confirmed, precondition == .ready else { return nil }
+        return line
+    }
+}
+
 /// Why a search was not sent, or what went wrong with one.
 enum AISearchProblem: Equatable, Sendable {
     /// 400 `invalid_request`.

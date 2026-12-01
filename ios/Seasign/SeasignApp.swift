@@ -108,7 +108,9 @@ struct SeasignApp: App {
             // session token and confirmed, with AI-found items, likewise (it
             // implies the feed sample); `-debugAIConfirmation YES` (with
             // `-debugAI`) not confirmed yet, so the AI section in Settings
-            // shows the one-time confirmation when it appears.
+            // shows the one-time confirmation when it appears;
+            // `-debugAIFromOtherPhone YES` (with `-debugAI`) Let AI Search as
+            // if taken from another phone, not confirmed here (task 254).
             // `-debugSeedLink <link>` one public calendar link in a store held
             // in memory, asked for from the API as usual (`EventsModel.seeded`).
             let defaults = UserDefaults.standard
@@ -178,7 +180,8 @@ struct SeasignApp: App {
                 showAI: showAI,
                 savedProblem: savedProblem,
                 savedNotesFull: defaults.bool(forKey: "debugSavedNotesFull"),
-                aiAsksConfirmation: defaults.bool(forKey: "debugAIConfirmation")
+                aiAsksConfirmation: defaults.bool(forKey: "debugAIConfirmation"),
+                aiFromOtherPhone: defaults.bool(forKey: "debugAIFromOtherPhone")
             )
             // With `-debugAI` the real Keychain is never used, even when the
             // samples could not be built: the fallback holds a fake session
@@ -439,6 +442,7 @@ struct SeasignApp: App {
         savedProblem: SavedModel.Problem? = nil,
         savedNotesFull: Bool = false,
         aiAsksConfirmation: Bool = false,
+        aiFromOtherPhone: Bool = false,
         feedSample: (ModelContext) throws -> FeedModel = { try FeedModel.sample(context: $0) }
     ) -> (feed: FeedModel, saved: SavedModel, ai: AISearchModel?) {
         guard showFeed || showSaved || showAI || savedProblem != nil,
@@ -454,7 +458,10 @@ struct SeasignApp: App {
         if showAI {
             if sampleFeed !== feed {
                 sampleFeed.addSampleAIItems()
-                ai = AISearchModel.sample(feed: sampleFeed, context: context, subscription: subscription, asksConfirmation: aiAsksConfirmation)
+                ai = AISearchModel.sample(
+                    feed: sampleFeed, context: context, subscription: subscription,
+                    asksConfirmation: aiAsksConfirmation, fromOtherPhone: aiFromOtherPhone
+                )
             } else {
                 ai = AISearchModel.debugFallback(feed: sampleFeed, context: context, subscription: subscription)
             }

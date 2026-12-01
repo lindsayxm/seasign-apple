@@ -266,6 +266,13 @@ final class AISearchModel {
         needsConfirmation && precondition == .ready
     }
 
+    /// The line asking to turn Let AI Search on here, on a phone that took
+    /// it from another phone but has not confirmed (task 254). Read only by
+    /// the AI section; nothing that decides a search reads it.
+    var confirmHereLine: String? {
+        AIConfirmHereNotice.line(storedMode: mode, interests: interests, confirmed: confirmed, precondition: precondition)
+    }
+
     /// Whether "Search now" can be tapped.
     var canSearchNow: Bool {
         !isCheckingSubscription
@@ -725,17 +732,23 @@ extension AISearchModel {
     /// `FeedModel.addSampleAIItems`. `asksConfirmation`
     /// (`-debugAIConfirmation YES`): not confirmed yet, on Use My List, and
     /// Settings shows the confirmation when the AI section appears.
+    /// `fromOtherPhone` (`-debugAIFromOtherPhone YES`, task 254): Let AI
+    /// Search stored as if pulled from another phone, not confirmed here,
+    /// no confirmation shown, so the AI section shows
+    /// `AIConfirmHereNotice.line`.
     static func sample(
         feed: FeedModel,
         context: ModelContext,
         subscription: any SubscriptionSource,
         now: Date = Date(),
-        asksConfirmation: Bool = false
+        asksConfirmation: Bool = false,
+        fromOtherPhone: Bool = false
     ) -> AISearchModel {
+        let asksConfirmation = asksConfirmation && !fromOtherPhone
         let settings = SkyStore(context: context).settings()
         settings.aiModeRaw = (asksConfirmation ? AIMode.myList : .aiSearch).rawValue
         settings.aiInterestsText = "tide pools, new telescopes, lake ice"
-        settings.aiSharingConfirmed = !asksConfirmation
+        settings.aiSharingConfirmed = !asksConfirmation && !fromOtherPhone
         try? context.save()
         let model = AISearchModel(
             context: context,
@@ -746,7 +759,7 @@ extension AISearchModel {
         )
         model.isFrozen = true
         model.debugShowsConfirmation = asksConfirmation
-        if !asksConfirmation {
+        if !asksConfirmation, !fromOtherPhone {
             model.lastSearch = LastSearch(at: now.addingTimeInterval(-2 * 3600), found: 3, kept: false)
         }
         return model

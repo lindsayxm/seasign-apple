@@ -92,8 +92,8 @@ final class ListenModel {
     }
 
     /// Under a link Settings lists past the first `maxLinks` (task 252, in
-    /// the words of `FeedModel.notInUseNote`; wording for the user's
-    /// approval).
+    /// the words of `FeedModel.notInUseNote`; wording approved by the user
+    /// on 2026-11-30).
     nonisolated static let notInUseNote = "Not in use: Listen reads the first 20 links. Remove a link to use this one."
 
     /// False for a link past the first `maxLinks`: listed in Settings so it

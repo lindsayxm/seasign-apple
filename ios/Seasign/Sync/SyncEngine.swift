@@ -1664,7 +1664,7 @@ enum SyncWords {
         case .sites: "Your account holds up to 50 sites, so some on this iPhone aren't synced."
         case .savedItems: "Your account holds up to 1,000 saved articles, so some on this iPhone aren't synced."
         case .listItems: "Your account holds up to 500 list items, so some on this iPhone aren't synced."
-        // Task 252, wording for the user's approval.
+        // Task 252, wording approved by the user on 2026-11-30.
         case .listenLinks: "Your account holds up to 20 Listen links, so some on this iPhone aren't synced."
         }
     }
@@ -1690,15 +1690,15 @@ enum SyncWords {
                 : "\(count) list items are too long to sync. Shorten them to sync them."
         case .listenLinks:
             // Never shown: a Listen link's only text is its name, which is
-            // trimmed in the pushed copy, never held (task 252). Wording for
-            // the user's approval all the same.
+            // trimmed in the pushed copy, never held (task 252). Wording
+            // approved by the user on 2026-11-30 all the same.
             return one ? "1 Listen link can't be synced. It stays on this iPhone."
                 : "\(count) Listen links can't be synced. They stay on this iPhone."
         }
     }
 
     /// The interests are held because they are longer than the account
-    /// takes (task 247; wording for the user's approval). Shown under them
+    /// takes (task 247; wording approved by the user on 2026-11-30). Shown under them
     /// in the AI section while held.
     static let interestsTooLong = "Your interests are too long to sync. Shorten them to sync them."
 }

@@ -54,6 +54,10 @@ struct AISettingsSection: View {
                 AIPlanUpsellView(upsell: upsell)
             } else if let reason = model.precondition.message {
                 note(reason, warning: model.shownMode == .myList)
+            } else if let confirmHere = model.confirmHereLine {
+                // Let AI Search came from another phone; this one has not
+                // confirmed (task 254). Text only.
+                note(confirmHere, warning: model.shownMode == .myList)
             }
             note("With Let AI Search enabled, articles are added to your feed based on your interests. This helps find information on new or emerging topics not yet on your radar.")
             note(AISharingNotice.line)

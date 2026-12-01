@@ -295,8 +295,8 @@ enum ListenTime {
 }
 
 /// Every line Listen shows. The first five are the user's approved wording
-/// (2026-11-30, task 250's LEAD note); every other line is new and listed in
-/// the task's report for the user's approval.
+/// (2026-11-30, task 250's LEAD note); the rest were approved by the user
+/// later on 2026-11-30 (`memory/decisions/2026-11-30-user-decisions.md`).
 enum ListenWords {
     // MARK: Approved
 
@@ -306,7 +306,7 @@ enum ListenWords {
     static let youtubeNote = "A YouTube channel or playlist shows its newest video or its name and opens in YouTube. Paste the channel's page or the playlist's link."
     static let limitReached = "Listen holds up to \(ListenModel.maxLinks) links. Remove one to add another."
 
-    // MARK: New, for approval
+    // MARK: Approved later on 2026-11-30
 
     // Settings
     static let fieldLabel = "Link"
