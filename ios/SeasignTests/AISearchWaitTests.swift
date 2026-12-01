@@ -311,6 +311,104 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(stub.count == 1)
     }
 
+    /// A stored refusal day further ahead than a day and a margin
+    /// (`AISearchModel.longestStoredWait`) is not believed (task 240): the
+    /// 403 came while the clock ran ahead, or the value is not a time. It
+    /// lapses at launch like a refusal without its day, and one automatic
+    /// attempt asks the server again; the server decides.
+    @Test(arguments: ["inf", "-inf", "nan", "1e300", "far"])
+    func anUnbelievableRefusalDayLapsesAtLaunch(day: String) async throws {
+        let launch = try firstLaunch()
+        let stored = day == "far"
+            ? String(Int(clock.now.addingTimeInterval(AISearchModel.longestStoredWait + 60).timeIntervalSince1970))
+            : day
+        try settings(launch.context).aiServerRefusalRaw = AISearchProblem.subscriptionRequired.rawValue + "|" + stored
+        try launch.context.save()
+        let (ai, feed) = open(launch)
+        #expect(ai.serverRefusal == nil)
+        #expect(ai.serverRefusalUntil == nil)
+        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
+        #expect(ai.isActive)
+        #expect(feed.showsAI)
+        await trigger(ai, times: 3)
+        #expect(stub.count == 1)
+    }
+
+    /// A day up to the margin ahead is kept: the next UTC day after a
+    /// refused request is at most a day ahead of a clock that did not move.
+    @Test func aBelievableRefusalDayIsKept() async throws {
+        let launch = try firstLaunch()
+        let longest = clock.now.addingTimeInterval(AISearchModel.longestStoredWait)
+        try settings(launch.context).aiServerRefusalRaw = AISearchProblem.aiPlanRequired.rawValue + "|" + String(Int(longest.timeIntervalSince1970))
+        try launch.context.save()
+        let (ai, _) = open(launch)
+        #expect(ai.serverRefusal == .aiPlanRequired)
+        #expect(ai.serverRefusalUntil == longest)
+        await trigger(ai, times: 3)
+        #expect(stub.count == 0)
+    }
+
+    /// A 403 taken while the clock ran a year ahead, then the clock is put
+    /// right in the same run: the refusal is not kept for a year; the next
+    /// automatic attempt asks again.
+    @Test func aRefusalTakenWithTheClockAYearAheadLapsesWhenTheClockIsPutRight() async throws {
+        let launch = try firstLaunch()
+        let (ai, _) = open(launch)
+        let right = clock.now
+        clock.advance(365 * 86_400)
+        stub.answer(.init(code: 403), discoverErrorJSON("subscription_required"))
+        await ai.searchNow()
+        #expect(ai.serverRefusal == .subscriptionRequired)
+        #expect(stub.count == 1)
+        clock.now = right
+        stub.answer(.ok, discoverJSONThreeItems)
+        await trigger(ai, times: 3)
+        #expect(stub.count == 2)
+        #expect(ai.serverRefusal == nil)
+        #expect(ai.isActive)
+    }
+
+    /// THE HARD RULE: the cap only removes a reason not to send. A lapsed
+    /// phone whose far-future refusal day is dropped still sends nothing,
+    /// automatic or Search now, in this run or after a relaunch: the fresh
+    /// read before every search decides. `SplitSubscription` never calls
+    /// back, so only the cap can drop the refusal here, and `access` says
+    /// the AI tier while every fresh read says lapsed.
+    @Test(arguments: ["inf", "1e300", "far"])
+    func aLapsedPhoneSendsNothingAfterTheCapDropsAFarDay(day: String) async throws {
+        let subscription = SplitSubscription(access: .ai, fresh: .lapsed)
+        let launch = try firstLaunch(subscription: subscription)
+        let stored = day == "far" ? String(Int(instant("2027-11-16T00:00:00Z").timeIntervalSince1970)) : day
+        try settings(launch.context).aiServerRefusalRaw = AISearchProblem.subscriptionRequired.rawValue + "|" + stored
+        try launch.context.save()
+        let (ai, _) = open(launch)
+        #expect(ai.serverRefusal == nil)
+        stub.answer(.ok, discoverJSONThreeItems)
+        await trigger(ai, times: 3)
+        await ai.searchNow()
+        #expect(subscription.reads == 4)
+        #expect(stub.count == 0)
+        let (relaunched, _) = open(launch)
+        await trigger(relaunched, times: 2)
+        await relaunched.searchNow()
+        #expect(subscription.reads == 7)
+        #expect(stub.count == 0)
+
+        // Lapsed in `access` too: AI is not on and nothing AI-found shows.
+        let lapsed = try firstLaunch(subscription: TestSubscription(.lapsed))
+        try settings(lapsed.context).aiServerRefusalRaw = AISearchProblem.subscriptionRequired.rawValue + "|" + stored
+        try lapsed.context.save()
+        let (off, feed) = open(lapsed)
+        #expect(off.serverRefusal == nil)
+        #expect(!off.isActive)
+        #expect(!feed.showsAI)
+        await trigger(off, times: 2)
+        await off.searchNow()
+        #expect(stub.count == 0)
+        #expect(!off.isActive)
+        #expect(!feed.showsAI)
+    }
+
     /// A request sent before UTC midnight and answered after it counts for
     /// the day it was sent (task 238 rework): the new day's search is not
     /// skipped. A 504, a 502 and a 500 count the same way (task 246).

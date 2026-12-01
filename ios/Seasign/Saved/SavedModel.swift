@@ -199,13 +199,14 @@ final class SavedModel {
     }
 
     /// What the editor keeps of `typed`, the field's new text, when it
-    /// showed `previous`: `typed` itself when it fits both caps or grows
-    /// neither measure; otherwise, for text added in one place, `previous`
-    /// with only as much of it as fits (none, when the note is already
-    /// full), and for anything else `previous` unchanged. So the result is
-    /// always `typed` or holds all of `previous`. Compared by Unicode
-    /// scalars, so a mark typed onto a letter never counts as replacing the
-    /// letter. Added text is trimmed only between its whole characters, and
+    /// showed `previous`: `typed` itself when it fits both caps, grows
+    /// neither measure, or only deletes; otherwise, for text added in one
+    /// place, `previous` with only as much of it as fits (none, when the
+    /// note is already full), and for anything else `previous` unchanged.
+    /// So the result is always `typed` or holds all of `previous`. Compared
+    /// by Unicode scalars, so a mark typed onto a letter never counts as
+    /// replacing the letter. Added text goes in only between the old text's
+    /// characters, is trimmed only between its own whole characters, and
     /// only where nothing of it joins the old text's characters.
     nonisolated static func fittedNotes(_ typed: String, previous: String) -> String {
         func fits(_ text: String) -> Bool { text.utf16.count <= SyncCaps.savedNotes && text.count <= notesLimit }
@@ -213,26 +214,45 @@ final class SavedModel {
         if typed.count <= previous.count, typed.utf16.count <= previous.utf16.count { return typed }
         let old = Array(previous.unicodeScalars)
         let new = Array(typed.unicodeScalars)
+        // The longest common start and the longest common end, each on its
+        // own (they may overlap).
         var head = 0
         while head < old.count, head < new.count, old[head] == new[head] { head += 1 }
         var tail = 0
-        while tail < old.count - head, tail < new.count - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        while tail < old.count, tail < new.count, old[old.count - 1 - tail] == new[new.count - 1 - tail] { tail += 1 }
+        // One run of scalars deleted is always taken (task 240), even when
+        // it raises the character count (a joiner or virama deleted splits
+        // a character in two): nothing is added.
+        if new.count < old.count, head + tail >= new.count { return typed }
         // Only a pure insertion is trimmed. Text that grew and also differs
         // elsewhere (two changes at once: a refused character still on
         // screen, an undo) would make everything between them look
         // replaced, so the note stays as it was.
-        guard head + tail == old.count else { return previous }
+        guard new.count > old.count, head + tail >= old.count else { return previous }
+        // Where the added text went in: any scalar offset from
+        // `old.count - tail` to `head` reads the same. The latest one that
+        // is a boundary between the old text's characters (task 240): the
+        // scalar comparison alone can put it inside an old character ("क"
+        // typed before an old "क्ष" matches the conjunct's first scalar).
+        var split = 0
+        var offset = 0
+        for character in previous {
+            offset += character.unicodeScalars.count
+            if offset > head { break }
+            split = offset
+        }
+        guard split >= old.count - tail else { return previous }
         func text(_ scalars: some Sequence<Unicode.Scalar>) -> String {
             var view = String.UnicodeScalarView()
             view.append(contentsOf: scalars)
             return String(view)
         }
-        let before = text(old[..<head])
-        let after = text(old[(old.count - tail)...])
+        let before = text(old[..<split])
+        let after = text(old[split...])
         // Cut only between whole characters of the added text (task 237
         // rework round 4): half a flag, a dangling joiner or virama would
         // join the old text after it.
-        let added = Array(text(new[head..<(new.count - tail)]))
+        let added = Array(text(new[split..<(split + new.count - old.count)]))
         func joined(_ count: Int) -> String { before + String(added.prefix(count)) + after }
         // The most of the added text that fits (more never fits better).
         var low = 0
@@ -241,14 +261,25 @@ final class SavedModel {
             let middle = (low + high + 1) / 2
             if fits(joined(middle)) { low = middle } else { high = middle - 1 }
         }
-        // And whose characters are the old text's and the added ones'
-        // side by side, none joined across where they meet (a lone
-        // regional indicator would re-pair the old flags after it).
+        guard low > 0 else { return previous }
+        // And whose characters stay apart from the old text's where they
+        // meet (a lone regional indicator would re-pair the old flags
+        // after it). Characters only join across a seam, and whether they
+        // do depends only on the two characters beside it (task 240: the
+        // whole text was compared for every cut, 0.3 s for a long paste).
+        // The seam before the added text is the same for every cut.
+        if let last = before.last, !Self.staysApart(last, added[0]) { return previous }
+        var count = low
+        if let first = after.first {
+            while count > 0, !Self.staysApart(added[count - 1], first) { count -= 1 }
+        }
+        // One whole comparison confirms what the seams said; should it
+        // ever disagree, shorter cuts are compared whole as before.
         func characters(_ string: String) -> [[Unicode.Scalar]] { string.map { Array($0.unicodeScalars) } }
         let beforeCharacters = characters(before)
         let afterCharacters = characters(after)
         let addedCharacters = added.map { Array($0.unicodeScalars) }
-        for count in stride(from: low, to: 0, by: -1) {
+        for count in stride(from: count, to: 0, by: -1) {
             let result = joined(count)
             let apart: [[Unicode.Scalar]] = beforeCharacters + addedCharacters[..<count] + afterCharacters
             if characters(result) == apart { return result }
@@ -256,22 +287,34 @@ final class SavedModel {
         return previous
     }
 
+    /// Whether two characters written side by side stay those two
+    /// characters, neither joining the other nor trading scalars with it.
+    /// Enough to judge a seam: grapheme breaks look only back from a
+    /// break, and a character starts at one.
+    private nonisolated static func staysApart(_ left: Character, _ right: Character) -> Bool {
+        let both = Array(String(left) + String(right))
+        return both.count == 2 && both[0].unicodeScalars.count == left.unicodeScalars.count
+    }
+
     /// The line under the notes field, nil when there is room enough. It
     /// counts by whichever cap binds (characters, or UTF-16 units for text
     /// such as conjuncts and emoji) and never shows a negative number. The
-    /// wording was approved by the user on 2026-11-30.
-    nonisolated static func notesCounter(_ text: String) -> (text: String, warning: Bool)? {
+    /// wording was approved by the user on 2026-11-30. `region` is the
+    /// phone's region; the line is English, so its number is written the
+    /// English way ("2,000") whatever the region (task 240 tests this).
+    nonisolated static func notesCounter(_ text: String, region: Locale = .autoupdatingCurrent) -> (text: String, warning: Bool)? {
         let characters = notesLimit - text.count
         let units = SyncCaps.savedNotes - text.utf16.count
         let left = max(0, min(characters, units))
         guard left <= 200 else { return nil }
         if left > 0 { return (left == 1 ? "1 character left" : "\(left) characters left", false) }
-        return (characters <= units ? "Notes are full (\(groupedNotesLimit) characters)" : "Notes are full", true)
+        return (characters <= units ? "Notes are full (\(groupedNotesLimit(region: region)) characters)" : "Notes are full", true)
     }
 
     /// `notesLimit` with a grouping comma ("2,000"), the same in every
-    /// region, since the line around it is English.
-    private nonisolated static var groupedNotesLimit: String {
+    /// region, since the line around it is English: formatted in en_US,
+    /// never in `region`.
+    private nonisolated static func groupedNotesLimit(region _: Locale) -> String {
         notesLimit.formatted(.number.grouping(.automatic).locale(Locale(identifier: "en_US")))
     }
 
