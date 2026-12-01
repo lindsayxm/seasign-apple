@@ -37,6 +37,22 @@ final class SyncMark {
     /// echo of that push after a lost answer is known as this phone's own
     /// and never merged back. Nil: none sent.
     var notesSent: String?
+    /// Where `notesJoined` was joined (task 242 review, ruling 4): true at
+    /// the start of this phone's notes, false at the end. Nil: it stood
+    /// alone (this phone had no notes of its own), or not known; then it is
+    /// replaced only while it is still the whole note.
+    var notesJoinedFirst: Bool?
+    /// The `updatedAt` (ms) sent with `notesSent` (task 242 review, ruling
+    /// 1). Server notes equal to `notesSent` are this phone's echo only
+    /// when the server's row is not later than this: the server holds a
+    /// time back to its clock, never forward. Nil: no echo is known.
+    var notesSentAt: Int?
+    /// A saved article whose own notes are held as too long (task 242
+    /// review, ruling 2): the server's notes it met and did not merge (the
+    /// held note stays exactly as it is), the latest only. Merged into the
+    /// note once it can be sent again, before it is pushed, so a remote
+    /// version is never pushed over unseen. Nil: none.
+    var notesUnmerged: String?
 
     static let settingsTable = "settings"
 
@@ -53,9 +69,49 @@ final class SyncMark {
     /// what the notes merge remembered for it goes (task 242).
     func known(at ms: Int) {
         serverUpdatedAt = ms
-        notesJoined = nil
-        notesSent = nil
+        forgetNotes()
     }
+
+    /// What the notes merge remembered (task 242), all of it.
+    func forgetNotes() {
+        if notesJoined != nil { notesJoined = nil }
+        if notesJoinedFirst != nil { notesJoinedFirst = nil }
+        if notesSent != nil { notesSent = nil }
+        if notesSentAt != nil { notesSentAt = nil }
+        if notesUnmerged != nil { notesUnmerged = nil }
+    }
+
+    /// The notes memory as it is now, to put back after `known(at:)` where
+    /// the row stays never synced.
+    var notesMemory: NotesMemory {
+        NotesMemory(joined: notesJoined, joinedFirst: notesJoinedFirst, sent: notesSent, sentAt: notesSentAt, unmerged: notesUnmerged)
+    }
+
+    func restore(_ memory: NotesMemory) {
+        if notesJoined != memory.joined { notesJoined = memory.joined }
+        if notesJoinedFirst != memory.joinedFirst { notesJoinedFirst = memory.joinedFirst }
+        if notesSent != memory.sent { notesSent = memory.sent }
+        if notesSentAt != memory.sentAt { notesSentAt = memory.sentAt }
+        if notesUnmerged != memory.unmerged { notesUnmerged = memory.unmerged }
+    }
+
+    /// The server's notes in `notes` this phone sent, or nil: `notesSent`
+    /// when the server's row (at `serverTime`) is not later than the time
+    /// it was sent (ruling 1). Text equal to it at a later time is another
+    /// phone's, merged like any other.
+    func echo(at serverTime: Int) -> String? {
+        guard let notesSent, let notesSentAt, serverTime <= notesSentAt else { return nil }
+        return notesSent
+    }
+}
+
+/// What a `SyncMark` remembers for the notes merge (task 242).
+struct NotesMemory: Equatable {
+    var joined: String?
+    var joinedFirst: Bool?
+    var sent: String?
+    var sentAt: Int?
+    var unmerged: String?
 }
 
 /// Why a row's push is held back (`SyncMark.holdRaw`).

@@ -414,11 +414,14 @@ struct SyncLocal {
 
 /// How a saved article this phone never synced meets the server's notes
 /// (task 242). The launch migration's rule (`SyncRekey.mergedNotes`: the
-/// other text after a blank line, unless one already holds the other)
-/// appended every remote version beside the one merged before, and merged
-/// back the echo of this phone's own push. Two things remembered on the
-/// row's mark stop that: the server's notes last joined here, and the
-/// notes last sent.
+/// other text after a blank line, unless one already holds the other as
+/// whole paragraphs) appended every remote version beside the one merged
+/// before, and merged back the echo of this phone's own push. What is
+/// remembered on the row's mark stops that: the server's notes last joined
+/// here and at which edge, and the notes last sent with their time.
+///
+/// THE RULE above every choice here: repeated text is acceptable, lost text
+/// is not. Whenever a case is in doubt, the server's text is appended.
 @MainActor
 enum SyncNotes {
     static let joiner = "\n\n"
@@ -430,39 +433,44 @@ enum SyncNotes {
         /// remember (`SyncMark.notesJoined`); nil when no such block can be
         /// told apart (nothing was appended, or the two were one text).
         let joined: String?
+        /// Where `joined` stands: true at the start, false at the end, nil
+        /// when it is the whole note (`SyncMark.notesJoinedFirst`).
+        let joinedFirst: Bool?
     }
 
     /// - `local`: this phone's notes as they are now (own text, and the
     ///   block joined before, if any).
     /// - `incoming`: the server's notes.
-    /// - `joined`: the server's notes this phone last joined to its own.
-    /// - `sent`: the notes this phone last sent (cleaned, as pushed).
+    /// - `joined`, `joinedFirst`: the server's notes this phone last joined
+    ///   to its own, and where (true: the start, false: the end, nil: they
+    ///   were the whole note, or where is not known).
+    /// - `echo`: the notes this phone sent (cleaned, as pushed) when the
+    ///   server's row is not later than the time they were sent
+    ///   (`SyncMark.echo(at:)`), else nil.
     /// - `incomingFirst`: where the server's block goes when no block joined
     ///   before is found (the take branch puts the server's text first).
     ///
-    /// The server's notes equal to the notes this phone sent are its own
-    /// echo: nothing of another phone's is in them, so `local` stays as it
-    /// is (a trim made since stays a trim). Otherwise, when `local` is
-    /// exactly this phone's text and the block joined before, at the end or
-    /// at the start where it was joined, joiner included (or the block
-    /// alone), that block is a superseded remote version and gives way to
-    /// `incoming`, in its place. Never found inside the text by search:
-    /// a block the person has edited, or one that is not where it was
-    /// joined, is not removed, and `incoming` is appended as before.
-    /// Nothing this phone's own text holds is ever removed.
-    static func merge(local: String, incoming: String, joined: String?, sent: String?, incomingFirst: Bool) -> Merge {
-        if let sent, SyncText.clean(incoming) == SyncText.clean(sent) {
-            return Merge(notes: local, joined: joined)
+    /// The server's notes equal to `echo` are this phone's own: nothing of
+    /// another phone's is in them, so `local` stays as it is (a trim made
+    /// since stays a trim). Otherwise, the block joined before gives way to
+    /// `incoming` only where it was joined: the whole note when it stood
+    /// alone; else exactly at the remembered edge, joiner included. Never
+    /// searched for inside the text and never at the other edge, so a block
+    /// the person has edited, moved or typed again stays, and `incoming` is
+    /// appended as before. Nothing this phone's own text holds is removed.
+    static func merge(local: String, incoming: String, joined: String?, joinedFirst: Bool?, echo: String?, incomingFirst: Bool) -> Merge {
+        if let echo, SyncText.clean(incoming) == SyncText.clean(echo) {
+            return Merge(notes: local, joined: joined, joinedFirst: joinedFirst)
         }
         var own = local
         var first = incomingFirst
         if let joined, !isBlank(joined) {
             if same(local, joined) {
                 own = ""
-            } else if let rest = dropping(suffix: joiner + joined, from: local) {
+            } else if joinedFirst == false, let rest = dropping(suffix: joiner + joined, from: local) {
                 own = rest
                 first = false
-            } else if let rest = dropping(prefix: joined + joiner, from: local) {
+            } else if joinedFirst == true, let rest = dropping(prefix: joined + joiner, from: local) {
                 own = rest
                 first = true
             }
@@ -472,9 +480,13 @@ enum SyncNotes {
         // text appended beside this phone's, or alone where this phone had
         // none. When one text held the other, nothing is remembered, so
         // this phone's text can never be taken for a remote block.
-        let block = isBlank(own) ? incoming : (first ? incoming + joiner + own : own + joiner + incoming)
+        if isBlank(own) {
+            let alone = !isBlank(incoming) && same(notes, incoming)
+            return Merge(notes: notes, joined: alone ? incoming : nil, joinedFirst: nil)
+        }
+        let block = first ? incoming + joiner + own : own + joiner + incoming
         let remembered = !isBlank(incoming) && same(notes, block)
-        return Merge(notes: notes, joined: remembered ? incoming : nil)
+        return Merge(notes: notes, joined: remembered ? incoming : nil, joinedFirst: remembered ? first : nil)
     }
 
     private static func isBlank(_ text: String) -> Bool {
@@ -502,5 +514,44 @@ enum SyncNotes {
         let units = Array(text.utf16), head = Array(prefix.utf16)
         guard units.count > head.count, units.prefix(head.count).elementsEqual(head) else { return nil }
         return String(decoding: units.dropFirst(head.count), as: UTF16.self)
+    }
+
+    // MARK: Whole paragraphs (ruling 3)
+
+    /// The text's paragraphs, cleaned (`SyncText.clean`): runs of lines
+    /// between blank lines (a line of only white space is blank), each
+    /// without the white space at its two ends. Lines are split at U+000A
+    /// only, so a CR LF stays inside its line.
+    nonisolated static func paragraphs(_ text: String) -> [String] {
+        var out: [String] = []
+        var current: [String] = []
+        func close() {
+            if !current.isEmpty {
+                out.append(current.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
+                current = []
+            }
+        }
+        for line in SyncText.clean(text).unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false) {
+            let string = String(String.UnicodeScalarView(line))
+            if string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                close()
+            } else {
+                current.append(string)
+            }
+        }
+        close()
+        return out
+    }
+
+    /// True when `small`'s paragraphs appear in `big` as a run of whole
+    /// paragraphs, in order (equal texts included). A text inside a word or
+    /// inside a line never counts. False when `small` has no paragraph.
+    nonisolated static func holds(_ big: String, _ small: String) -> Bool {
+        let whole = paragraphs(big), part = paragraphs(small)
+        guard !part.isEmpty, part.count <= whole.count else { return false }
+        for start in 0...(whole.count - part.count) where whole[start..<(start + part.count)].elementsEqual(part) {
+            return true
+        }
+        return false
     }
 }

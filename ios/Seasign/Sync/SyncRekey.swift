@@ -223,14 +223,15 @@ enum SyncRekey {
     /// a blank line, unless one text already holds the other (task 237
     /// rework round 3), compared without the characters the server's rule
     /// strips (its copy of a note lacks them): `kept` when it holds `other`,
-    /// `other` when it holds `kept`.
+    /// `other` when it holds `kept`. "Holds" means equal, or as a run of
+    /// whole paragraphs (`SyncNotes.holds`, task 242 review ruling 3):
+    /// never a text inside a word or a line, so a short note is never
+    /// absorbed into a longer one that happens to contain its letters.
     static func mergedNotes(kept: String, other: String) -> String {
-        let theirs = SyncText.clean(other).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !theirs.isEmpty else { return kept }
-        let mine = SyncText.clean(kept).trimmingCharacters(in: .whitespacesAndNewlines)
-        if mine.isEmpty { return other }
-        if mine.contains(theirs) { return kept }
-        if theirs.contains(mine) { return other }
+        guard !SyncNotes.paragraphs(other).isEmpty else { return kept }
+        if SyncNotes.paragraphs(kept).isEmpty { return other }
+        if SyncNotes.holds(kept, other) { return kept }
+        if SyncNotes.holds(other, kept) { return other }
         return kept + "\n\n" + other
     }
 

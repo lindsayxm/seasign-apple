@@ -125,10 +125,17 @@ struct SyncChanges: Equatable, Sendable {
 ///   the server's other fields, so remote versions never pile up in it; a
 ///   row held for another field (an excerpt over its cap) follows the
 ///   normal rule for its notes (task 237 rework round 5). Its mark
-///   remembers the server's notes last joined and the notes last sent
-///   (task 242, `SyncNotes.merge`): a later remote version takes the place
-///   of the one joined before, and the echo of its own push (an answer
-///   lost) is not merged back.
+///   remembers the server's notes last joined and at which edge, and the
+///   notes last sent with the time sent (task 242 and its review,
+///   `SyncNotes.merge`): a later remote version takes the place of the one
+///   joined before, only at that edge; the echo of its own push (an answer
+///   lost: the same text, at a time not later than the send) is not merged
+///   back, and the same text later is another phone's and is merged. "One
+///   text holds the other" means as whole paragraphs, never inside a line.
+///   A held note (too long) that meets the server's copy is not marked
+///   synced at the server's time where last-writer-wins would have taken
+///   the server's (or where it never synced): the server's notes are
+///   remembered and merged once the note is short enough, before its push.
 /// - After every pull that ran unbroken from cursor "0" to the end (a first
 ///   pull, one after the server's reset, or one asked for after a stale
 ///   answer), a synced row the pull did not return is removed, since the
@@ -813,9 +820,25 @@ final class SyncEngine {
     }
 
     private func push(_ table: SyncTable, _ gen: Int, _ stale: inout Set<String>, _ roomMade: inout Bool, _ applied: inout Bool) async throws {
+        if table == .savedItems, settleUnmergedNotes() {
+            save()
+            // Before anything is awaited: the models read the merged notes.
+            notify(SyncChanges(tables: [table]))
+        }
         let marks = Dictionary(marks(table).map { ($0.rowID, $0) }, uniquingKeysWith: { first, _ in first })
         let times = local.liveTimes(table)
         var rows: [SyncRow] = []
+        // What each never-synced saved article remembered as sent before
+        // this push, put back where the push is known not to have been
+        // stored (task 242 review, ruling 1).
+        var sentBefore: [String: (notes: String?, at: Int?)] = [:]
+        func unsend(_ ids: [String]) {
+            for id in ids {
+                guard let before = sentBefore.removeValue(forKey: id), let mark = SyncLedger.mark(table.rawValue, id, in: context) else { continue }
+                if mark.notesSent != before.notes { mark.notesSent = before.notes }
+                if mark.notesSentAt != before.at { mark.notesSentAt = before.at }
+            }
+        }
         for (id, time) in times.sorted(by: { $0.value < $1.value }) {
             let mark = marks[id]
             guard mark?.serverUpdatedAt != time, mark?.holdAt != time else { continue }
@@ -833,8 +856,10 @@ final class SyncEngine {
                 }
                 if table == .savedItems, sending.serverUpdatedAt == nil {
                     // Its echo, if the answer is lost, is known as its own
-                    // (task 242).
+                    // (task 242), by its text and the time sent (ruling 1).
+                    sentBefore[id] = (sending.notesSent, sending.notesSentAt)
                     sending.notesSent = row.fields["notes"]?.text
+                    sending.notesSentAt = row.updatedAt
                 }
             case .invalid:
                 hold(mark ?? ensureMark(table.rawValue, id), .invalid, at: time)
@@ -890,9 +915,11 @@ final class SyncEngine {
                         case .stale:
                             hold(mark, .stale, at: row.updatedAt)
                             stale.insert(row.id)
+                            unsend([row.id])
                         case .limitReached:
                             hold(mark, .limitReached, at: row.updatedAt)
                             tellLimit(table)
+                            unsend([row.id])
                         }
                     }
                 }
@@ -912,7 +939,14 @@ final class SyncEngine {
                         hold(ensureMark(table.rawValue, row.id), .refused, at: row.updatedAt)
                     }
                 }
+                unsend(batch.map(\.id))
             case .failure(let failure):
+                // Not stored: the batches never sent, and this one unless
+                // the failure may come after storing (a 503, a 500, no
+                // answer: these cannot be told apart, so what was sent is
+                // kept as maybe stored).
+                unsend(queue.flatMap { $0.map(\.id) })
+                if failure != .unavailable { unsend(batch.map(\.id)) }
                 save()
                 throw Stop.failed(failure)
             }
@@ -1027,10 +1061,13 @@ final class SyncEngine {
         // with the server's copy, never blanks them.
         let mergesNotes = table == .savedItems && localTime != nil && mark?.serverUpdatedAt == nil && !holdsOwnNotes
         let tombstones = SyncLedger.tombstones(table, row.id, in: context)
+        // One mark per row: created at most once here, however often asked.
+        var made = mark
         func marked() -> SyncMark {
-            if let mark { return mark }
+            if let made { return made }
             let created = SyncMark(table: table.rawValue, rowID: row.id)
             context.insert(created)
+            made = created
             return created
         }
 
@@ -1078,10 +1115,28 @@ final class SyncEngine {
             // echo (a push whose answer was lost) is not merged back.
             if mergesNotes {
                 guard let theirs = row.fields["notes"]?.text, let mine = local.savedNotes(row.id) else { return false }
-                let merge = SyncNotes.merge(local: mine, incoming: theirs, joined: mark?.notesJoined, sent: mark?.notesSent, incomingFirst: false)
-                if merge.joined != mark?.notesJoined { marked().notesJoined = merge.joined }
+                let merge = SyncNotes.merge(local: mine, incoming: theirs, joined: mark?.notesJoined, joinedFirst: mark?.notesJoinedFirst, echo: mark?.echo(at: row.updatedAt), incomingFirst: false)
+                let kept = marked()
+                if merge.joined != kept.notesJoined { kept.notesJoined = merge.joined }
+                if merge.joinedFirst != kept.notesJoinedFirst { kept.notesJoinedFirst = merge.joinedFirst }
+                // The server's notes now are merged here (or are this
+                // phone's echo): an older version not merged is superseded.
+                if kept.notesUnmerged != nil { kept.notesUnmerged = nil }
                 return local.setNotes(row.id, merge.notes, at: nil)
             }
+            if holdsOwnNotes, mark?.serverUpdatedAt == nil {
+                // Never synced and its notes held as too long (task 242
+                // review, ruling 2): its notes never reached the server and
+                // the server's are not merged into the held note, so it is
+                // NOT marked synced at the server's time; the server's notes
+                // are remembered and merged once the note can be sent.
+                remember(row, unmergedIn: marked())
+                holdAgain(table, row.id, marked())
+                return false
+            }
+            // Synced before and changed here later: last writer wins, as for
+            // any synced row (a held note too: the server's older notes would
+            // be overwritten by this phone's later edit all the same).
             marked().known(at: row.updatedAt)
             if holdsOwnNotes { holdAgain(table, row.id, marked()) }
             return false
@@ -1101,7 +1156,8 @@ final class SyncEngine {
         // own notes as they are. Either goes back up at a later time (or is
         // held again while still too long, and stays counted).
         let ownNotes = mergesNotes || holdsOwnNotes ? local.savedNotes(row.id) : nil
-        let joined = mark?.notesJoined, sent = mark?.notesSent
+        let memory = mark?.notesMemory ?? NotesMemory()
+        let echo = mark?.echo(at: row.updatedAt)
         guard local.take(table, row) else { return false }
         let taken = marked()
         taken.known(at: row.updatedAt)
@@ -1110,27 +1166,70 @@ final class SyncEngine {
             let later = max(SyncTime.clamped(SyncTime.ms(now())), row.updatedAt + 1)
             if holdsOwnNotes {
                 local.setNotes(row.id, ownNotes, at: later)
+                // Not synced at the server's time (task 242 review, ruling
+                // 2): the held note never reached the server and the
+                // server's notes are not in it. They are remembered and
+                // merged once the note can be sent; until then a later
+                // remote version meets it as a row never synced.
+                taken.serverUpdatedAt = nil
+                taken.restore(memory)
+                remember(row, unmergedIn: taken, echo: echo)
                 // Held again at its new time, so a cycle that stops before
                 // its push still leaves it held and counted.
                 holdAgain(table, row.id, taken)
             } else {
                 // The server's notes as taken (this phone's text as typed
                 // where they are only its cleaned copy) first, then this
-                // phone's own; a block joined before gives way to them, and
-                // the echo of its own push leaves its own notes whole
-                // (task 242).
+                // phone's own; a block joined before gives way to them where
+                // it was joined, and the echo of its own push leaves its own
+                // notes whole (task 242).
                 let theirs = local.savedNotes(row.id) ?? ""
-                let merge = SyncNotes.merge(local: ownNotes, incoming: theirs, joined: joined, sent: sent, incomingFirst: true)
+                let merge = SyncNotes.merge(local: ownNotes, incoming: theirs, joined: memory.joined, joinedFirst: memory.joinedFirst, echo: echo, incomingFirst: true)
                 if local.setNotes(row.id, merge.notes, at: later) {
                     // Notes the server does not hold yet: never synced until
                     // its own push is applied (round 5, as above).
                     taken.serverUpdatedAt = nil
-                    taken.notesJoined = merge.joined
-                    taken.notesSent = sent
+                    taken.restore(NotesMemory(joined: merge.joined, joinedFirst: merge.joinedFirst, sent: memory.sent, sentAt: memory.sentAt, unmerged: nil))
                 }
             }
         }
         return true
+    }
+
+    /// A held note met the server's copy (ruling 2): its notes are kept as
+    /// the latest not merged here, unless they are this phone's own echo or
+    /// blank (nothing of another phone's in them).
+    private func remember(_ row: SyncRow, unmergedIn mark: SyncMark, echo: String? = nil) {
+        guard let theirs = row.fields["notes"]?.text else { return }
+        let echo = echo ?? mark.echo(at: row.updatedAt)
+        let isEcho = echo.map { SyncText.clean($0) == SyncText.clean(theirs) } ?? false
+        guard !isEcho, !SyncNotes.paragraphs(theirs).isEmpty else { return }
+        if mark.notesUnmerged != theirs { mark.notesUnmerged = theirs }
+    }
+
+    /// Before a push of saved articles (ruling 2): a note that was held as
+    /// too long, and can be sent now (the person shortened it), takes the
+    /// server's notes it met meanwhile, by the same merge as a row never
+    /// synced (the server's first), so they are never pushed over unseen.
+    /// One still over the cap waits, as it is. The row's time is kept: the
+    /// person's edit is later than the server's copy. If the merge is too
+    /// long, the push holds it again. True when notes changed.
+    private func settleUnmergedNotes() -> Bool {
+        var changed = false
+        for mark in marks(.savedItems) {
+            guard let theirs = mark.notesUnmerged else { continue }
+            guard let notes = local.savedNotes(mark.rowID) else {
+                mark.notesUnmerged = nil
+                continue
+            }
+            guard !local.savedNotesUnsendable(mark.rowID) else { continue }
+            let merge = SyncNotes.merge(local: notes, incoming: theirs, joined: mark.notesJoined, joinedFirst: mark.notesJoinedFirst, echo: nil, incomingFirst: true)
+            mark.notesUnmerged = nil
+            if mark.notesJoined != merge.joined { mark.notesJoined = merge.joined }
+            if mark.notesJoinedFirst != merge.joinedFirst { mark.notesJoinedFirst = merge.joinedFirst }
+            if local.setNotes(mark.rowID, merge.notes, at: nil) { changed = true }
+        }
+        return changed
     }
 
     /// Why the row as it is now cannot be sent (`.tooLong`, `.invalid`), or

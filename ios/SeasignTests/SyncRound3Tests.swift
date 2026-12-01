@@ -144,6 +144,9 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
     /// The reviewer's probe: four edits elsewhere while this phone's note is
     /// held as too long. The note stays exactly as typed; the other fields
     /// follow the server; it stays held and counted, and syncs once short.
+    /// Changed by the task 242 review (ruling 2): once short, it is merged
+    /// with the latest remote version it met (never pushed over it), so the
+    /// server gets both (was: "short now" alone, "remote version 3" gone).
     @Test func aHeldTooLongNoteKeepsItsOwnTextWhileOtherFieldsMerge() async throws {
         let link = "https://news.example.com/held-growth"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
@@ -173,14 +176,21 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
         try phone.context.save()
         await phone.sync()
         #expect(phone.engine.heldTooLong[.savedItems] == nil)
-        #expect(server.live(.savedItems).values.first?.values["notes"] as? String == "short now")
+        #expect(phone.savedItems().first?.notes == "remote version 3\n\nshort now")
+        #expect(server.live(.savedItems).values.first?.values["notes"] as? String == "remote version 3\n\nshort now")
     }
 
     // MARK: D. A merge never appends what the other text already holds
 
-    /// This phone's notes (later, never synced, with a hidden character) are
-    /// part of the server's: the server's text is kept, nothing appended.
-    @Test func aFirstUploadDoesNotAppendNotesTheServersCopyHolds() async throws {
+    // Changed by the task 242 review (ruling 3): one text holds another
+    // only when equal once cleaned or as whole paragraphs, never inside a
+    // line or a word. Both tests below had this phone's text inside one of
+    // the server's lines, and expected it absorbed; it is now appended
+    // (repeated text, never a note gone as a note).
+
+    /// This phone's notes (later, never synced, with a hidden character)
+    /// are inside one of the server's lines: appended after this phone's.
+    @Test func aFirstUploadAppendsNotesTheServersCopyHoldsOnlyInsideALine() async throws {
         let link = "https://news.example.com/contained-later-here"
         server.write(.savedItems, savedRow(link, notes: "first thought, then more", at: ms(clock.now) - 60_000))
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
@@ -191,13 +201,29 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
         try phone.context.save()
         await phone.sync()
         await phone.sync()
-        #expect(phone.savedItems().first?.notes == "first thought, then more")
-        #expect(server.live(.savedItems).values.first?.values["notes"] as? String == "first thought, then more")
+        #expect(phone.savedItems().first?.notes == "first\u{200B} thought\n\nfirst thought, then more")
+        #expect(server.live(.savedItems).values.first?.values["notes"] as? String == "first thought\n\nfirst thought, then more")
+    }
+
+    /// The same as whole paragraphs: nothing appended.
+    @Test func aFirstUploadDoesNotAppendNotesTheServersCopyHoldsAsAParagraph() async throws {
+        let link = "https://news.example.com/contained-paragraph-here"
+        server.write(.savedItems, savedRow(link, notes: "first thought\n\nthen more", at: ms(clock.now) - 60_000))
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        phone.saved.save(reading(link))
+        let row = try #require(phone.savedItems().first)
+        row.notes = "first\u{200B} thought"
+        row.updatedAt = clock.now
+        try phone.context.save()
+        await phone.sync()
+        await phone.sync()
+        #expect(phone.savedItems().first?.notes == "first thought\n\nthen more")
+        #expect(server.live(.savedItems).values.first?.values["notes"] as? String == "first thought\n\nthen more")
     }
 
     /// The server's copy is later and holds this phone's notes (which differ
-    /// only by a hidden character): nothing appended.
-    @Test func aFirstUploadDoesNotAppendNotesTheServersLaterCopyHolds() async throws {
+    /// only by a hidden character) inside a line: appended after it.
+    @Test func aFirstUploadAppendsNotesTheServersLaterCopyHoldsOnlyInsideALine() async throws {
         let link = "https://news.example.com/contained-later-there"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         phone.saved.save(reading(link))
@@ -208,8 +234,8 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
         server.write(.savedItems, savedRow(link, notes: "mine, and more", at: ms(clock.now) + 60_000))
         await phone.sync()
         await phone.sync()
-        #expect(phone.savedItems().first?.notes == "mine, and more")
-        #expect(server.live(.savedItems).values.first?.values["notes"] as? String == "mine, and more")
+        #expect(phone.savedItems().first?.notes == "mine, and more\n\nmine\u{200B}")
+        #expect(server.live(.savedItems).values.first?.values["notes"] as? String == "mine, and more\n\nmine")
     }
 
     // MARK: E. A push that applied rows is followed by a pull
