@@ -10,14 +10,14 @@ import SwiftData
 /// no provider choice, no cap and no spacing of its own.
 ///
 /// Rules, all enforced here and unit-tested:
-/// - THE HARD RULE: a `POST /v1/discover` request is sent only when the
-///   subscription is active on the AI tier, a session token is stored, and
-///   the person has confirmed once (`AIRule.maySend`, asked through
-///   `SearchGate`). Before every search the subscription is read again
-///   (`SubscriptionSource.refresh`) and the Keychain is asked for the token,
-///   and those answers decide. The stored choice (`mode`) is never
-///   rewritten because of the subscription or the sign-in: while either is
-///   missing the toggle shows Use My List (`shownMode`) and cannot be moved.
+/// - A `POST /v1/discover` request is sent only when a session token is
+///   stored and the person has confirmed once (`AIRule.maySend`, asked
+///   through `SearchGate`). Since task 257 (the app is free) no
+///   subscription is asked; task 258 moves searches onto the person's own
+///   key. Before every search the Keychain is asked for the token, and that
+///   answer decides. The stored choice (`mode`) is never rewritten because
+///   of the sign-in: while it is missing the toggle shows Use My List
+///   (`shownMode`) and cannot be moved.
 /// - With Use My List selected no request is ever made (`SearchGate`), and
 ///   AI-found items are hidden (`FeedModel.showsAI`).
 /// - Turning AI search on the first time asks for the confirmation
@@ -58,16 +58,9 @@ import SwiftData
 ///   but only until the next UTC day after the refused request (task 238
 ///   rework; one automatic attempt then asks the server again); also
 ///   cleared, with its problem line, by a search that succeeds (Search now
-///   may always try) or by
-///   a subscription read that answers anything but Subscribed on the AI
-///   tier (free, lapsed, the 2.99 tier; the hard rule stops AI then
-///   anyway), so a renewal or an upgrade that follows, in this run or a
-///   later one, is not locked out by an old refusal. A read that says the
-///   AI tier clears nothing: the 403 came while the phone said so. Since
-///   task 239 also cleared by a new sign-in and by a subscription link the
-///   server answers active on the AI tier (`forgetServerRefusal`, from the
-///   account): that only forgets the refusal; the four checks above and
-///   the server still decide every search.
+///   may always try) or by a new sign-in (`forgetServerRefusal`, from the
+///   account): that only forgets the refusal; the checks above and the
+///   server still decide every search.
 @MainActor
 @Observable
 final class AISearchModel {
@@ -90,10 +83,6 @@ final class AISearchModel {
     /// How the last search went wrong, for Settings only.
     private(set) var problem: AISearchProblem?
     private(set) var isSearching = false
-    /// A search attempt is reading the subscription before it decides. A
-    /// second attempt meanwhile (a second tap on Search now) is dropped, so
-    /// it can never send twice.
-    private(set) var isCheckingSubscription = false
     private(set) var lastSearch: LastSearch?
     /// When the next automatic search may be sent, from the server's
     /// answers (kept in the store, `Settings.aiNextSearchAt`).
@@ -128,8 +117,6 @@ final class AISearchModel {
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let sessionStore: any SessionTokenStore
     @ObservationIgnored private let feed: FeedModel
-    /// What the hard rule reads. No default: every caller says which.
-    @ObservationIgnored private let subscription: any SubscriptionSource
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private let zone: () -> TimeZone
     @ObservationIgnored private let commit: (ModelContext) throws -> Void
@@ -148,7 +135,6 @@ final class AISearchModel {
         context: ModelContext,
         sessionStore: any SessionTokenStore = SessionTokenStores.app,
         feed: FeedModel,
-        subscription: any SubscriptionSource,
         now: @escaping @Sendable () -> Date = { Date() },
         zone: @escaping () -> TimeZone = { .autoupdatingCurrent },
         commit: @escaping (ModelContext) throws -> Void = { try $0.save() }
@@ -157,7 +143,6 @@ final class AISearchModel {
         self.context = context
         self.sessionStore = sessionStore
         self.feed = feed
-        self.subscription = subscription
         self.now = now
         self.zone = zone
         self.commit = commit
@@ -179,12 +164,6 @@ final class AISearchModel {
             write { $0.aiModeRaw = AIMode.myList.rawValue }
         }
         readSession()
-        // The subscription never rewrites the choice; it only decides
-        // whether the choice is in effect (`isActive`, `shownMode`). Each
-        // read that lands updates what is shown.
-        subscription.whenJudged { [weak self] access in
-            self?.judged(access)
-        }
         updateVisibility()
     }
 
@@ -236,10 +215,10 @@ final class AISearchModel {
     }
 
     var precondition: AIPrecondition {
-        AIPrecondition(subscription: subscription.access, session: sessionStatus, interests: interests)
+        AIPrecondition(session: sessionStatus, interests: interests)
     }
 
-    /// AI search is on and can run: subscribed on the AI tier, signed in,
+    /// AI search is on and can run: signed in,
     /// confirmed, the stored choice on Let AI Search, an interest set, and
     /// the server has not refused it since the last success. AI-found items
     /// show only while this is true (`FeedModel.showsAI`).
@@ -260,7 +239,7 @@ final class AISearchModel {
 
     /// Moving the pill to Let AI Search shows the one-time confirmation:
     /// only while it is not given and AI search could turn on straight
-    /// after (subscribed on the AI tier, signed in, an interest set). With
+    /// after (signed in, an interest set). With
     /// no interest the pill stays and its message asks for one.
     var asksConfirmationToTurnOn: Bool {
         needsConfirmation && precondition == .ready
@@ -275,8 +254,7 @@ final class AISearchModel {
 
     /// Whether "Search now" can be tapped.
     var canSearchNow: Bool {
-        !isCheckingSubscription
-            && gate(subscription: subscription.access).decide(.manual, now: now()) == .send
+        gate().decide(.manual, now: now()) == .send
     }
 
     /// Under the problem, when the daily limit was reached: when the next
@@ -302,8 +280,8 @@ final class AISearchModel {
     // MARK: Changing settings
 
     /// Moves the pill (the person's tap). Refused (returns false, nothing
-    /// stored) in either direction while the toggle is locked (not
-    /// subscribed on the AI tier, or not signed in), so a tap then never
+    /// stored) in either direction while the toggle is locked (not signed
+    /// in), so a tap then never
     /// changes the choice that comes back later; Let AI Search is also
     /// refused until the person has confirmed and an interest is set.
     @discardableResult
@@ -336,8 +314,7 @@ final class AISearchModel {
     }
 
     /// Stores the choice. Used by the pill and by the rule that takes AI
-    /// search off when no interest is left, never because of the
-    /// subscription or the sign-in. Stamped with its change time, which
+    /// search off when no interest is left, never because of the sign-in. Stamped with its change time, which
     /// sync's merge reads (task 247: the later change wins on every phone).
     private func store(mode newMode: AIMode) {
         guard newMode != mode else {
@@ -383,7 +360,7 @@ final class AISearchModel {
     /// nothing is sent or started, the one-time confirmation is not given
     /// (`confirmed` is this phone's own and is not synced), and nothing the
     /// checks read changes: whether AI search runs is still `isActive`, and
-    /// before every search `AIRule.maySend` on a fresh subscription read.
+    /// before every search `AIRule.maySend` on a fresh Keychain read.
     /// Let AI Search with no interest reads as Use My List, as at launch
     /// (written back the same way, with no change time: not the person's
     /// change, so it is never pushed over another phone's choice).
@@ -430,28 +407,14 @@ final class AISearchModel {
         updateVisibility()
     }
 
-    // MARK: The subscription
+    // MARK: A server refusal
 
-    /// After every subscription read that lands. A 403 refusal is cleared
-    /// by an answered read that is not Subscribed on the AI tier (free,
-    /// lapsed, the 2.99 tier; Unknown is no answer): the hard rule keeps AI
-    /// off then anyway, and the renewal or upgrade that may follow, in this
-    /// run or after a relaunch, is then not locked out by the old refusal.
-    /// A read that says the AI tier (a first read after a relaunch
-    /// included) clears nothing: the 403 came while the phone said so.
     /// The account says a remembered 403 may be stale (task 239): a new
-    /// sign-in, or a link the server answered active on the AI tier. Only
-    /// the refusal goes; nothing is turned on and nothing is sent here.
+    /// sign-in. Only the refusal goes; nothing is turned on and nothing is
+    /// sent here.
     func forgetServerRefusal() {
         guard !isFrozen else { return }
         clearRefusal()
-        updateVisibility()
-    }
-
-    private func judged(_ access: SubscriptionAccess) {
-        if serverRefusal != nil, access.state != .unknown, !AIRule.mayRun(access) {
-            clearRefusal()
-        }
         updateVisibility()
     }
 
@@ -506,9 +469,8 @@ final class AISearchModel {
         await run(.manual)
     }
 
-    private func gate(subscription: SubscriptionAccess) -> SearchGate {
+    private func gate() -> SearchGate {
         SearchGate(
-            subscription: subscription,
             session: sessionStatus,
             confirmed: confirmed,
             mode: mode,
@@ -522,15 +484,8 @@ final class AISearchModel {
 
     private func run(_ trigger: SearchGate.Trigger) async {
         // With Use My List chosen, or nothing confirmed, there is nothing to
-        // check: the gate would refuse it anyway. One attempt at a time
-        // reads the subscription.
-        guard !isFrozen, mode == .aiSearch, confirmed, !isCheckingSubscription else { return }
-        // The hard rule: the subscription is read again before every search,
-        // and this answer, from a read started now, decides. A running app
-        // may not be told of an expiry, so the last state is not trusted.
-        isCheckingSubscription = true
-        let fresh = await subscription.refresh()
-        isCheckingSubscription = false
+        // check: the gate would refuse it anyway.
+        guard !isFrozen, mode == .aiSearch, confirmed else { return }
         // From here to the request everything is synchronous on the main
         // actor: the checks and `isSearching` change together, so a second
         // call that arrives meanwhile sees them and is dropped. No `await`
@@ -541,10 +496,9 @@ final class AISearchModel {
         // The Keychain is asked now, so the gate sees what it says now: a
         // token removed (signed out) since launch sends nothing.
         readSession()
-        // The scene may have left the foreground during the read.
         if trigger == .automatic, !isAppActive { return }
-        guard AIRule.maySend(subscription: fresh, signedIn: sessionStatus == .present, confirmed: confirmed),
-              gate(subscription: fresh).decide(trigger, now: current) == .send
+        guard AIRule.maySend(signedIn: sessionStatus == .present, confirmed: confirmed),
+              gate().decide(trigger, now: current) == .send
         else { return }
         isSearching = true
         defer { isSearching = false }
@@ -739,7 +693,6 @@ extension AISearchModel {
     static func sample(
         feed: FeedModel,
         context: ModelContext,
-        subscription: any SubscriptionSource,
         now: Date = Date(),
         asksConfirmation: Bool = false,
         fromOtherPhone: Bool = false
@@ -754,7 +707,6 @@ extension AISearchModel {
             context: context,
             sessionStore: InMemorySessionTokenStore(.sample),
             feed: feed,
-            subscription: subscription,
             now: { Date() }
         )
         model.isFrozen = true
@@ -768,12 +720,11 @@ extension AISearchModel {
     /// Debug-only: what `-debugAI` uses when its sample could not be built.
     /// A fake session in an `InMemorySessionTokenStore`, never the real
     /// Keychain, and frozen, so nothing is ever sent.
-    static func debugFallback(feed: FeedModel, context: ModelContext, subscription: any SubscriptionSource) -> AISearchModel {
+    static func debugFallback(feed: FeedModel, context: ModelContext) -> AISearchModel {
         let model = AISearchModel(
             context: context,
             sessionStore: InMemorySessionTokenStore(.sample),
-            feed: feed,
-            subscription: subscription
+            feed: feed
         )
         model.isFrozen = true
         return model

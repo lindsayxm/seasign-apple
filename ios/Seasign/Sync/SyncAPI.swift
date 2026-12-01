@@ -141,8 +141,9 @@ enum SyncFailure: Error, Equatable, Sendable {
     case signedOut
     /// 401: the session has ended.
     case sessionEnded
-    /// 403 `subscription_required`: sync pauses.
-    case subscriptionRequired
+    /// 403: the server refused. Sync waits (`SyncEngine.refusalWait`);
+    /// since task 257 it is never read as a lapse.
+    case forbidden
     /// 400: the server refused this request; the same one would be refused again.
     case invalidRequest
     /// 429: wait this many seconds.
@@ -180,7 +181,7 @@ extension SeasignAPI: SyncTransport {
                     return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
-                case .forbidden: return .failure(.subscriptionRequired)
+                case .forbidden: return .failure(.forbidden)
                 case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
                 default: return .failure(.unavailable)
                 }
@@ -192,7 +193,7 @@ extension SeasignAPI: SyncTransport {
                     return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
-                case .forbidden: return .failure(.subscriptionRequired)
+                case .forbidden: return .failure(.forbidden)
                 case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
                 default: return .failure(.unavailable)
                 }
@@ -204,7 +205,7 @@ extension SeasignAPI: SyncTransport {
                     return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
-                case .forbidden: return .failure(.subscriptionRequired)
+                case .forbidden: return .failure(.forbidden)
                 case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
                 default: return .failure(.unavailable)
                 }
@@ -216,7 +217,7 @@ extension SeasignAPI: SyncTransport {
                     return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
-                case .forbidden: return .failure(.subscriptionRequired)
+                case .forbidden: return .failure(.forbidden)
                 case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
                 default: return .failure(.unavailable)
                 }
@@ -228,7 +229,7 @@ extension SeasignAPI: SyncTransport {
                     return .success(SyncPage(rows: body.rows.map(Self.row), cursor: body.cursor, more: body.more, reset: body.reset, resetReason: body.resetReason, epoch: body.epoch))
                 case .badRequest: return .failure(.invalidRequest)
                 case .unauthorized: return .failure(.sessionEnded)
-                case .forbidden: return .failure(.subscriptionRequired)
+                case .forbidden: return .failure(.forbidden)
                 case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
                 default: return .failure(.unavailable)
                 }
@@ -342,7 +343,7 @@ extension SeasignAPI: SyncTransport {
                 for key in unreadable { out[key] = nil }
                 return .success(SyncSettingsPull(settings: out, epoch: body.epoch, unreadable: unreadable))
             case .unauthorized: return .failure(.sessionEnded)
-            case .forbidden: return .failure(.subscriptionRequired)
+            case .forbidden: return .failure(.forbidden)
             case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
             default: return .failure(.unavailable)
             }
@@ -379,7 +380,7 @@ extension SeasignAPI: SyncTransport {
                 return .success(out)
             case .badRequest: return .failure(.invalidRequest)
             case .unauthorized: return .failure(.sessionEnded)
-            case .forbidden: return .failure(.subscriptionRequired)
+            case .forbidden: return .failure(.forbidden)
             case .tooManyRequests(let response): return .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
             default: return .failure(.unavailable)
             }
@@ -396,7 +397,7 @@ extension SeasignAPI: SyncTransport {
         switch ServerRateLimit.status(of: error) {
         case 400: return .invalidRequest
         case 401: return .sessionEnded
-        case 403: return .subscriptionRequired
+        case 403: return .forbidden
         case 429: return .rateLimited(ServerRateLimit.delay(ServerRateLimit.header(of: error).flatMap(ServerRateLimit.parse)))
         default: return .unavailable
         }
@@ -478,7 +479,7 @@ extension Operations.postSyncCalendarLinks.Output {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
         case .unauthorized: .failure(.sessionEnded)
-        case .forbidden: .failure(.subscriptionRequired)
+        case .forbidden: .failure(.forbidden)
         case .tooManyRequests(let response): .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
         default: .failure(.unavailable)
         }
@@ -491,7 +492,7 @@ extension Operations.postSyncSites.Output {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
         case .unauthorized: .failure(.sessionEnded)
-        case .forbidden: .failure(.subscriptionRequired)
+        case .forbidden: .failure(.forbidden)
         case .tooManyRequests(let response): .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
         default: .failure(.unavailable)
         }
@@ -504,7 +505,7 @@ extension Operations.postSyncSavedItems.Output {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
         case .unauthorized: .failure(.sessionEnded)
-        case .forbidden: .failure(.subscriptionRequired)
+        case .forbidden: .failure(.forbidden)
         case .tooManyRequests(let response): .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
         default: .failure(.unavailable)
         }
@@ -517,7 +518,7 @@ extension Operations.postSyncListItems.Output {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
         case .unauthorized: .failure(.sessionEnded)
-        case .forbidden: .failure(.subscriptionRequired)
+        case .forbidden: .failure(.forbidden)
         case .tooManyRequests(let response): .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
         default: .failure(.unavailable)
         }
@@ -530,7 +531,7 @@ extension Operations.postSyncListenLinks.Output {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
         case .unauthorized: .failure(.sessionEnded)
-        case .forbidden: .failure(.subscriptionRequired)
+        case .forbidden: .failure(.forbidden)
         case .tooManyRequests(let response): .failure(.rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After)))
         default: .failure(.unavailable)
         }

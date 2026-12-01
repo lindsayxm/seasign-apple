@@ -51,7 +51,7 @@ private final class AIClock: @unchecked Sendable {
         var session: InMemorySessionTokenStore
     }
 
-    /// A model subscribed on the AI tier and signed in, with interests,
+    /// A model signed in, with interests,
     /// confirmed and on unless told otherwise.
     private func setup(
         context: ModelContext? = nil,
@@ -70,7 +70,6 @@ private final class AIClock: @unchecked Sendable {
             context: context,
             sessionStore: tokens,
             feed: feed,
-            subscription: TestSubscription(.ai),
             now: { clock.now },
             zone: { clock.zone },
             commit: { context in
@@ -137,7 +136,7 @@ private final class AIClock: @unchecked Sendable {
         let clock = clock
         let again = AISearchModel(
             api: stubbedDiscoverAPI(stub, session: first.session), context: context, sessionStore: first.session,
-            feed: first.feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
+            feed: first.feed, now: { clock.now }, zone: { clock.zone }
         )
         again.setAppActive(true)
         #expect(again.mode == .aiSearch)
@@ -712,7 +711,7 @@ private final class AIClock: @unchecked Sendable {
         let feed = FeedModel(context: context)
         let saved = SavedModel(context: context)
         let samples = SeasignApp.debugSamples(
-            feed: feed, saved: saved, subscription: TestSubscription(.ai), showFeed: true, showSaved: false, showAI: true,
+            feed: feed, saved: saved, showFeed: true, showSaved: false, showAI: true,
             feedSample: { _ in throw SampleFailure() }
         )
         let ai = try #require(samples.ai)
@@ -724,7 +723,7 @@ private final class AIClock: @unchecked Sendable {
         let context = try inMemoryContext()
         let samples = SeasignApp.debugSamples(
             feed: FeedModel(context: context), saved: SavedModel(context: context),
-            subscription: TestSubscription(.ai), showFeed: true, showSaved: false, showAI: true
+            showFeed: true, showSaved: false, showAI: true
         )
         let ai = try #require(samples.ai)
         #expect(ai.isDebugFrozenInMemory)
@@ -736,7 +735,7 @@ private final class AIClock: @unchecked Sendable {
     @Test func theFallbackSendsNothing() async throws {
         let context = try inMemoryContext()
         let feed = FeedModel(context: context)
-        let ai = AISearchModel.debugFallback(feed: feed, context: context, subscription: TestSubscription(.ai))
+        let ai = AISearchModel.debugFallback(feed: feed, context: context)
         #expect(ai.isDebugFrozenInMemory)
         #expect(ai.sessionStatus == .present)
         ai.setInterests("tide pools")
@@ -752,7 +751,7 @@ private final class AIClock: @unchecked Sendable {
         let context = try inMemoryContext()
         let samples = SeasignApp.debugSamples(
             feed: FeedModel(context: context), saved: SavedModel(context: context),
-            subscription: TestSubscription(.ai), showFeed: true, showSaved: false, showAI: true,
+            showFeed: true, showSaved: false, showAI: true,
             aiAsksConfirmation: true
         )
         let ai = try #require(samples.ai)
@@ -772,7 +771,7 @@ private final class AIClock: @unchecked Sendable {
         let feed = FeedModel(context: context)
         let saved = SavedModel(context: context)
         let samples = SeasignApp.debugSamples(
-            feed: feed, saved: saved, subscription: TestSubscription(.ai), showFeed: false, showSaved: false, showAI: false,
+            feed: feed, saved: saved, showFeed: false, showSaved: false, showAI: false,
             savedProblem: .notesNotSaved
         )
         #expect(samples.saved !== saved)
@@ -782,7 +781,7 @@ private final class AIClock: @unchecked Sendable {
         #expect(SavedModel.Problem.debugNamed("notSaved") == .notSaved)
         #expect(SavedModel.Problem.debugNamed("nonsense") == nil)
         // No flag: the user's own models.
-        let none = SeasignApp.debugSamples(feed: feed, saved: saved, subscription: TestSubscription(.ai), showFeed: false, showSaved: false, showAI: false)
+        let none = SeasignApp.debugSamples(feed: feed, saved: saved, showFeed: false, showSaved: false, showAI: false)
         #expect(none.saved === saved && none.saved.problem == nil)
     }
 
@@ -824,7 +823,7 @@ private final class AIClock: @unchecked Sendable {
             let tokens = InMemorySessionTokenStore(.sample)
             let ai = AISearchModel(
                 api: stubbedDiscoverAPI(stub, session: tokens), context: context, sessionStore: tokens,
-                feed: feed, subscription: TestSubscription(.ai), now: { clock.now }, zone: { clock.zone }
+                feed: feed, now: { clock.now }, zone: { clock.zone }
             )
             ai.setInterests("tide pools")
             #expect(ai.confirmSharing())

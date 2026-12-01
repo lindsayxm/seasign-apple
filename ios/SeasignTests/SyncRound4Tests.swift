@@ -144,15 +144,14 @@ private let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}"
         let defaults = MemoryDefaults()
         try await accountAOnDisk(files, serverB: serverB, defaults: defaults, link: "https://news.example.com/shared-2")
         let b = try SyncTestPhone(server: serverB, clock: clock, seeded: false, defaults: defaults, store: try readOnly(files))
-        let harness = AccountHarness(.base, defaults: MemoryDefaults())
+        let harness = AccountHarness(defaults: MemoryDefaults())
         harness.stub.answer(AccountStub.signIn, AccountStub.signedIn(user: "user-b"))
-        SeasignApp.wireSync(b.engine, subscription: harness.subscription, account: harness.account, models: models(b.context))
+        SeasignApp.wireSync(b.engine, account: harness.account, models: models(b.context))
         await harness.account.signIn()
         #expect(harness.memory.stored == nil, "the token was kept after a wipe that did not save")
         #expect(harness.account.sessionStatus == .absent)
         #expect(harness.account.note == .notSaved)
         #expect(harness.stub.requests(AccountStub.signOut).count == 1)
-        #expect(harness.stub.requests(AccountStub.link).isEmpty)
         await b.sync()
         #expect(serverB.requests.isEmpty, "\(serverB.requests.count) requests sent to B")
         bIsIntact(serverB)
@@ -162,10 +161,10 @@ private let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}"
     /// to B keeps no token and sends nothing; the next one wipes, and then
     /// nothing of A reaches B.
     @Test func aWipeThatFailsOnceIsDoneAgainAtTheNextSignIn() async throws {
-        let harness = AccountHarness(.base, apple: [.success(.sample(1)), .success(.sample(2)), .success(.sample(3))], defaults: MemoryDefaults())
+        let harness = AccountHarness(apple: [.success(.sample(1)), .success(.sample(2)), .success(.sample(3))], defaults: MemoryDefaults())
         harness.stub.answer(AccountStub.signIn, AccountStub.signedIn(user: "user-a"))
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: models(phone.context))
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
         await harness.account.signIn()
         let link = "https://news.example.com/fails-once"
         phone.saved.save(reading(link))

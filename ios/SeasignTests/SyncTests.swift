@@ -204,13 +204,11 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         }
     }
 
-    @Test func permitFollowsTheRealSubscriptionAndTheSession() {
-        #expect(SyncPermit.from(state: .subscribed, session: .present) == .allowed)
-        #expect(SyncPermit.from(state: .lapsed, session: .present) == .paused)
-        #expect(SyncPermit.from(state: .free, session: .present) == .paused)
-        #expect(SyncPermit.from(state: .subscribed, session: .absent) == .paused)
-        #expect(SyncPermit.from(state: .unknown, session: .present) == .held)
-        #expect(SyncPermit.from(state: .subscribed, session: .unknown) == .held)
+    /// Since task 257 (the app is free) only the session decides.
+    @Test func permitFollowsTheSession() {
+        #expect(SyncPermit.from(session: .present) == .allowed)
+        #expect(SyncPermit.from(session: .absent) == .paused)
+        #expect(SyncPermit.from(session: .unknown) == .held)
     }
 
     @Test func aSyncRowNeverPrintsItsFields() {
@@ -675,42 +673,36 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(server.live(.listItems)[SyncIDs.wire(item.id)] != nil)
     }
 
-    @Test func aLapsePausesAndARenewalResumes() async throws {
+    /// A 403 is a wait, never a lapse (task 257): no requests until
+    /// `refusalWait` has passed or a new session allows sync again; the
+    /// server keeps the rows.
+    @Test func a403WaitsAndANewSessionResumes() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock)
         await phone.sync()
         let rowsBefore = server.live(.listItems).count
 
-        // The server says the subscription lapsed: paused, no more requests.
         server.entitled = false
-        _ = phone.addItem("While lapsed")
+        _ = phone.addItem("While refused")
         await phone.sync()
         #expect(phone.engine.refusedUntil != nil)
+        #expect(phone.engine.permit == .allowed)
         server.clearRequests()
         await phone.sync()
         await phone.sync()
         #expect(server.requests.isEmpty)
-        // The phone's own read says lapsed too: paused.
-        phone.engine.setPermit(.paused)
-        phone.engine.kick()
-        await phone.engine.idle()
-        #expect(server.requests.isEmpty)
-        // The server kept the rows.
         #expect(server.live(.listItems).count == rowsBefore)
 
-        // The phone's own read going lapsed, then Subscribed, ends the pause too.
+        // Signed out and in again: the wait is over.
+        server.entitled = true
+        phone.engine.setPermit(.paused)
         phone.engine.setPermit(.allowed)
         #expect(phone.engine.refusedUntil == nil)
-        phone.engine.setPermit(.paused)
-        // Renewal: the read lands Subscribed and the purchase is linked.
-        server.entitled = true
-        phone.engine.setPermit(.allowed)
-        phone.engine.subscriptionLinked()
         await phone.engine.idle()
         await phone.sync()
-        #expect(server.live(.listItems).values.contains { $0.values["title"] as? String == "While lapsed" })
+        #expect(server.live(.listItems).values.contains { $0.values["title"] as? String == "While refused" })
     }
 
-    @Test func aRefusalWaitsAnHourWithoutALink() async throws {
+    @Test func aRefusalWaitsAnHour() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock)
         server.entitled = false
         await phone.sync()
@@ -774,19 +766,6 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(server.requests.isEmpty)
     }
 
-    @Test func nothingStartsWhileAPurchaseIsBeingLinked() async throws {
-        let phone = try SyncTestPhone(server: server, clock: clock)
-        var linking = true
-        phone.engine.linkPending = { linking }
-        await phone.sync()
-        #expect(server.requests.isEmpty)
-        linking = false
-        phone.engine.subscriptionLinked()
-        phone.engine.kick()
-        await phone.engine.idle()
-        #expect(!server.requests.isEmpty)
-    }
-
     @Test func anAnswerAfterSignOutWritesNothing() async throws {
         let phone = try SyncTestPhone(server: server, clock: clock)
         server.write(.listItems, listRow(UUID().uuidString.lowercased(), "From the account", updatedAt: ms(clock.now)))
@@ -847,20 +826,13 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         )
     }
 
-    @Test func syncFollowsTheRealSubscriptionAndTheSessionAndKeepsGooglePushsHook() async throws {
-        let harness = AccountHarness(.base, token: SessionToken("wiring-session-not-real-1111"))
+    @Test func syncFollowsTheSessionAndKeepsGooglePushsHook() async throws {
+        let harness = AccountHarness(token: SessionToken("wiring-session-not-real-1111"))
         var googleSaw: [SessionStatus] = []
         harness.account.onSessionStatusChange = { googleSaw.append($0) }
         let phone = try SyncTestPhone(server: server, clock: clock)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: models(phone.context))
-        #expect(phone.engine.permit == .allowed)
-
-        // A read that lands lapsed pauses sync.
-        harness.subscription.set(.lapsed)
-        _ = await harness.subscription.refresh()
-        #expect(phone.engine.permit == .paused)
-        harness.subscription.set(.base)
-        _ = await harness.subscription.refresh()
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
+        // Signed in: allowed, with no subscription asked (task 257).
         #expect(phone.engine.permit == .allowed)
 
         // Sync's marks exist; signing out keeps them for this account (round
@@ -877,10 +849,29 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
         #expect(phone.items().count == rows)
     }
 
-    @Test func a401OnASyncRequestEndsTheSession() async throws {
-        let harness = AccountHarness(.ai, token: SessionToken("wiring-session-not-real-2222"))
+    /// Task 257: a sign-in through the account starts a cycle at once, with
+    /// no subscription and no link to wait for (the foreground is already
+    /// active; nothing else kicks the engine).
+    @Test func aSignInStartsACycle() async throws {
+        let harness = AccountHarness()
         let phone = try SyncTestPhone(server: server, clock: clock)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: models(phone.context))
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
+        #expect(phone.engine.permit == .paused)
+        phone.engine.setAppActive(true)
+        await phone.engine.idle()
+        #expect(server.requests.isEmpty)
+
+        await harness.account.signIn()
+        #expect(harness.account.isSignedIn)
+        #expect(phone.engine.permit == .allowed)
+        await phone.engine.idle()
+        #expect(!server.requests.isEmpty)
+    }
+
+    @Test func a401OnASyncRequestEndsTheSession() async throws {
+        let harness = AccountHarness(token: SessionToken("wiring-session-not-real-2222"))
+        let phone = try SyncTestPhone(server: server, clock: clock)
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
         server.failNext(401)
         await phone.sync()
         #expect(harness.account.sessionStatus == .absent)
@@ -891,7 +882,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     /// Rows removed by a pull leave the models on screen before the engine
     /// sends its next request (SwiftData traps on reading a deleted row).
     @Test func noModelHoldsARemovedRowWhileTheCycleGoesOn() async throws {
-        let harness = AccountHarness(.ai, token: SessionToken("wiring-session-not-real-4444"))
+        let harness = AccountHarness(token: SessionToken("wiring-session-not-real-4444"))
         let other = try SyncTestPhone(server: server, clock: clock)
         let item = other.addItem("Doomed item")
         #expect(FeedStore(context: other.context).insert(Site(url: "https://doomed.example.com/", title: "D", category: "C", mode: .links, feedUrl: nil, createdAt: clock.now)))
@@ -900,7 +891,7 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
 
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let shown = models(phone.context)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: shown)
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: shown)
         await phone.sync()
         #expect(shown.lists.items.contains { $0.id == item.id })
         #expect(shown.feed.sites.count == 4)
@@ -930,10 +921,10 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     }
 
     @Test func pulledRowsReachTheModelsOnScreen() async throws {
-        let harness = AccountHarness(.ai, token: SessionToken("wiring-session-not-real-3333"))
+        let harness = AccountHarness(token: SessionToken("wiring-session-not-real-3333"))
         let phone = try SyncTestPhone(server: server, clock: clock)
         let shown = models(phone.context)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: shown)
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: shown)
         server.write(.listItems, listRow(UUID().uuidString.lowercased(), "From another phone", updatedAt: ms(clock.now)))
         await phone.sync()
         #expect(shown.lists.items.contains { $0.title == "From another phone" })

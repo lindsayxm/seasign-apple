@@ -145,17 +145,17 @@ import Testing
 @Suite struct AIPreconditionTests {
     /// On the AI tier: signed in and an interest make it ready.
     @Test func needsASessionAndAnInterest() {
-        #expect(AIPrecondition(subscription: aiTierAccess, session: .present, interests: ["x"]) == .ready)
-        #expect(AIPrecondition(subscription: aiTierAccess, session: .present, interests: []) == .needsInterests)
-        #expect(AIPrecondition(subscription: aiTierAccess, session: .absent, interests: ["x"]) == .signInNeeded)
-        #expect(AIPrecondition(subscription: aiTierAccess, session: .absent, interests: []) == .signInNeeded)
+        #expect(AIPrecondition(session: .present, interests: ["x"]) == .ready)
+        #expect(AIPrecondition(session: .present, interests: []) == .needsInterests)
+        #expect(AIPrecondition(session: .absent, interests: ["x"]) == .signInNeeded)
+        #expect(AIPrecondition(session: .absent, interests: []) == .signInNeeded)
         #expect(AIPrecondition.ready.message == nil)
         #expect(AIPrecondition.needsInterests.message?.contains("interest") == true)
         #expect(AIPrecondition.signInNeeded.message == "AI search needs you to sign in.")
         // Only the interests can be fixed right there; everything else locks the pill.
         #expect(!AIPrecondition.ready.locksToggle)
         #expect(!AIPrecondition.needsInterests.locksToggle)
-        for locked in [AIPrecondition.signInNeeded, .sessionUnreadable, .subscriptionNeeded, .subscriptionNotActive, .subscriptionUnchecked, .aiTierNeeded] {
+        for locked in [AIPrecondition.signInNeeded, .sessionUnreadable] {
             #expect(locked.locksToggle)
         }
     }
@@ -163,16 +163,15 @@ import Testing
     /// "Could not read the Keychain" is not "signed out": it never asks to
     /// sign in, whatever the interests.
     @Test func anUnreadableKeychainIsNotSignedOut() throws {
-        #expect(AIPrecondition(subscription: aiTierAccess, session: .unknown, interests: ["x"]) == .sessionUnreadable)
-        #expect(AIPrecondition(subscription: aiTierAccess, session: .unknown, interests: []) == .sessionUnreadable)
+        #expect(AIPrecondition(session: .unknown, interests: ["x"]) == .sessionUnreadable)
+        #expect(AIPrecondition(session: .unknown, interests: []) == .sessionUnreadable)
         let message = try #require(AIPrecondition.sessionUnreadable.message)
         #expect(!message.localizedCaseInsensitiveContains("sign in."))
     }
 
     /// No word about a key or a provider is left anywhere the person reads.
     @Test func noMessageMentionsAKeyOrAProvider() {
-        var texts = [AIPrecondition.ready, .needsInterests, .signInNeeded, .sessionUnreadable, .subscriptionNeeded,
-                     .subscriptionNotActive, .subscriptionUnchecked, .aiTierNeeded].compactMap(\.message)
+        var texts = [AIPrecondition.ready, .needsInterests, .signInNeeded, .sessionUnreadable].compactMap(\.message)
         texts += AISearchProblem.all.map(\.message)
         texts += [AISharingNotice.line, AISharingNotice.title, AISharingNotice.message, AISharingNotice.confirm, AISharingNotice.decline]
         for text in texts {
@@ -263,7 +262,7 @@ import Testing
         notBefore: Date? = nil
     ) -> SearchGate {
         SearchGate(
-            subscription: aiTierAccess, session: .present, confirmed: true,
+            session: .present, confirmed: true,
             mode: mode, interests: interests, isSearching: isSearching,
             refusedByServer: refusedByServer, heldAfterInvalidRequest: heldAfterInvalidRequest,
             notBefore: notBefore

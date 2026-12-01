@@ -3,67 +3,35 @@ import SwiftUI
 /// Settings: the zip code the Today scene follows (`ZipCodeSection`), the HUD colour
 /// (`HUDColourSettingsSection`), Google Calendar (`GoogleSettingsSection`), the calendar links (`CalendarSettingsSection`), the followed sites (`SitesSettingsSection`), the Listen links (`ListenSettingsSection`),
 /// AI search (`AISettingsSection`), the read-aloud voice (`VoiceSettingsSection`)
-/// and the subscription (`SubscriptionSettingsSection`, with the account's
-/// rows when signed in). A subscriber with no session sees "Finish setting
-/// up your account" first (`AccountSetupRow`, task 14).
+/// and the account (`AccountSettingsSection`: Sign in with Apple, or the
+/// signed-in rows).
 /// Drawn in the HUD's look (design v12): `SheetScaffold` and `HUDForm`.
 ///
-/// Opened only through the gate (`SettingsCover`, task 217), which sets
-/// `\.settingsAccess`: read-only unless Subscribed. Each control that the
-/// read-only rule covers says which `SettingsAction` it is
-/// (`.settingsAction(_:)`); the note at the top says why.
+/// Since task 257 the app is free: every section is open to everyone, with
+/// no gate, popup or read-only mode.
 struct SettingsView: View {
-    @Environment(UpgradeModel.self) private var gate
-    @Environment(\.settingsAccess) private var access
-
     var body: some View {
         SheetScaffold(title: "Settings") {
-            if access.isReadOnly {
-                HUDNote(text: UpgradeWords.readOnlyNote(gate.state), warning: true)
-                if gate.state == .unknown {
-                    // Unknown is not an answer: read again from here (task
-                    // 220). A read that says Subscribed unlocks Settings in
-                    // place. Not covered by any `.settingsAction`.
-                    Button {
-                        Task { await gate.tryAgain() }
-                    } label: {
-                        Text(caps: gate.busy == .checking ? UpgradeWords.checking : UpgradeWords.tryAgain)
-                    }
-                    .buttonStyle(.hudLink)
-                    .disabled(gate.busy != nil)
-                }
-            }
-            // "Finish setting up your account": a subscriber with no
-            // session on this phone (task 14). Nothing for anyone else.
-            AccountSetupRow()
             ZipCodeSection()
-            // Usable when read-only too (the user's exception, 2026-11-27).
             HUDColourSettingsSection()
-                .settingsAction(.changeHUDColour)
             GoogleSettingsSection()
             CalendarSettingsSection()
             SitesSettingsSection()
-            // Task 250: adding is locked when read-only, Remove is not.
             ListenSettingsSection()
                 #if DEBUG
                 .debugScrollsIntoView(when: "listen")
                 #endif
-            // Disabled when read-only; AI search itself also needs the AI
-            // tier, a session and the one-time confirmation (`AIRule`).
             AISettingsSection()
-                .settingsAction(.aiSearch)
                 #if DEBUG
                 .debugScrollsIntoView(when: "ai")
                 #endif
             VoiceSettingsSection()
-                .settingsAction(.chooseVoice)
-            SubscriptionSettingsSection()
+            AccountSettingsSection()
                 #if DEBUG
-                .debugScrollsIntoView(when: "subscription")
+                .debugScrollsIntoView(when: "account")
                 #endif
             #if DEBUG
             DebugSceneSection()
-            DebugSubscriptionSection()
             #endif
         }
     }

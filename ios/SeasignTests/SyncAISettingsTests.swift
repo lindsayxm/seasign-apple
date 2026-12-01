@@ -8,7 +8,7 @@ import Testing
 // (`aiMode`, `aiInterests`; the API side is task 244), and THE HARD RULE
 // holds: a pulled `ai_search` only sets the stored choice. It never starts a
 // search, never gives the one-time confirmation (not synced), and never
-// loosens the subscription checks. Each phone below is a `SyncTestPhone`
+// loosens the session check (no subscription since task 257). Each phone below is a `SyncTestPhone`
 // over `SyncFakeServer`, with a real `AISearchModel` on its store wired by
 // the app's own `SeasignApp.wireSync`; `stub.count` is every
 // `POST /v1/discover` that phone sent.
@@ -22,33 +22,31 @@ private final class AIPhone {
     let ai: AISearchModel
     let feed: FeedModel
     let stub = DiscoverStub()
-    let subscription: TestSubscription
     let harness: AccountHarness
 
     /// `confirmed`: the one-time confirmation already stored on this phone
-    /// (set in the store, so a phone that could not confirm today, a lapsed
-    /// or 2.99 one, is tested at its most permissive).
-    init(server: SyncFakeServer, clock: SyncTestClock, standing: SubscriptionStanding = .ai, confirmed: Bool = false) throws {
+    /// (set in the store, so a phone that could not confirm today, a
+    /// signed-out one, is tested at its most permissive). `signedIn`: AI
+    /// search has a session token.
+    init(server: SyncFakeServer, clock: SyncTestClock, signedIn: Bool = true, confirmed: Bool = false) throws {
         phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         if confirmed {
             phone.settings().aiSharingConfirmed = true
             try phone.context.save()
         }
-        subscription = TestSubscription(standing)
         feed = FeedModel(api: stubbedFeedAPI(FeedStub()), context: phone.context, now: { clock.now })
         ai = AISearchModel(
             api: stubbedDiscoverAPI(stub),
             context: phone.context,
-            sessionStore: InMemorySessionTokenStore(.sample),
+            sessionStore: InMemorySessionTokenStore(signedIn ? .sample : nil),
             feed: feed,
-            subscription: subscription,
             now: { clock.now },
             zone: { TimeZone(identifier: "UTC")! }
         )
         // The scene is active, so the automatic path is really tried.
         ai.setAppActive(true)
-        harness = AccountHarness(.ai, token: SessionToken("ai-sync-session-not-real-\(UUID().uuidString.prefix(8))"))
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: SeasignApp.SyncedModels(
+        harness = AccountHarness(token: SessionToken("ai-sync-session-not-real-\(UUID().uuidString.prefix(8))"))
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: SeasignApp.SyncedModels(
             today: TodayModel(context: phone.context),
             lists: ListsModel(context: phone.context),
             events: EventsModel(context: phone.context, timeZone: { TimeZone(identifier: "UTC")! }),
@@ -193,7 +191,7 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         let before = phone.settings.aiModeChangedAt
         phone.settings.aiModeRaw = "ai_search"
         try phone.phone.context.save()
-        let relaunched = AISearchModel(context: phone.phone.context, sessionStore: InMemorySessionTokenStore(.sample), feed: phone.feed, subscription: phone.subscription, now: { clock.now })
+        let relaunched = AISearchModel(context: phone.phone.context, sessionStore: InMemorySessionTokenStore(.sample), feed: phone.feed, now: { clock.now })
         #expect(relaunched.mode == .myList)
         #expect(phone.settings.aiModeRaw == "my_list")
         #expect(phone.settings.aiModeChangedAt == before)
@@ -513,14 +511,13 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
 
     // MARK: THE HARD RULE
 
-    /// A lapsed phone and a 2.99 phone that pull `ai_search` and interests
-    /// send no search: not during the sync, not on an automatic refresh,
-    /// not on Search now. Confirmed in the store (most permissive).
-    @Test(arguments: [SubscriptionStanding.lapsed, .base])
-    func aLapsedOrBasePhoneThatPullsAISearchSendsNoSearch(_ standing: SubscriptionStanding) async throws {
+    /// A phone whose AI search has no session that pulls `ai_search` and
+    /// interests sends no search: not during the sync, not on an automatic
+    /// refresh, not on Search now. Confirmed in the store (most permissive).
+    @Test func aPhoneWithoutASessionThatPullsAISearchSendsNoSearch() async throws {
         server.writeSetting("aiInterests", "tide pools", updatedAt: ms(clock.now))
         server.writeSetting("aiMode", "ai_search", updatedAt: ms(clock.now))
-        let phone = try AIPhone(server: server, clock: clock, standing: standing, confirmed: true)
+        let phone = try AIPhone(server: server, clock: clock, signedIn: false, confirmed: true)
         await phone.sync()
         #expect(phone.settings.aiModeRaw == "ai_search")
         #expect(phone.ai.mode == .aiSearch)
@@ -538,14 +535,14 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         #expect(!phone.ai.setMode(.aiSearch))
     }
 
-    /// AI tier, signed in, interests pulled, but this phone never confirmed:
+    /// Signed in, interests pulled, but this phone never confirmed:
     /// it behaves exactly as an unconfirmed phone with Let AI Search stored.
     /// The pill shows Use My List, AI-found items stay hidden, Search now is
     /// off, nothing is sent; moving the pill asks the confirmation.
     @Test func anUnconfirmedPhoneThatPullsAISearchSendsNothingAndStillAsks() async throws {
         server.writeSetting("aiInterests", "tide pools", updatedAt: ms(clock.now))
         server.writeSetting("aiMode", "ai_search", updatedAt: ms(clock.now))
-        let phone = try AIPhone(server: server, clock: clock, standing: .ai, confirmed: false)
+        let phone = try AIPhone(server: server, clock: clock, confirmed: false)
         await phone.sync()
         #expect(phone.settings.aiModeRaw == "ai_search")
         #expect(phone.settings.aiSharingConfirmed == nil)
@@ -568,13 +565,13 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         #expect(server.requests.allSatisfy { !String(decoding: $0.body, as: UTF8.self).contains("aiSharingConfirmed") })
     }
 
-    /// The positive control: the same pull on a confirmed phone on the AI
-    /// tier sends nothing by itself, and the next automatic refresh sends
+    /// The positive control: the same pull on a confirmed, signed-in phone
+    /// sends nothing by itself, and the next automatic refresh sends
     /// one search, so the counts above can catch a search.
     @Test func aConfirmedAIPhoneSearchesOnlyWhenTheAppAsks() async throws {
         server.writeSetting("aiInterests", "tide pools", updatedAt: ms(clock.now))
         server.writeSetting("aiMode", "ai_search", updatedAt: ms(clock.now))
-        let phone = try AIPhone(server: server, clock: clock, standing: .ai, confirmed: true)
+        let phone = try AIPhone(server: server, clock: clock, confirmed: true)
         await phone.sync()
         #expect(phone.stub.count == 0)
         #expect(phone.ai.isActive)

@@ -6,9 +6,8 @@ import SwiftData
 /// once, then refreshes them from `POST /v1/listen/feed`; adds a pasted link
 /// through `POST /v1/listen/resolve`. Modelled on `FeedModel`.
 ///
-/// Nothing here touches AI search or the subscription: adding is gated in
-/// Settings by the read-only rule (`SettingsAction.addListenLink`), and the
-/// routes are open ones that need no account.
+/// Nothing here touches AI search, and the routes are open ones that need
+/// no account.
 @MainActor
 @Observable
 final class ListenModel {

@@ -46,38 +46,10 @@ private final class EndedCounter {
     var value = 0
 }
 
-/// A subscription whose `access` and whose fresh read can disagree, to pin
-/// that a search goes by the fresh read (`refresh()`'s answer), never by
-/// `access` (task 238 item 3).
-@MainActor
-private final class SplitSubscription: SubscriptionSource {
-    var access: SubscriptionAccess
-    var fresh: SubscriptionAccess
-    let hasAnswered = true
-    private(set) var reads = 0
-    /// Runs inside each read, before it returns.
-    var duringRead: (@MainActor () -> Void)?
-
-    init(access: SubscriptionStanding, fresh: SubscriptionStanding) {
-        self.access = SubscriptionAccess(standing: access, isSignedIn: false)
-        self.fresh = SubscriptionAccess(standing: fresh, isSignedIn: false)
-    }
-
-    func refresh() async -> SubscriptionAccess {
-        reads += 1
-        duringRead?()
-        return fresh
-    }
-
-    func whenJudged(_ handler: @escaping @MainActor (SubscriptionAccess) -> Void) {}
-}
-
 /// Task 238: the phone asks for AI search at most once per UTC day by
 /// itself and remembers that across relaunches; it keeps the server's 403
 /// across relaunches until the next UTC day after the refused request, a
-/// 200, an answered read that is not Subscribed on the AI tier (free,
-/// lapsed, the 2.99 tier), a new sign-in or a link answered active on the
-/// AI tier (task 239), and its problem line goes with it;
+/// 200 or a new sign-in (task 239), and its problem line goes with it;
 /// it waits, growing, after "try later" failures and stops after a 400
 /// until the interests change; it never searches by itself while the scene
 /// is not active (a background launch for a push); and a 401 whose token
@@ -88,18 +60,16 @@ private final class SplitSubscription: SubscriptionSource {
     private let stub = DiscoverStub()
     private let feedStub = FeedStub()
 
-    /// The same store, Keychain and subscription a relaunch would find.
+    /// The same store and Keychain a relaunch would find.
     private struct Launch {
         var context: ModelContext
         var tokens: any SessionTokenStore
-        var subscription: any SubscriptionSource
     }
 
-    /// AI search on: subscribed on the AI tier, signed in, confirmed,
-    /// interests set, stored as an earlier run left them.
+    /// AI search on: signed in, confirmed, interests set, stored as an
+    /// earlier run left them.
     private func firstLaunch(
-        tokens: any SessionTokenStore = InMemorySessionTokenStore(.sample),
-        subscription: any SubscriptionSource = TestSubscription(.ai)
+        tokens: any SessionTokenStore = InMemorySessionTokenStore(.sample)
     ) throws -> Launch {
         let context = try inMemoryContext()
         let row = SkyStore(context: context).settings()
@@ -107,7 +77,7 @@ private final class SplitSubscription: SubscriptionSource {
         row.aiInterestsText = "tide pools, new telescopes"
         row.aiSharingConfirmed = true
         try context.save()
-        return Launch(context: context, tokens: tokens, subscription: subscription)
+        return Launch(context: context, tokens: tokens)
     }
 
     /// A model on `launch`, as the app makes one at each launch; the scene
@@ -120,7 +90,6 @@ private final class SplitSubscription: SubscriptionSource {
             context: launch.context,
             sessionStore: launch.tokens,
             feed: feed,
-            subscription: launch.subscription,
             now: { clock.now },
             zone: { TimeZone(identifier: "America/New_York")! }
         )
@@ -282,16 +251,15 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(fourth.isActive)
     }
 
-    /// The expiry only removes a reason not to send: on the 2.99 tier, or
-    /// signed out, the next day's attempt still sends nothing.
+    /// The expiry only removes a reason not to send: signed out, the next
+    /// day's attempt still sends nothing.
     @Test func theExpiryNeverSendsByItself() async throws {
-        let base = TestSubscription(.ai)
-        let launch = try firstLaunch(subscription: base)
+        let launch = try firstLaunch()
         let (first, _) = open(launch)
         stub.answer(.init(code: 403), discoverErrorJSON("ai_plan_required"))
         await first.searchNow()
         #expect(stub.count == 1)
-        base.set(.base)
+        try launch.tokens.delete()
         clock.now = instant("2026-11-16T00:00:05Z")
         let (second, _) = open(launch)
         #expect(second.serverRefusal == nil)
@@ -368,37 +336,17 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(ai.isActive)
     }
 
-    /// THE HARD RULE: the cap only removes a reason not to send. A lapsed
-    /// phone whose far-future refusal day is dropped still sends nothing,
-    /// automatic or Search now, in this run or after a relaunch: the fresh
-    /// read before every search decides. `SplitSubscription` never calls
-    /// back, so only the cap can drop the refusal here, and `access` says
-    /// the AI tier while every fresh read says lapsed.
+    /// The cap only removes a reason not to send. A signed-out phone whose
+    /// far-future refusal day is dropped still sends nothing, automatic or
+    /// Search now, in this run or after a relaunch, and AI is not on.
     @Test(arguments: ["inf", "1e300", "far"])
-    func aLapsedPhoneSendsNothingAfterTheCapDropsAFarDay(day: String) async throws {
-        let subscription = SplitSubscription(access: .ai, fresh: .lapsed)
-        let launch = try firstLaunch(subscription: subscription)
+    func aSignedOutPhoneSendsNothingAfterTheCapDropsAFarDay(day: String) async throws {
         let stored = day == "far" ? String(Int(instant("2027-11-16T00:00:00Z").timeIntervalSince1970)) : day
-        try settings(launch.context).aiServerRefusalRaw = AISearchProblem.subscriptionRequired.rawValue + "|" + stored
-        try launch.context.save()
-        let (ai, _) = open(launch)
-        #expect(ai.serverRefusal == nil)
+        let signedOut = try firstLaunch(tokens: InMemorySessionTokenStore(nil))
+        try settings(signedOut.context).aiServerRefusalRaw = AISearchProblem.subscriptionRequired.rawValue + "|" + stored
+        try signedOut.context.save()
         stub.answer(.ok, discoverJSONThreeItems)
-        await trigger(ai, times: 3)
-        await ai.searchNow()
-        #expect(subscription.reads == 4)
-        #expect(stub.count == 0)
-        let (relaunched, _) = open(launch)
-        await trigger(relaunched, times: 2)
-        await relaunched.searchNow()
-        #expect(subscription.reads == 7)
-        #expect(stub.count == 0)
-
-        // Lapsed in `access` too: AI is not on and nothing AI-found shows.
-        let lapsed = try firstLaunch(subscription: TestSubscription(.lapsed))
-        try settings(lapsed.context).aiServerRefusalRaw = AISearchProblem.subscriptionRequired.rawValue + "|" + stored
-        try lapsed.context.save()
-        let (off, feed) = open(lapsed)
+        let (off, feed) = open(signedOut)
         #expect(off.serverRefusal == nil)
         #expect(!off.isActive)
         #expect(!feed.showsAI)
@@ -407,6 +355,10 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(stub.count == 0)
         #expect(!off.isActive)
         #expect(!feed.showsAI)
+        let (relaunched, _) = open(signedOut)
+        await trigger(relaunched, times: 2)
+        await relaunched.searchNow()
+        #expect(stub.count == 0)
     }
 
     /// A request sent before UTC midnight and answered after it counts for
@@ -434,108 +386,6 @@ private final class SplitSubscription: SubscriptionSource {
         stub.answer(.ok, discoverJSONThreeItems)
         await trigger(ai)
         #expect(stub.count == 2)
-    }
-
-    /// A renewal is not locked out by an old refusal: a read that says
-    /// lapsed clears it (AI stays off by the hard rule), and the renewal
-    /// that follows has AI on again. A first read after a relaunch that
-    /// says the AI tier (from Unknown) clears nothing, since the 403 came
-    /// while the phone already said so.
-    @Test func aLapseClearsTheRefusalButAFirstReadOnTheAITierDoesNot() async throws {
-        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
-        let subscription = SubscriptionModel(store: store)
-        await subscription.refresh()
-        let launch = try firstLaunch(subscription: subscription)
-        let (first, _) = open(launch)
-        stub.answer(.init(code: 403), discoverErrorJSON("subscription_required"))
-        await first.searchNow()
-        #expect(first.serverRefusal == .subscriptionRequired)
-
-        // A relaunch: a new subscription model, Unknown, then its first read
-        // says the AI tier. The refusal stays.
-        let relaunched = SubscriptionModel(store: store)
-        let (second, feed) = open(Launch(context: launch.context, tokens: launch.tokens, subscription: relaunched))
-        await relaunched.refresh()
-        #expect(relaunched.access.tier == .ai)
-        #expect(second.serverRefusal == .subscriptionRequired)
-        #expect(!second.isActive)
-        await relaunched.refresh()
-        #expect(second.serverRefusal == .subscriptionRequired)
-        await trigger(second, times: 2)
-        #expect(stub.count == 1)
-
-        // Lapsed: the refusal goes, and AI stays off by the hard rule.
-        store.reading = FixedSubscriptionStore.reading(for: .lapsed)
-        await relaunched.refresh()
-        #expect(second.serverRefusal == nil)
-        #expect(try settings(launch.context).aiServerRefusalRaw == nil)
-        #expect(!second.isActive)
-        await trigger(second, times: 2)
-        #expect(stub.count == 1)
-        // Renewed.
-        store.reading = FixedSubscriptionStore.reading(for: .ai)
-        await relaunched.refresh()
-        #expect(second.isActive)
-        #expect(feed.showsAI)
-        stub.answer(.ok, discoverJSONThreeItems)
-        await trigger(second)
-        #expect(stub.count == 2)
-    }
-
-    /// The lapse seen in one run, the renewal while the app was closed: the
-    /// next launch's first read says the AI tier and AI is on.
-    @Test func aRenewalAcrossARelaunchIsNotLockedOut() async throws {
-        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
-        let subscription = SubscriptionModel(store: store)
-        await subscription.refresh()
-        let launch = try firstLaunch(subscription: subscription)
-        let (first, _) = open(launch)
-        stub.answer(.init(code: 403), discoverErrorJSON("subscription_required"))
-        await first.searchNow()
-        #expect(first.problem == .subscriptionRequired)
-        store.reading = FixedSubscriptionStore.reading(for: .lapsed)
-        await subscription.refresh()
-        #expect(first.serverRefusal == nil)
-        // The line goes with the refusal (task 238 rework).
-        #expect(first.problem == nil)
-
-        store.reading = FixedSubscriptionStore.reading(for: .ai)
-        let relaunched = SubscriptionModel(store: store)
-        let (second, feed) = open(Launch(context: launch.context, tokens: launch.tokens, subscription: relaunched))
-        await relaunched.refresh()
-        #expect(second.serverRefusal == nil)
-        #expect(second.problem == nil)
-        #expect(try settings(launch.context).aiLastProblemRaw == nil)
-        #expect(second.isActive)
-        #expect(feed.showsAI)
-        stub.answer(.ok, discoverJSONThreeItems)
-        await trigger(second)
-        #expect(stub.count == 2)
-    }
-
-    /// The 2.99 tier clears an `ai_plan_required` refusal the same way, so
-    /// the upgrade that follows has AI on; Unknown (a failed read) does not
-    /// count.
-    @Test func theBaseTierClearsTheRefusalButAFailedReadDoesNot() async throws {
-        let store = ScriptedSubscriptionStore(FixedSubscriptionStore.reading(for: .ai))
-        let subscription = SubscriptionModel(store: store)
-        await subscription.refresh()
-        let launch = try firstLaunch(subscription: subscription)
-        let (ai, _) = open(launch)
-        stub.answer(.init(code: 403), discoverErrorJSON("ai_plan_required"))
-        await ai.searchNow()
-        store.reading = .failed
-        await subscription.refresh()
-        store.reading = FixedSubscriptionStore.reading(for: .ai)
-        await subscription.refresh()
-        #expect(ai.serverRefusal == .aiPlanRequired)
-        store.reading = FixedSubscriptionStore.reading(for: .base)
-        await subscription.refresh()
-        #expect(ai.serverRefusal == nil)
-        #expect(!ai.isActive)
-        store.reading = FixedSubscriptionStore.reading(for: .ai)
-        await subscription.refresh()
-        #expect(ai.isActive)
     }
 
     // MARK: "Try later"
@@ -770,22 +620,20 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(!AISearchModel.keptMayCome(sentAt: sent, nextSearchAt: instant("2026-11-15T08:45:00Z"), problem: .dailyLimitReached))
     }
 
-    /// THE HARD RULE holds while a kept result is awaited: once the fresh
-    /// read says lapsed, the request for it is not sent, and AI is off.
-    @Test func waitingForAKeptResultNeverSendsOnALapse() async throws {
+    /// The send rule holds while a kept result is awaited: once signed out,
+    /// the request for it is not sent.
+    @Test func waitingForAKeptResultNeverSendsWhenSignedOut() async throws {
         clock.now = instant("2026-11-15T09:00:00Z")
-        let subscription = SplitSubscription(access: .ai, fresh: .ai)
-        let launch = try firstLaunch(subscription: subscription)
+        let launch = try firstLaunch()
         let (ai, _) = open(launch)
         stub.answer(.init(code: 429), discoverErrorJSON("daily_limit_reached"), retryAfter: "54000")
         await trigger(ai)
         #expect(stub.count == 1)
-        subscription.fresh = SubscriptionAccess(standing: .lapsed, isSignedIn: false)
+        try launch.tokens.delete()
         clock.advance(15 * 60)
         stub.answer(.ok, discoverJSONKept)
         await trigger(ai, times: 3)
         await ai.searchNow()
-        #expect(subscription.reads == 5)
         #expect(stub.count == 1)
         let (relaunched, _) = open(launch)
         await trigger(relaunched)
@@ -838,16 +686,13 @@ private final class SplitSubscription: SubscriptionSource {
     // MARK: The scene
 
     /// A background launch (a push): Today's scene is not active, so the
-    /// automatic trigger sends nothing and does not even read the
-    /// subscription; once the scene is active it sends.
+    /// automatic trigger sends nothing; once the scene is active it sends.
     @Test func aBackgroundLaunchTriggersNothing() async throws {
-        let subscription = TestSubscription(.ai)
-        let launch = try firstLaunch(subscription: subscription)
+        let launch = try firstLaunch()
         let (ai, _) = open(launch, active: false)
         #expect(!ai.isAppActive)
         await trigger(ai, times: 3)
         #expect(stub.count == 0)
-        #expect(subscription.reads == 0)
         ai.setAppActive(true)
         await trigger(ai)
         #expect(stub.count == 1)
@@ -863,21 +708,9 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(!ai.isAppActive)
         let fresh = AISearchModel(
             context: try inMemoryContext(), sessionStore: InMemorySessionTokenStore(.sample),
-            feed: FeedModel(context: try inMemoryContext()), subscription: TestSubscription(.ai)
+            feed: FeedModel(context: try inMemoryContext())
         )
         #expect(!fresh.isAppActive)
-    }
-
-    /// The scene leaves the foreground while the search reads the
-    /// subscription: the automatic search is not sent.
-    @Test func leavingTheForegroundDuringTheReadSendsNothing() async throws {
-        let subscription = SplitSubscription(access: .ai, fresh: .ai)
-        let launch = try firstLaunch(subscription: subscription)
-        let (ai, _) = open(launch)
-        subscription.duringRead = { [weak ai] in ai?.setAppActive(false) }
-        await trigger(ai)
-        #expect(subscription.reads == 1)
-        #expect(stub.count == 0)
     }
 
     // MARK: Item 3
@@ -903,32 +736,6 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(stub.count == 0)
     }
 
-    /// The search goes by `refresh()`'s answer, not by `access`: `access`
-    /// saying the AI tier while the fresh read says lapsed sends nothing,
-    /// by either path...
-    @Test func aFreshReadSayingLapsedStopsTheSendWhateverAccessSays() async throws {
-        let subscription = SplitSubscription(access: .ai, fresh: .lapsed)
-        let launch = try firstLaunch(subscription: subscription)
-        let (ai, _) = open(launch)
-        #expect(ai.isActive)
-        await trigger(ai)
-        await ai.searchNow()
-        #expect(subscription.reads == 2)
-        #expect(stub.count == 0)
-    }
-
-    /// ...and `access` saying lapsed while the fresh read says the AI tier
-    /// sends (the read made just now is the one that decides).
-    @Test func aFreshReadSayingTheAITierSendsWhateverAccessSays() async throws {
-        let subscription = SplitSubscription(access: .lapsed, fresh: .ai)
-        let launch = try firstLaunch(subscription: subscription)
-        let (ai, _) = open(launch)
-        #expect(!ai.isActive)
-        await ai.searchNow()
-        #expect(subscription.reads == 1)
-        #expect(stub.count == 1)
-    }
-
     // MARK: Item 4
 
     /// The confirmation shows only when AI search could turn on straight
@@ -937,7 +744,7 @@ private final class SplitSubscription: SubscriptionSource {
     @Test func theConfirmationNeedsAnInterest() throws {
         let context = try inMemoryContext()
         let feed = FeedModel(context: context)
-        let ai = AISearchModel(context: context, sessionStore: InMemorySessionTokenStore(.sample), feed: feed, subscription: TestSubscription(.ai))
+        let ai = AISearchModel(context: context, sessionStore: InMemorySessionTokenStore(.sample), feed: feed)
         #expect(ai.needsConfirmation)
         #expect(ai.precondition == .needsInterests)
         #expect(!ai.asksConfirmationToTurnOn)
@@ -951,17 +758,9 @@ private final class SplitSubscription: SubscriptionSource {
         #expect(ai.confirmSharing())
         #expect(!ai.asksConfirmationToTurnOn)
 
-        for standing in [SubscriptionStanding.free, .base, .lapsed, .unknown] {
-            let locked = AISearchModel(
-                context: try inMemoryContext(), sessionStore: InMemorySessionTokenStore(.sample),
-                feed: FeedModel(context: try inMemoryContext()), subscription: TestSubscription(standing)
-            )
-            locked.setInterests("tide pools")
-            #expect(!locked.asksConfirmationToTurnOn, "\(standing)")
-        }
         let signedOut = AISearchModel(
             context: try inMemoryContext(), sessionStore: InMemorySessionTokenStore(nil),
-            feed: FeedModel(context: try inMemoryContext()), subscription: TestSubscription(.ai)
+            feed: FeedModel(context: try inMemoryContext())
         )
         signedOut.setInterests("tide pools")
         #expect(!signedOut.asksConfirmationToTurnOn)

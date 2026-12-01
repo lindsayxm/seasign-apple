@@ -642,68 +642,6 @@ struct SeasignAPI: Sendable {
 
     // MARK: The account (task 14)
 
-    /// How `POST /v1/subscription/link` ended. Payload-free: the request
-    /// carries the session token and the purchase token.
-    enum LinkAnswer: Equatable, Sendable {
-        /// 200: the subscription belongs to this account. `aiActive`: the
-        /// server recorded it active on the AI tier (false when the body
-        /// could not be read). It never turns anything on; it only lets the
-        /// phone forget an old AI refusal (task 239).
-        case linked(aiActive: Bool)
-        /// 409 `already_linked`: it belongs to another Seasign account.
-        case alreadyLinked
-        /// 422 `not_linkable`.
-        case notLinkable
-        /// 400 `invalid_request`: the same request would be refused again.
-        case invalidRequest
-        /// 429: wait this many seconds.
-        case rateLimited(Int)
-        /// 401: the session has ended.
-        case sessionEnded
-        /// 503 (any code), 500, an unreadable answer or no answer: try
-        /// again later. Never a lapse, never signed out.
-        case unavailable
-        /// No session token on this phone: nothing was sent.
-        case signedOut
-    }
-
-    /// `POST /v1/subscription/link` with the purchase's transaction ID and
-    /// its purchase token. Needs a session (`SessionBearer`).
-    func linkSubscription(transactionID: UInt64, appAccountToken: UUID) async -> LinkAnswer {
-        guard session.current() != nil else { return .signedOut }
-        guard secretMayBeSent else { return .unavailable }
-        let output: Operations.postSubscriptionLink.Output
-        do {
-            output = try await client.postSubscriptionLink(body: .json(.init(
-                transactionId: String(transactionID),
-                appAccountToken: appAccountToken.uuidString.lowercased()
-            )))
-        } catch {
-            // Dropped on purpose: a ClientError describes the request.
-            if (error as? ClientError)?.underlyingError is SessionBearer.SessionMissing { return .signedOut }
-            switch ServerRateLimit.status(of: error) {
-            case 200: return .linked(aiActive: false)
-            case 400: return .invalidRequest
-            case 401: return .sessionEnded
-            case 409: return .alreadyLinked
-            case 422: return .notLinkable
-            case 429: return .rateLimited(ServerRateLimit.delay(ServerRateLimit.header(of: error).flatMap(ServerRateLimit.parse)))
-            default: return .unavailable
-            }
-        }
-        switch output {
-        case .ok(let response):
-            guard let body = try? response.body.json else { return .linked(aiActive: false) }
-            return .linked(aiActive: body.active && body.tier.rawValue == SubscriptionTier.ai.rawValue)
-        case .badRequest: return .invalidRequest
-        case .unauthorized: return .sessionEnded
-        case .conflict: return .alreadyLinked
-        case .unprocessableContent: return .notLinkable
-        case .tooManyRequests(let response): return .rateLimited(ServerRateLimit.delay(response.headers.Retry_hyphen_After))
-        default: return .unavailable
-        }
-    }
-
     /// The transport errors that prove a request never reached the server
     /// (no connection was made, or TLS refused it before anything was
     /// sent). A time-out or a connection lost mid-way proves nothing: the

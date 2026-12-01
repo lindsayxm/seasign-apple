@@ -6,7 +6,7 @@ struct SeasignApp: App {
     /// The local stores and the models that read them, or the fact that the
     /// user's store would not open (see `LocalStore`).
     private enum Session {
-        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, SubscriptionWiring, AccountModel, SyncEngine, ListenWiring)
+        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, AccountModel, SyncEngine, ListenWiring)
         case storeUnreadable
     }
 
@@ -21,7 +21,7 @@ struct SeasignApp: App {
     var body: some Scene {
         WindowGroup {
             switch session {
-            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let subscription, let account, let sync, let listen):
+            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let account, let sync, let listen):
                 // The HUD accent comes from the settings row (design v12);
                 // the four main pages switch in place (`MainTabsView`).
                 HUDAccentRoot { MainTabsView() }
@@ -32,8 +32,6 @@ struct SeasignApp: App {
                     .environment(feed)
                     .environment(saved)
                     .environment(ai)
-                    .environment(subscription.real)
-                    .environment(subscription.gate)
                     .environment(account)
                     .environment(sync)
                     // Listen (task 250): links and rows, and the one player.
@@ -137,44 +135,10 @@ struct SeasignApp: App {
             // Saved store; `-debugSavedNotesFull YES` (with `-debugSaved`)
             // the first sample's notes at the limit.
             let showAI = defaults.bool(forKey: "debugAI")
-            // The subscription (task 217): the real StoreKit model, the gate
-            // over it, and AI search's source (`subscriptionWiring`).
-            // `-debugSubscription free|base|ai|lapsed|unknown` (`subscribed`
-            // is `ai`; or the persistent Debug subscription control, same
-            // key) sets the gate's state and tier, with no StoreKit calls for
-            // the popup; it reaches AI search only in the `-debugAI` sample,
-            // which is frozen and in memory. Without it, a flag that shows
-            // sample content in Settings (`-debugAI`, `-debugOpenSettings`,
-            // `-debugEvents`, `-debugSeedLink`, `-debugFeed`, `-debugGoogle`,
-            // `-debugGoogleReadOnly`) gives the gate Subscribed on the AI
-            // tier (task 220), said here, never by a default in the app;
-            // `-debugSubscription live` keeps the real state with them.
-            let showsSettingsSample = showAI
-                || defaults.bool(forKey: "debugOpenSettings")
-                || defaults.bool(forKey: "debugEvents")
-                || defaults.string(forKey: "debugSeedLink") != nil
-                || defaults.bool(forKey: "debugFeed")
-                || defaults.bool(forKey: "debugGoogle")
-                || googleReadOnly
-                || defaults.string(forKey: "debugAccount") != nil
-            let debugSubscription = SubscriptionRules.debugGateStanding(
-                named: defaults.string(forKey: SubscriptionDebug.key),
-                showsSettingsSample: showsSettingsSample
-            )
-            let subscription = subscriptionWiring(
-                debugState: debugSubscription,
-                showAI: showAI,
-                realStore: StoreKitSubscriptionStore(),
-                storefront: StoreKitStorefront(),
-                offerAvailable: !defaults.bool(forKey: SubscriptionDebug.productUnavailableKey)
-            )
-            subscription.real.start()
-            let aiSubscription = subscription.ai
             let savedProblem = SavedModel.Problem.debugNamed(defaults.string(forKey: "debugSavedProblem"))
             let sample = debugSamples(
                 feed: feed,
                 saved: saved,
-                subscription: aiSubscription,
                 showFeed: defaults.bool(forKey: "debugFeed") || showAI,
                 showSaved: defaults.bool(forKey: "debugSaved"),
                 showAI: showAI,
@@ -187,15 +151,13 @@ struct SeasignApp: App {
             // samples could not be built: the fallback holds a fake session
             // in memory and sends nothing.
             let ai = sample.ai ?? (showAI
-                ? AISearchModel.debugFallback(feed: sample.feed, context: container.mainContext, subscription: aiSubscription)
-                : AISearchModel(context: container.mainContext, feed: sample.feed, subscription: aiSubscription, zone: zone))
-            // `-debugAccount signedIn|signedOut|setupSheet|deleted|endedUnconfirmed`: a frozen
-            // account sample (a fake session in memory, Subscribed on the AI
-            // tier, no Apple sheet, nothing sent); `setupSheet` opens the
-            // sheet offered after a purchase (Settings must be open:
-            // `-debugOpenSettings YES`), `deleted` shows the notes after a
+                ? AISearchModel.debugFallback(feed: sample.feed, context: container.mainContext)
+                : AISearchModel(context: container.mainContext, feed: sample.feed, zone: zone))
+            // `-debugAccount signedIn|signedOut|deleted|endedUnconfirmed`: a
+            // frozen account sample (a fake session in memory, no Apple
+            // sheet, nothing sent); `deleted` shows the notes after a
             // deletion. `-debugAccountDelete YES` with `signedIn` shows the
-            // deletion confirmation when the Subscription section appears.
+            // deletion confirmation when the Account section appears.
             // Never the real Keychain, never a real sign-in.
             // Sync (task 237) runs only beside the live account; with an
             // account sample it is frozen and sends nothing.
@@ -213,7 +175,6 @@ struct SeasignApp: App {
                 account = AccountModel.sample(
                     signedIn: named == "signedIn",
                     confirmingDeletion: defaults.bool(forKey: "debugAccountDelete"),
-                    showingSetup: named == "setupSheet",
                     deleted: named == "deleted",
                     endedUnconfirmed: named == "endedUnconfirmed"
                 )
@@ -224,84 +185,62 @@ struct SeasignApp: App {
                     interestsTooLong: defaults.string(forKey: "debugSyncTooLong") == SyncSettingKey.aiInterests.rawValue
                 )
             } else {
-                account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
+                account = liveAccount(google: liveGoogle, ai: ai)
                 sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
-                wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
+                wireSync(sync, account: account, models: SyncedModels(
                     today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai, listen: listen.model
                 ))
             }
             RemotePushRelay.shared.attach(google)
-            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, subscription, account, sync, listen)
+            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, account, sync, listen)
             #else
-            // Listens for StoreKit transactions from launch, as Apple asks,
-            // so purchases made elsewhere and unfinished ones are finished.
-            let subscription = productionSubscription(realStore: StoreKitSubscriptionStore(), storefront: StoreKitStorefront())
-            subscription.real.start()
             let ai = AISearchModel(
                 context: container.mainContext,
                 feed: feed,
-                subscription: subscription.ai,
                 zone: zone
             )
-            let account = liveAccount(subscription: subscription, google: liveGoogle, ai: ai)
+            let account = liveAccount(google: liveGoogle, ai: ai)
             let sync = SyncEngine(context: container.mainContext, transport: SeasignAPI())
-            wireSync(sync, subscription: subscription.real, account: account, models: SyncedModels(
+            wireSync(sync, account: account, models: SyncedModels(
                 today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai, listen: listen.model
             ))
             RemotePushRelay.shared.attach(liveGoogle)
-            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account, sync, listen)
+            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, account, sync, listen)
             #endif
         } catch {
             return .storeUnreadable
         }
     }
 
-    /// The account (task 14) on the real Keychain, the real subscription and
-    /// Apple's sheet, wired to AI search (each change to the session makes
-    /// it read the Keychain again; its 401 ends the session here), to the
-    /// gate (a confirmed purchase offers Sign in with Apple or links the
-    /// purchase) and to Google (device token, deletion, unwatch).
+    /// The account (task 14) on the real Keychain and Apple's sheet, wired
+    /// to AI search (each change to the session makes it read the Keychain
+    /// again; its 401 ends the session here) and to Google (device token,
+    /// deletion, unwatch).
     @MainActor
-    static func liveAccount(subscription: SubscriptionWiring, google: GoogleCalendarModel, ai: AISearchModel) -> AccountModel {
-        let account = AccountModel(
-            apple: SystemAppleSignIn(),
-            subscription: subscription.real,
-            purchaseLink: { await StoreKitStorefront.currentPurchaseLink() }
-        )
+    static func liveAccount(google: GoogleCalendarModel, ai: AISearchModel) -> AccountModel {
+        let account = AccountModel(apple: SystemAppleSignIn())
         account.google = google
         account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
         account.onAIRefusalMayBeStale = { [weak ai] in ai?.forgetServerRefusal() }
         ai.sessionEnded = { [weak account] in account?.sessionDidEnd() }
-        subscription.gate.afterPurchase = { [weak account] in await account?.purchaseCompleted() }
-        wireGooglePush(subscription: subscription.real, account: account, google: google)
+        wireGooglePush(account: account, google: google)
         return account
     }
 
-    /// Google Calendar push follows the REAL subscription (never the gate's
-    /// debug state) and the account's session (task 238, plan
-    /// `plans/2026-11-24-account-and-subscription.md`): allowed while
-    /// Subscribed (either tier) and signed in, paused (channels stopped)
-    /// while free or lapsed, or signed out whatever the subscription
-    /// (Unknown included), held (nothing sent) otherwise: the subscription
-    /// Unknown with a session stored or unreadable, or the Keychain
-    /// unreadable while Subscribed (`GooglePushPermit.from`). The first
-    /// permit is only noted (this runs inside
-    /// `App.init`, before the app has finished launching, so nothing is
-    /// asked of the system here): the relay's launch acts on it. Set again,
-    /// acting, after every subscription read that lands and every change to
-    /// the session.
+    /// Google Calendar push follows the account's session (task 238; since
+    /// task 257 nothing else): allowed while signed in, paused (channels
+    /// stopped) while signed out, held (nothing sent) while the Keychain
+    /// cannot be read (`GooglePushPermit.from`). The first permit is only
+    /// noted (this runs inside `App.init`, before the app has finished
+    /// launching, so nothing is asked of the system here): the relay's
+    /// launch acts on it. Set again, acting, after every change to the
+    /// session.
     @MainActor
-    static func wireGooglePush(subscription: any SubscriptionSource, account: AccountModel, google: GoogleCalendarModel) {
-        let update: @MainActor (SubscriptionState, Bool) -> Void = { [weak account, weak google] state, acting in
-            guard let account, let google else { return }
-            google.setPushPermit(GooglePushPermit.from(state: state, session: account.sessionStatus), acting: acting)
+    static func wireGooglePush(account: AccountModel, google: GoogleCalendarModel) {
+        account.onSessionStatusChange = { [weak google] status in
+            google?.setPushPermit(GooglePushPermit.from(session: status), acting: true)
         }
-        subscription.whenJudged { access in update(access.state, true) }
-        account.onSessionStatusChange = { [weak subscription] _ in
-            guard let subscription else { return }
-            update(subscription.access.state, true)
-        }
-        update(subscription.access.state, false)
+        google.setPushPermit(GooglePushPermit.from(session: account.sessionStatus), acting: false)
     }
 
     /// The models that keep synced rows in memory, read again after a sync
@@ -321,41 +260,31 @@ struct SeasignApp: App {
         var listen: ListenModel? = nil
     }
 
-    /// Sync (task 237) follows the REAL subscription (never the gate's debug
-    /// state) and the account's session, like Google push: allowed while
-    /// Subscribed (either tier) and signed in, paused while free, lapsed or
-    /// signed out, held otherwise (`SyncPermit.from`). The account's own
-    /// `onSessionStatusChange` (Google push's, task 238) is kept and called
-    /// first. What sync knew about the server, pending deletions included,
-    /// is kept for the account at a sign-out or a 401 and continued at a
-    /// sign-in to that same account; a sign-in to another (or an unknown)
-    /// account, a revoke or an account deletion wipes it
-    /// (`SyncEngine.forget`); a 401 on a sync request ends the session
-    /// through the account;
-    /// a link answered 200 ends a 403 pause; nothing starts while a link is
-    /// under way. AI search only reads the AI mode and interests a pull took
+    /// Sync (task 237) follows the account's session, like Google push
+    /// (since task 257 nothing else): allowed while signed in, paused while
+    /// signed out, held while the Keychain cannot be read
+    /// (`SyncPermit.from`). The account's own `onSessionStatusChange`
+    /// (Google push's, task 238) is kept and called first. What sync knew
+    /// about the server, pending deletions included, is kept for the account
+    /// at a sign-out or a 401 and continued at a sign-in to that same
+    /// account; a sign-in to another (or an unknown) account, a revoke or an
+    /// account deletion wipes it (`SyncEngine.forget`); a 401 on a sync
+    /// request ends the session through the account. AI search only reads
+    /// the AI mode and interests a pull took
     /// (`AISearchModel.reloadFromStore`): nothing here sends, starts or
-    /// permits a search (THE HARD RULE). The engine sends nothing until
-    /// Today's active scene says the app is in the foreground.
+    /// permits a search. The engine sends nothing until Today's active
+    /// scene says the app is in the foreground.
     @MainActor
-    static func wireSync(_ sync: SyncEngine, subscription: any SubscriptionSource, account: AccountModel, models: SyncedModels) {
+    static func wireSync(_ sync: SyncEngine, account: AccountModel, models: SyncedModels) {
         sync.forgetIfSignedOut(account.sessionStatus)
         sync.onSessionEnded = { [weak account] in account?.sessionDidEnd() }
-        sync.linkPending = { [weak account] in account?.isLinking ?? false }
         account.onSyncAccountChange = { [weak sync] change in sync?.forget(change) ?? true }
-        account.onSubscriptionLinked = { [weak sync] in sync?.subscriptionLinked() }
-        let update: @MainActor (SubscriptionState) -> Void = { [weak account, weak sync] state in
-            guard let account, let sync else { return }
-            sync.setPermit(SyncPermit.from(state: state, session: account.sessionStatus))
-        }
-        subscription.whenJudged { access in update(access.state) }
         let previous = account.onSessionStatusChange
-        account.onSessionStatusChange = { [weak subscription] status in
+        account.onSessionStatusChange = { [weak sync] status in
             previous?(status)
-            guard let subscription else { return }
-            update(subscription.access.state)
+            sync?.setPermit(SyncPermit.from(session: status))
         }
-        update(subscription.access.state)
+        sync.setPermit(SyncPermit.from(session: account.sessionStatus))
         // Called right after each save that changed synced rows, before the
         // engine awaits anything: the models drop removed rows in the same
         // main-actor turn; only the network refreshes run later.
@@ -381,47 +310,7 @@ struct SeasignApp: App {
         }
     }
 
-    /// The subscription's parts: the real model (StoreKit in the app), the
-    /// gate on Settings, and the source AI search obeys.
-    struct SubscriptionWiring {
-        let real: SubscriptionModel
-        let gate: UpgradeModel
-        let ai: any SubscriptionSource
-    }
-
-    /// The production wiring (task 217): one real model, starting Unknown
-    /// with nothing answered, read by both the gate and AI search, so the
-    /// hard rule (no AI unless a fresh read says Subscribed) holds in every
-    /// build. Nothing here defaults to Subscribed.
-    static func productionSubscription(realStore: any SubscriptionStore, storefront: any SubscriptionStorefront) -> SubscriptionWiring {
-        let real = SubscriptionModel(store: realStore)
-        return SubscriptionWiring(real: real, gate: UpgradeModel(subscription: real, storefront: storefront), ai: real)
-    }
-
     #if DEBUG
-    /// The DEBUG wiring: the production one, then `debugState` (if any) on
-    /// the gate only. AI search keeps the real model, so a debug state never
-    /// decides AI search on the user's store and real Keychain; only the
-    /// `-debugAI` sample (`showAI`: frozen, in memory, sends nothing) gets a
-    /// fixed model in that state (Subscribed on the AI tier when none is
-    /// named, said here for the frozen sample only).
-    static func subscriptionWiring(
-        debugState: SubscriptionStanding?,
-        showAI: Bool,
-        realStore: any SubscriptionStore,
-        storefront: any SubscriptionStorefront = DebugStorefront(),
-        offerAvailable: Bool = true
-    ) -> SubscriptionWiring {
-        let production = productionSubscription(realStore: realStore, storefront: storefront)
-        if debugState != nil || !offerAvailable {
-            production.gate.setDebugState(debugState, offerAvailable: offerAvailable)
-        }
-        guard showAI else { return production }
-        let sample = SubscriptionModel(store: FixedSubscriptionStore(standing: debugState ?? .ai))
-        sample.start()
-        return SubscriptionWiring(real: production.real, gate: production.gate, ai: sample)
-    }
-
     /// The DEBUG feed, saved and AI samples share one store in memory. With
     /// any flag on, Saved uses that store too (empty unless `showSaved`),
     /// so saving a sample headline never writes into the user's own store.
@@ -435,7 +324,6 @@ struct SeasignApp: App {
     static func debugSamples(
         feed: FeedModel,
         saved: SavedModel,
-        subscription: any SubscriptionSource,
         showFeed: Bool,
         showSaved: Bool,
         showAI: Bool,
@@ -459,11 +347,11 @@ struct SeasignApp: App {
             if sampleFeed !== feed {
                 sampleFeed.addSampleAIItems()
                 ai = AISearchModel.sample(
-                    feed: sampleFeed, context: context, subscription: subscription,
+                    feed: sampleFeed, context: context,
                     asksConfirmation: aiAsksConfirmation, fromOtherPhone: aiFromOtherPhone
                 )
             } else {
-                ai = AISearchModel.debugFallback(feed: sampleFeed, context: context, subscription: subscription)
+                ai = AISearchModel.debugFallback(feed: sampleFeed, context: context)
             }
         }
         return (sampleFeed, sampleSaved, ai)

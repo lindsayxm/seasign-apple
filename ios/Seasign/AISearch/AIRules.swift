@@ -224,30 +224,17 @@ enum SessionStatus: Equatable, Sendable {
     case unknown
 }
 
-/// THE HARD RULE (`memory/decisions/2026-11-24-subscription-gate-and-ai-lapse-rule.md`):
-/// no AI on anything but an active subscription, ever, so that nothing is
-/// charged once a subscription has lapsed. Since task 229 (two prices,
-/// `plans/2026-11-27-two-tiers-and-own-ai-key.md`) AI search is the 5.99
-/// tier's alone, and since task 230 it runs on Seasign's own key behind a
-/// session, which the server checks again. This is the one place that
-/// decides; `SearchGate` (every search, automatic or manual),
-/// `AISearchModel.run` (on the fresh read before each send) and
-/// `AIPrecondition` (the toggle, its message, `isActive` and so the display
-/// of AI-found items) all ask it.
+/// Whether a `POST /v1/discover` request may be sent at all. Since
+/// 2026-12-01 the app is free (`plans/2026-12-01-free-app-own-ai-key.md`):
+/// no subscription is asked here any more (task 257). A request still needs
+/// a session token and the person's one-time confirmation that their
+/// interests go to Anthropic. Task 258 moves AI search onto the person's
+/// own key. This is the one place that decides; `SearchGate` (every search,
+/// automatic or manual) and `AISearchModel.run` (before each send) ask it.
 enum AIRule {
-    /// The subscription's half: true only for Subscribed AND the `ai` tier.
-    /// The 2.99 tier (`base`), free, lapsed and unknown (including "not read
-    /// yet" and a product this build does not know) all say no.
-    static func mayRun(_ access: SubscriptionAccess) -> Bool {
-        access.state == .subscribed && access.tier == .ai
-    }
-
-    /// Whether a `POST /v1/discover` request may be sent at all: Subscribed,
-    /// on the AI tier, signed in (a session token is stored) and the person
-    /// has confirmed once that their interests go to Anthropic. All four, no
-    /// defaults.
-    static func maySend(subscription: SubscriptionAccess, signedIn: Bool, confirmed: Bool) -> Bool {
-        mayRun(subscription) && signedIn && confirmed
+    /// Signed in (a session token is stored) and confirmed. Both, no defaults.
+    static func maySend(signedIn: Bool, confirmed: Bool) -> Bool {
+        signedIn && confirmed
     }
 }
 
@@ -260,30 +247,9 @@ enum AIPrecondition: Equatable, Sendable {
     case signInNeeded
     /// The Keychain cannot be read right now; the token may well be there.
     case sessionUnreadable
-    /// No subscription was ever bought (`SubscriptionState.free`).
-    case subscriptionNeeded
-    /// The subscription has lapsed (`SubscriptionState.lapsed`, billing
-    /// retry included).
-    case subscriptionNotActive
-    /// The subscription could not be checked, or has not been yet
-    /// (`SubscriptionState.unknown`).
-    case subscriptionUnchecked
-    /// Subscribed to the 2.99 tier, which has no AI search (task 229).
-    /// Settings shows the 5.99 plan's price and ADD AI SEARCH beside it.
-    case aiTierNeeded
 
-    /// The subscription comes first, then the sign-in, then the interests.
-    init(subscription: SubscriptionAccess, session: SessionStatus, interests: [String]) {
-        guard AIRule.mayRun(subscription) else {
-            switch (subscription.state, subscription.tier) {
-            case (.free, _): self = .subscriptionNeeded
-            case (.lapsed, _): self = .subscriptionNotActive
-            case (.subscribed, .base): self = .aiTierNeeded
-            // Unknown, and Subscribed without a tier this rule allows.
-            default: self = .subscriptionUnchecked
-            }
-            return
-        }
+    /// The sign-in comes first, then the interests.
+    init(session: SessionStatus, interests: [String]) {
         switch session {
         case .absent: self = .signInNeeded
         case .unknown: self = .sessionUnreadable
@@ -300,13 +266,6 @@ enum AIPrecondition: Equatable, Sendable {
     /// Shown next to the toggle while it cannot move to Let AI Search.
     var message: String? {
         switch self {
-        case .subscriptionNeeded: "AI search needs a subscription."
-        case .subscriptionNotActive: "AI search is off because your subscription isn't active."
-        case .subscriptionUnchecked: "AI search waits until your subscription can be checked."
-        // The approved line names the 5.99 plan's own price, which this pure
-        // rule does not have; Settings shows that line
-        // (`UpgradeWords.aiPlanLine`) in place of this one whenever it can.
-        case .aiTierNeeded: UpgradeWords.aiPlanLineWithoutPrice
         case .signInNeeded: "AI search needs you to sign in."
         case .sessionUnreadable: "AI search waits until your sign-in can be read on this phone."
         case .needsInterests: "Add at least one interest below to let AI search."
@@ -339,9 +298,8 @@ enum AIConfirmHereNotice {
 
     /// The line, only when the stored choice is Let AI Search, an interest
     /// is set, this phone has not confirmed, and every other precondition
-    /// is met (so no other reason line shows). `.ready` already needs the
-    /// AI tier and a session (`AIRule.mayRun`), so a free, 2.99, lapsed,
-    /// unknown or signed-out phone never gets it and keeps its own line.
+    /// is met (so no other reason line shows). `.ready` already needs a
+    /// session, so a signed-out phone never gets it and keeps its own line.
     static func line(storedMode: AIMode, interests: [String], confirmed: Bool, precondition: AIPrecondition) -> String? {
         guard storedMode == .aiSearch, !interests.isEmpty, !confirmed, precondition == .ready else { return nil }
         return line
@@ -403,7 +361,8 @@ enum AISearchProblem: Equatable, Sendable {
         case .subscriptionRequired:
             "AI search is off because your subscription isn't active."
         case .aiPlanRequired:
-            UpgradeWords.aiPlanLineWithoutPrice
+            // The server at HEAD can still answer this (task 258 rewords it).
+            "AI search needs the plan with AI search."
         case .limitedByServer:
             "Too many searches from this network. Try again in a minute."
         case .dailyLimitReached:
@@ -423,9 +382,8 @@ enum AISearchProblem: Equatable, Sendable {
 
     /// The server refused AI search for this account (a lapse or the plan
     /// without AI, as it sees it): AI is off on this phone, across
-    /// relaunches, until a search succeeds or a subscription read answers
-    /// anything but the AI tier (so a renewal or upgrade after it is not
-    /// locked out) (AI-found items hidden, no automatic searches).
+    /// relaunches, until a search succeeds, a new sign-in, or the next UTC
+    /// day (AI-found items hidden, no automatic searches).
     var turnsAIOff: Bool {
         self == .subscriptionRequired || self == .aiPlanRequired
     }
@@ -481,8 +439,6 @@ struct SearchGate: Equatable, Sendable {
 
     enum Decision: Equatable, Sendable {
         case send
-        /// `AIRule` says no: not subscribed, or not on the AI tier (the hard rule).
-        case notSubscribed
         /// No session token (or it cannot be read now).
         case signedOut
         /// The person has not confirmed that interests go to Anthropic.
@@ -499,9 +455,7 @@ struct SearchGate: Equatable, Sendable {
     }
 
     /// Checked before anything else (`AIRule`). No defaults on the first
-    /// three, so no caller can leave one out. `AISearchModel` passes the
-    /// answer of a read made just before the send.
-    var subscription: SubscriptionAccess
+    /// two, so no caller can leave one out.
     var session: SessionStatus
     var confirmed: Bool
     var mode: AIMode
@@ -516,14 +470,12 @@ struct SearchGate: Equatable, Sendable {
     var notBefore: Date? = nil
 
     func decide(_ trigger: Trigger, now: Date) -> Decision {
-        // The hard rule: nothing is sent unless subscribed on the AI tier,
-        // signed in and confirmed, whatever else holds.
-        guard AIRule.mayRun(subscription) else { return .notSubscribed }
+        // Nothing is sent unless signed in and confirmed, whatever else holds.
         guard session == .present else { return .signedOut }
         guard confirmed else { return .notConfirmed }
         // With Use My List selected nothing is ever sent, whatever else holds.
         guard mode == .aiSearch else { return .myListMode }
-        let precondition = AIPrecondition(subscription: subscription, session: session, interests: interests)
+        let precondition = AIPrecondition(session: session, interests: interests)
         guard precondition == .ready else { return .notReady(precondition) }
         guard !isSearching else { return .alreadySearching }
         if trigger == .automatic {
@@ -531,9 +483,9 @@ struct SearchGate: Equatable, Sendable {
             guard !heldAfterInvalidRequest else { return .heldAfterInvalidRequest }
             if let notBefore, now < notBefore { return .tooSoon(until: notBefore) }
         }
-        // Said again as one rule, so the four can never drift apart.
-        guard AIRule.maySend(subscription: subscription, signedIn: session == .present, confirmed: confirmed) else {
-            return .notSubscribed
+        // Said again as one rule, so the checks can never drift apart.
+        guard AIRule.maySend(signedIn: session == .present, confirmed: confirmed) else {
+            return session == .present ? .notConfirmed : .signedOut
         }
         return .send
     }

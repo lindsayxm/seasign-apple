@@ -6,7 +6,7 @@ import Foundation
 /// find another phone's channels, so each phone stops its own when it
 /// learns it is signed out).
 ///
-/// Since task 238 push waits for a session (and a subscription): the app's
+/// Since task 238 push waits for a session: the app's
 /// wiring (`SeasignApp.wireGooglePush`) pauses it while signed out, so a
 /// connected Google does not watch again at the next app open.
 extension GoogleCalendarModel: AccountGoogleHooks {

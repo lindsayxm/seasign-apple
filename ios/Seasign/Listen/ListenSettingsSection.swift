@@ -2,9 +2,7 @@ import SwiftUI
 
 /// The Listen part of Settings (task 250): the links with Remove, a field to
 /// paste another, and the explanation of the two kinds (the user's approved
-/// wording, `ListenWords`). Behind the subscription like Sites: adding is
-/// `SettingsAction.addListenLink` (locked when read-only), Remove is
-/// `.removeListenLink` (usable when read-only). At most 20 links are added
+/// wording, `ListenWords`). Open to everyone (task 257). At most 20 links are added
 /// here; sync can leave more (task 252), listed with Remove and a note.
 ///
 /// Names come from YouTube and from feeds and are shown only verbatim;
@@ -39,7 +37,6 @@ struct ListenSettingsSection: View {
 
             if model.canAdd {
                 addForm(model)
-                    .settingsAction(.addListenLink)
             } else {
                 HUDNote(text: ListenWords.limitReached)
             }
@@ -85,7 +82,6 @@ struct ListenSettingsSection: View {
                 }
                 .buttonStyle(.hudLink(minWidth: 44, alignment: .trailing))
                 .accessibilityLabel("Remove " + entry.name)
-                .settingsAction(.removeListenLink)
             }
             if !model.isInUse(entry.id) {
                 HUDNote(text: ListenModel.notInUseNote, warning: true)

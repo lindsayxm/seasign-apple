@@ -408,11 +408,11 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     /// The reviewer's probe: deletions made on this phone (before signing
     /// out, and while signed out) never reach the next account.
     @Test func deletionsNeverReachTheNextAccount() async throws {
-        let harness = AccountHarness(.base, token: SessionToken("rework-session-not-real-7777"))
+        let harness = AccountHarness(token: SessionToken("rework-session-not-real-7777"))
         let phone = try SyncTestPhone(server: server, clock: clock)
         let link = "https://news.example.com/b-has-it"
         phone.saved.save(readingItem(link))
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: models(phone.context))
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
         await phone.sync()
 
         // Deleted while signed in, not yet pushed; then signed out; then
@@ -440,9 +440,9 @@ private func ms(_ date: Date) -> Int { SyncTime.ms(date) }
     /// A starter removed before the first sign-in ever still stays removed
     /// (the first account gets that deletion).
     @Test func aStarterRemovedBeforeTheFirstSignInEverStaysRemoved() async throws {
-        let harness = AccountHarness(.base)
+        let harness = AccountHarness()
         let phone = try SyncTestPhone(server: server, clock: clock)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: models(phone.context))
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
         let starter = try #require(phone.items().first { $0.id == SyncIDs.goOutside })
         phone.lists.delete(starter)
         await harness.account.signIn()

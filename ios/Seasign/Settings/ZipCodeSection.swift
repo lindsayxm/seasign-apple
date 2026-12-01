@@ -1,10 +1,8 @@
 import Observation
 import SwiftUI
 
-/// The zip code being typed and its save (task 217 moved it out of
-/// `SettingsView`, so Settings and the popup's zip sheet share one path):
-/// digits only, five at most, checked against the API by
-/// `TodayModel.saveZip`. Free: no subscription is asked.
+/// The zip code being typed and its save: digits only, five at most,
+/// checked against the API by `TodayModel.saveZip`.
 @MainActor @Observable
 final class ZipEditor {
     private(set) var text = ""
@@ -55,7 +53,7 @@ final class ZipEditor {
 }
 
 /// The zip code the Today scene follows: the field, Save, the place found,
-/// and Remove. In Settings and in the popup's zip sheet.
+/// and Remove.
 struct ZipCodeSection: View {
     var showsHeader = true
 
@@ -79,7 +77,6 @@ struct ZipCodeSection: View {
             if editor == nil { editor = ZipEditor(model: model) }
             zipText = editor?.text ?? ""
         }
-        .settingsAction(.changeZip)
     }
 
     @ViewBuilder

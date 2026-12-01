@@ -21,8 +21,6 @@ struct TodayView: View {
     @Environment(FeedModel.self) private var feed
     @Environment(SavedModel.self) private var saved
     @Environment(AISearchModel.self) private var ai
-    /// The gate on Settings (task 217); read again on each return.
-    @Environment(UpgradeModel.self) private var gate
     @Environment(AccountModel.self) private var account
     /// Sync (task 237); optional so a view hosted without it still works.
     @Environment(SyncEngine.self) private var sync: SyncEngine?
@@ -36,9 +34,6 @@ struct TodayView: View {
     @Environment(MainTabs.self) private var tabs
 
     @State private var destination: Destination?
-    /// The zip code sheet, opened by the zip prompt for anyone who is not
-    /// Subscribed (task 220): the zip is free, so no upgrade popup first.
-    @State private var editingZip = false
     /// The headline open in the reading view.
     @State private var reading: FeedEntry?
     /// A calendar pull (events and sky) is running; another one does
@@ -72,8 +67,6 @@ struct TodayView: View {
     @AppStorage("debugPullSpinner") private var debugPullSpinner = 0.0
     /// `-debugOpenSettings YES`: Settings opens over Today at launch, for
     /// screenshots when UI automation cannot reach the always-moving scene.
-    /// It goes through the gate like a tap (task 217); without
-    /// `-debugSubscription` the gate is given Subscribed (`SeasignApp.start`).
     @AppStorage("debugOpenSettings") private var debugOpenSettings = false
     /// `-debugOpenDay YES`: the day screen opens over Today at launch.
     @AppStorage("debugOpenDay") private var debugOpenDay = false
@@ -165,7 +158,6 @@ struct TodayView: View {
         // A star left out by a drag the system cancelled goes back when the
         // app leaves the foreground or a cover opens.
         .onChange(of: destination) { _, opened in if opened != nil { starFlight.cancel() } }
-        .onChange(of: editingZip) { _, opened in if opened { starFlight.cancel() } }
         .onChange(of: reading) { _, opened in if opened != nil { starFlight.cancel() } }
         .onChange(of: tabs.showing) { starFlight.cancel() }
         .onChange(of: scenePhase) { _, phase in
@@ -207,9 +199,6 @@ struct TodayView: View {
                 Task { await ForegroundSteps.run(account: account, ai: ai) }
                 // Google push channels with under two days left are replaced.
                 google.appOpened()
-                // The subscription is read again (a renewal StoreKit had not
-                // reported yet, or a purchase made elsewhere).
-                Task { await gate.refreshSubscription() }
             }
         }
         // Events are asked for in the zip's time zone; when that changes (a
@@ -222,27 +211,13 @@ struct TodayView: View {
         .fullScreenCover(item: $destination) { destination in
             switch destination {
             case .settings:
-                // Through the gate: Settings when Subscribed, the upgrade
-                // popup otherwise.
-                SettingsCover()
+                SettingsView()
             case .day:
                 dayView
             }
         }
         .fullScreenCover(item: $reading) { entry in
             ReadingView(item: ReadingItem(entry), timeZone: headlineZone)
-        }
-        .sheet(isPresented: $editingZip) {
-            ZipCodeSheet()
-        }
-    }
-
-    /// The zip prompt's tap: Settings for a subscriber, the zip code sheet
-    /// for anyone else (`SettingsGate.zipPromptRoute`).
-    private func openZipPrompt() {
-        switch SettingsGate.zipPromptRoute(for: gate.state) {
-        case .settings: destination = .settings
-        case .zipSheet: editingZip = true
         }
     }
 
@@ -358,9 +333,7 @@ struct TodayView: View {
                 dateTile(date, layout: layout)
                 EventsColumn(
                     layout: layout,
-                    zipPrompt: showsZipPrompt ? { openZipPrompt() } : nil,
-                    // Through the gate: Settings for a subscriber, the
-                    // upgrade popup otherwise (the user's decision, task 220).
+                    zipPrompt: showsZipPrompt ? { destination = .settings } : nil,
                     calendarPrompt: { destination = .settings },
                     openDay: { destination = .day }
                 )
@@ -707,7 +680,7 @@ struct TodayView: View {
     /// What Today runs now: its page showing or not, a cover over it or
     /// not (`TodayActivity`).
     private var activity: TodayActivity {
-        tabs.today(coverOpen: destination != nil || reading != nil || editingZip, appActive: scenePhase == .active)
+        tabs.today(coverOpen: destination != nil || reading != nil, appActive: scenePhase == .active)
     }
 
     /// How often Today polls Google now, or nil when it does not

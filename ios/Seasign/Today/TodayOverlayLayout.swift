@@ -155,7 +155,7 @@ struct TodayOverlayLayout {
     /// The zip prompt's row index in `eventRows`, if shown.
     let promptIndex: Int?
     /// The calendar prompt's row index in `eventRows`, if shown (task 220:
-    /// a tap on it opens Settings through the gate, not the day screen).
+    /// a tap on it opens Settings, not the day screen).
     let calendarPromptIndex: Int?
 
     // The frame round the view.

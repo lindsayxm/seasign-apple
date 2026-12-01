@@ -11,10 +11,6 @@ import SwiftUI
 /// leaves it on Use My List.
 struct AISettingsSection: View {
     @Environment(AISearchModel.self) private var model
-    /// The gate, for the 5.99 plan's line and ADD AI SEARCH (task 229). It
-    /// decides only what is shown to a 2.99 subscriber; whether AI search
-    /// runs is `model`'s (`AIRule`).
-    @Environment(UpgradeModel.self) private var gate
     /// For the note that the interests are too long to sync (task 247).
     @Environment(SyncEngine.self) private var sync: SyncEngine?
 
@@ -48,11 +44,7 @@ struct AISettingsSection: View {
                 }
             }
 
-            if let upsell = gate.aiPlanUpsell {
-                // A 2.99 subscriber: the 5.99 plan's line with its own price,
-                // in place of the rule's priceless message.
-                AIPlanUpsellView(upsell: upsell)
-            } else if let reason = model.precondition.message {
+            if let reason = model.precondition.message {
                 note(reason, warning: model.shownMode == .myList)
             } else if let confirmHere = model.confirmHereLine {
                 // Let AI Search came from another phone; this one has not
@@ -167,7 +159,7 @@ struct AISettingsSection: View {
             commitInterests()
             Task { await model.searchNow() }
         } label: {
-            Text(caps: model.isSearching ? "Searching" : model.isCheckingSubscription ? "Checking" : "Search now")
+            Text(caps: model.isSearching ? "Searching" : "Search now")
         }
         .buttonStyle(.hudLink)
         .disabled(!model.canSearchNow)

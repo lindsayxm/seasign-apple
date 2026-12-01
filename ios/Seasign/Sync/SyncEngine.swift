@@ -2,21 +2,19 @@ import Foundation
 import Observation
 import SwiftData
 
-/// Whether sync may run now (task 237; plan
-/// `plans/2026-11-24-account-and-subscription.md` phase C: sync pauses on
-/// lapse and resumes on renewal). The same three states, and the same rule,
-/// as Google push (`GooglePushPermit`, task 238), on the REAL subscription
-/// (never the gate's debug state) and the account's session.
+/// Whether sync may run now (task 237). Since task 257 (the app is free,
+/// `plans/2026-12-01-free-app-own-ai-key.md`) only the account's session
+/// decides, as for Google push (`GooglePushPermit`): nothing is a lapse.
 enum SyncPermit: Equatable, Sendable {
-    /// Subscribed (either tier) and signed in.
+    /// Signed in.
     case allowed
-    /// Not known yet, and nothing known says pause: nothing is sent.
+    /// The Keychain cannot be read now: nothing is sent.
     case held
-    /// Free or lapsed, or no session: nothing is sent.
+    /// No session: nothing is sent.
     case paused
 
-    static func from(state: SubscriptionState, session: SessionStatus) -> SyncPermit {
-        switch GooglePushPermit.from(state: state, session: session) {
+    static func from(session: SessionStatus) -> SyncPermit {
+        switch GooglePushPermit.from(session: session) {
         case .allowed: .allowed
         case .held: .held
         case .paused: .paused
@@ -58,12 +56,10 @@ struct SyncChanges: Equatable, Sendable {
 /// - the app becomes active, unless the last cycle ended under
 ///   `foregroundGap` ago and nothing local is waiting;
 /// - something synced changes on this phone, `pushDelay` after the last save;
-/// - sync becomes allowed (a sign-in, a subscription read that lands), or a
-///   purchase is linked to the account after a 403;
+/// - sync becomes allowed (a sign-in, or the Keychain readable again);
 /// - a cycle stopped at its request cap: again `capPause` later.
 /// One cycle runs at a time; what asks meanwhile runs once after it,
-/// `minGap` after the last one started. Nothing starts while a purchase is
-/// still being linked after a sign-in (the server would answer 403).
+/// `minGap` after the last one started.
 ///
 /// ONE CYCLE. Settings: push what changed, pull all (the zip, the HUD
 /// colour, and since task 247 the AI mode and the interests; a pull applies
@@ -87,8 +83,9 @@ struct SyncChanges: Equatable, Sendable {
 /// address.
 ///
 /// FAILURES. 401: the session has ended (`onSessionEnded`, which goes to
-/// `AccountModel.sessionDidEnd`). 403: paused until a purchase is linked
-/// (`subscriptionLinked`) or `refusalWait` has passed. 429: nothing before
+/// `AccountModel.sessionDidEnd`). 403 (the server refused; since task 257
+/// never read as a lapse): nothing before `refusalWait` has passed or sync
+/// is allowed again. 429: nothing before
 /// its wait. 503, 500, no answer, a pull page that moves nothing on or a
 /// pull past `maxPagesPerPull`: tried again after a wait doubling from
 /// `firstBackoff` to `longestBackoff`; a 503 on calendar links alone does
@@ -222,8 +219,6 @@ final class SyncEngine {
     @ObservationIgnored var onSessionEnded: (@MainActor () -> Void)?
     /// A cycle changed rows the models keep in memory.
     @ObservationIgnored var onApplied: (@MainActor (SyncChanges) -> Void)?
-    /// True while a purchase is still being linked to the account.
-    @ObservationIgnored var linkPending: @MainActor () -> Bool = { false }
 
     @ObservationIgnored private let context: ModelContext
     @ObservationIgnored private let local: SyncLocal
@@ -312,12 +307,12 @@ final class SyncEngine {
 
     // MARK: Triggers
 
-    /// The subscription or the session changed (`SeasignApp.wireSync`).
+    /// The session changed (`SeasignApp.wireSync`).
     func setPermit(_ value: SyncPermit) {
         guard value != permit else { return }
         permit = value
         if value == .allowed {
-            // A renewal the phone has seen itself ends a 403 pause too.
+            // A new session ends a 403 pause too.
             refusedUntil = nil
             kick()
         } else {
@@ -356,13 +351,6 @@ final class SyncEngine {
         }
     }
 
-    /// A purchase was linked to the account: a 403 pause is over.
-    func subscriptionLinked() {
-        refusedUntil = nil
-        // After the sign-in or link that called this has finished.
-        Task { @MainActor [weak self] in self?.kick() }
-    }
-
     /// Starts a cycle now if one may run; asks for one after the running
     /// one otherwise. `full` false (a change made here): only the settings
     /// and collections with something to push are pushed and pulled.
@@ -376,7 +364,6 @@ final class SyncEngine {
         let current = now()
         if let retryAt, current < retryAt { return }
         if let refusedUntil, current < refusedUntil { return }
-        guard !linkPending() else { return }
         if let lastStart, current.timeIntervalSince(lastStart) < Self.minGap {
             scheduleFollowUp(after: Self.minGap - current.timeIntervalSince(lastStart), full: full)
             return
@@ -650,7 +637,7 @@ final class SyncEngine {
             switch failure {
             case .sessionEnded:
                 onSessionEnded?()
-            case .subscriptionRequired:
+            case .forbidden:
                 refusedUntil = current.addingTimeInterval(Self.refusalWait)
             case .rateLimited(let seconds):
                 retryAt = current.addingTimeInterval(TimeInterval(seconds))

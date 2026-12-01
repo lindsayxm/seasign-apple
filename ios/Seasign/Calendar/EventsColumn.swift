@@ -3,12 +3,10 @@ import SwiftUI
 /// The events box on Today (design v12): an outline in the accent on a
 /// dark panel beside the date tile, with the next three events as rows of
 /// mono text (`EventRowText`, laid out by `TodayOverlayLayout`). With no
-/// zip saved, the last row is the zip prompt (task 220: Settings for a
-/// subscriber, the zip sheet for anyone else). With no calendar at all (and
-/// a zip) the one row is "Add your calendar... ↑" (task 218), pointing at
-/// the settings button; a tap on it opens Settings through the gate
-/// (Settings for a subscriber, the upgrade popup otherwise; task 220), not
-/// the day screen. With no events the box stays, empty, so the grid under
+/// zip saved, the last row is the zip prompt, which opens Settings. With
+/// no calendar at all (and a zip) the one row is "Add your calendar... ↑"
+/// (task 218), pointing at the settings button; a tap on it opens
+/// Settings, not the day screen. With no events the box stays, empty, so the grid under
 /// the top row keeps its shape.
 ///
 /// The whole box is one button that opens the day screen (task 170). It
@@ -20,7 +18,7 @@ struct EventsColumn: View {
     var layout: TodayOverlayLayout
     /// Set while no zip is saved; opens Settings or the zip sheet.
     var zipPrompt: (() -> Void)?
-    /// Opens Settings through the gate, from "Add your calendar... ↑".
+    /// Opens Settings, from "Add your calendar... ↑".
     var calendarPrompt: (() -> Void)?
     /// Opens the day screen.
     var openDay: (() -> Void)?
@@ -94,12 +92,10 @@ struct EventsColumn: View {
         .placed(x: target.minX, y: target.minY)
     }
 
-    /// What VoiceOver says for the zip prompt. It names no place: a tap
-    /// opens Settings for a subscriber and the zip code sheet for anyone
-    /// else (task 220's review).
+    /// What VoiceOver says for the zip prompt. It names no place; a tap
+    /// opens Settings.
     static let zipPromptLabel = "Set your zip code"
-    /// Its hint: it opens Settings for a subscriber and the zip code alone
-    /// for anyone else, so it names neither.
+    /// Its hint.
     static let zipPromptHint = "Sets the zip code Today follows"
     /// What VoiceOver says for the calendar prompt: the row's own words
     /// (`TodayOverlayLayout.calendarPromptSpoken`), true now that a tap

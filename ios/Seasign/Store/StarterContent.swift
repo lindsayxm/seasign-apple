@@ -5,10 +5,9 @@ import SwiftData
 /// `plans/2026-11-24-account-and-subscription.md` phase A, items 4 and 5):
 /// three followed sites and one item on each list, so a new person sees
 /// headlines and what the lists are for, and since task 250 three Listen
-/// links. For everyone, Free included: the
-/// sites are plain followed sites (list refresh through `POST /v1/feed`, no
-/// AI and nothing that costs money), and nothing here touches AI search or
-/// the subscription.
+/// links. For everyone: the sites are plain
+/// followed sites (list refresh through `POST /v1/feed`, no AI and nothing
+/// that costs money), and nothing here touches AI search.
 ///
 /// Written once, when the user store is first created on disk
 /// (`LocalStore.Opened.userStoreIsNew`: the file did not exist before this

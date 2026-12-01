@@ -85,8 +85,7 @@ struct DayView: View {
             }
         }
         .fullScreenCover(isPresented: $showsSettings) {
-            // Through the gate on Settings (task 217).
-            SettingsCover()
+            SettingsView()
         }
         #if DEBUG
         .onAppear(perform: openDebugEntry)

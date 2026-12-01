@@ -348,10 +348,10 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
     /// signed in again to the SAME account. The deletion reaches the server
     /// and the article does not come back.
     @Test func aDeletionMadeWhileSignedOutReachesTheSameAccount() async throws {
-        let harness = AccountHarness(.base, defaults: MemoryDefaults())
+        let harness = AccountHarness(defaults: MemoryDefaults())
         harness.stub.answer(AccountStub.signIn, AccountStub.signedIn(user: "user-a"))
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: models(phone.context))
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
         await harness.account.signIn()
         #expect(harness.account.sessionStatus == .present)
         let link = "https://news.example.com/unsave-me"
@@ -504,10 +504,10 @@ private let conjunct = "\u{0915}\u{094D}\u{0937}"
     /// Through the account: a 401 keeps; Sign in with Apple revoked and an
     /// account deletion wipe.
     @Test func a401KeepsWhileARevokeOrADeletionWipes() async throws {
-        let harness = AccountHarness(.base, defaults: MemoryDefaults())
+        let harness = AccountHarness(defaults: MemoryDefaults())
         harness.stub.answer(AccountStub.signIn, AccountStub.signedIn(user: "user-a"))
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: models(phone.context))
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: models(phone.context))
         await harness.account.signIn()
         _ = phone.addItem("Row")
         await phone.sync()

@@ -5,19 +5,10 @@ import Testing
 @testable import Seasign
 
 /// Task 220: where the events box's two prompts go. "Add your calendar...
-/// ↑" opens Settings through the gate (Settings for a subscriber, the
-/// upgrade popup for anyone else; the user's decision), no longer the day
-/// screen; the zip prompt opens Settings for a subscriber and the free zip
-/// sheet for anyone else.
+/// ↑" opens Settings, not the day screen; since task 257 (the app is free)
+/// the zip prompt opens Settings too (`TodayView`).
 @Suite(.serialized) @MainActor struct TodayPromptRoutingTests {
     private let size = CGSize(width: 402, height: 874)
-
-    @Test func theZipPromptGoesToSettingsOnlyForASubscriber() {
-        #expect(SettingsGate.zipPromptRoute(for: .subscribed) == .settings)
-        for state in [SubscriptionState.free, .lapsed, .unknown] {
-            #expect(SettingsGate.zipPromptRoute(for: state) == .zipSheet, "\(state)")
-        }
-    }
 
     @Test func theLayoutMarksTheCalendarPromptRow() {
         let calendar = TodayOverlayLayout(size: size, labels: [], showsZipPrompt: false, showsCalendarPrompt: true)
@@ -67,7 +58,6 @@ import Testing
         )
         defer { hosted.close() }
         await hosted.settle()
-        // True for both routes: Settings (a subscriber) or the zip sheet.
         #expect(EventsColumn.zipPromptLabel == "Set your zip code")
         #expect(hosted.element("Set your zip code in Settings") == nil)
         let prompt = try #require(hosted.element("Set your zip code"))

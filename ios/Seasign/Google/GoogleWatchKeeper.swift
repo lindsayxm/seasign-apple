@@ -55,36 +55,28 @@ final class GoogleWatchRecord {
     }
 }
 
-/// Whether this phone's Google Calendar push may run (task 238; plan
-/// `plans/2026-11-24-account-and-subscription.md`: "On lapse: sync and the
-/// Google Calendar push pause", and while the account is not finished they
-/// "wait for the sign-in"). Only the server's push pauses: Today goes on
-/// asking Google itself while the app is open (the 5-second poll).
+/// Whether this phone's Google Calendar push may run (task 238). Since task
+/// 257 (the app is free) only the account's session decides: push waits for
+/// a sign-in. Only the server's push pauses: Today goes on asking Google
+/// itself while the app is open (the 5-second poll).
 enum GooglePushPermit: Equatable, Sendable {
-    /// Subscribed (either tier) and signed in: channels are kept as usual.
+    /// Signed in: channels are kept as usual.
     case allowed
-    /// Not known, and nothing known says pause: the subscription has not
-    /// answered (Unknown) while a session is stored or unreadable, or the
-    /// Keychain cannot be read (as before the first unlock after a restart,
-    /// when a push can launch the app) while the subscription is
-    /// Subscribed or Unknown. Nothing is sent, neither a watch nor an
-    /// unwatch; channels already made are left as they are. (No session at
-    /// all is paused, whatever the subscription: Unknown and signed out is
-    /// paused, not held.)
+    /// The Keychain cannot be read (as before the first unlock after a
+    /// restart, when a push can launch the app). Nothing is sent, neither a
+    /// watch nor an unwatch; channels already made are left as they are.
     case held
-    /// Free or lapsed (any session), or no session (any subscription,
-    /// Unknown included): this phone's channels are stopped
-    /// once (`POST /v1/google/unwatch`) and none are made until it is
-    /// allowed again, when they are set up the normal way.
+    /// No session: this phone's channels are stopped once
+    /// (`POST /v1/google/unwatch`) and none are made until it is allowed
+    /// again, when they are set up the normal way.
     case paused
 
-    /// A free user never had Google (Settings is gated), but is paused all
-    /// the same.
-    static func from(state: SubscriptionState, session: SessionStatus) -> GooglePushPermit {
-        if state == .free || state == .lapsed { return .paused }
-        if session == .absent { return .paused }
-        if state == .subscribed, session == .present { return .allowed }
-        return .held
+    static func from(session: SessionStatus) -> GooglePushPermit {
+        switch session {
+        case .present: .allowed
+        case .unknown: .held
+        case .absent: .paused
+        }
     }
 }
 
@@ -210,7 +202,7 @@ final class GoogleWatchKeeper {
     @ObservationIgnored private var sendingUnwatch = false
 
     /// `permit` is where it starts, with nothing sent for it: `.held` in
-    /// the app until the subscription and the session are known; tests of
+    /// the app until the session is known; tests of
     /// the channels themselves start `.allowed`.
     init(
         api: SeasignAPI,
@@ -239,7 +231,7 @@ final class GoogleWatchKeeper {
         case permit
     }
 
-    /// The subscription or the session changed (the app's wiring,
+    /// The session changed (the app's wiring,
     /// `SeasignApp.wireGooglePush`). Allowed: the channels are set up the
     /// normal way. Paused: they are stopped once. Held: nothing is sent,
     /// and a watch not yet sent is dropped. `acting` false (the permit the

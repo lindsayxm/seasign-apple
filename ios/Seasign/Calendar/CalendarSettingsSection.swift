@@ -46,7 +46,6 @@ struct CalendarSettingsSection: View {
 
             if model.canAddLink {
                 addForm
-                    .settingsAction(.addCalendarLink)
             } else {
                 note(EventsModel.AddProblem.limitReached.message)
             }
@@ -100,7 +99,6 @@ struct CalendarSettingsSection: View {
                 }
                 .buttonStyle(.hudLink(minWidth: 44, alignment: .trailing))
                 .accessibilityLabel("Remove \(link.name)")
-                .settingsAction(.removeCalendarLink)
             }
             if !model.isInUse(link) {
                 HUDNote(text: EventsModel.notInUseNote, warning: true)

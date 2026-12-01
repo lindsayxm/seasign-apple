@@ -1282,8 +1282,7 @@ extension GoogleCalendarModel {
         watch.sync(.opened)
     }
 
-    /// Whether the server's push may run, from the subscription and the
-    /// session (task 238, `SeasignApp.wireGooglePush`): paused stops this
+    /// Whether the server's push may run, from the session (task 238, `SeasignApp.wireGooglePush`): paused stops this
     /// phone's channels, allowed sets them up again. The events still come
     /// from Today's own poll either way.
     func setPushPermit(_ permit: GooglePushPermit, acting: Bool = true) {

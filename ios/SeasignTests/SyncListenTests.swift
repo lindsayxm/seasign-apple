@@ -427,7 +427,7 @@ extension SyncTestPhone {
     // The app's wiring
 
     @Test func theAppReloadsListenAfterAPullAndStopsARemovedEpisode() async throws {
-        let harness = AccountHarness(.base, token: SessionToken("listen-wiring-not-real-5555"))
+        let harness = AccountHarness(token: SessionToken("listen-wiring-not-real-5555"))
         let other = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let doomed = other.addListen(.podcast, starTalk, name: "StarTalk")
         await other.sync()
@@ -437,7 +437,7 @@ extension SyncTestPhone {
         let listen = ListenModel(api: api, context: phone.context, now: { [clock] in clock.now })
         var stopped: [UUID] = []
         listen.onRemoved = { stopped.append($0) }
-        SeasignApp.wireSync(phone.engine, subscription: harness.subscription, account: harness.account, models: SeasignApp.SyncedModels(
+        SeasignApp.wireSync(phone.engine, account: harness.account, models: SeasignApp.SyncedModels(
             today: TodayModel(api: api, context: phone.context),
             lists: ListsModel(context: phone.context),
             events: EventsModel(api: api, context: phone.context, timeZone: { TimeZone(identifier: "UTC")! }),
