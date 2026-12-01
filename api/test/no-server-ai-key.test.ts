@@ -59,6 +59,31 @@ describe("THE HARD RULE: no server-side AI key", () => {
     expect(found).toEqual([]);
   });
 
+  it("the route and every adapter read nothing from the environment: no env, no process, no cloudflare:workers import", () => {
+    // The one binding /v1/discover legitimately reads, the per-IP limiter, is
+    // read by the middleware in src/lib/rate-limit.ts, not by the route
+    // (test/discover.test.ts pins that at run time). So the route's own file
+    // and the adapters may not name the environment at all, under any name,
+    // comments included: a key read under a neutral name (`c.env.SEARCH_KEY`)
+    // has no shape a name scan could catch.
+    const ENV_READ = /\benv\b|\bprocess\b|cloudflare:workers|cloudflare:test|\bglobalThis\b|\bexecutionCtx\b/;
+    const files = Object.keys(SOURCES).filter((file) => file === "../src/routes/discover.ts" || file.startsWith("../src/llm/"));
+    expect(files).toContain("../src/routes/discover.ts");
+    expect(files.filter((file) => file.startsWith("../src/llm/")).sort()).toEqual(
+      ["../src/llm/anthropic.ts", "../src/llm/http.ts", "../src/llm/index.ts", "../src/llm/openai.ts", "../src/llm/prompt.ts", "../src/llm/results.ts", "../src/llm/types.ts"],
+    );
+    const found = files.flatMap((file) =>
+      SOURCES[file]!.split("\n")
+        .filter((line) => ENV_READ.test(line))
+        .map((line) => `${file}: ${line.trim()}`),
+    );
+    expect(found).toEqual([]);
+    // The pattern catches the reads it is for.
+    for (const planted of ["const k = c.env.SEARCH_KEY ?? key;", 'const k = c["env"].X;', "process.env.X", 'import { env } from "cloudflare:workers";', "globalThis.SEARCH_KEY"]) {
+      expect(ENV_READ.test(planted), planted).toBe(true);
+    }
+  });
+
   it("wrangler.jsonc sets no AI key", () => {
     expect(offending(wranglerConfig)).toEqual([]);
   });

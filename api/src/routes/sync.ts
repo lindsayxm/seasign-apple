@@ -59,8 +59,9 @@ import {
 // The AI mode and the interests sync as the settings `aiMode` and
 // `aiInterests` (task 244; the user's decision of 2026-11-30). They are data
 // only: nothing in the API reads them, and no sync route starts or permits an
-// AI search; POST /v1/discover keeps its own checks (THE HARD RULE: no AI on a
-// lapsed subscription) and takes its interests from its own request body. The
+// AI search. POST /v1/discover runs only on a key the person sends in that
+// request (THE HARD RULE since task 255: Seasign never pays for AI; the server
+// holds no AI key) and takes its interests from its own request body. The
 // interests are the person's own words: encrypted at rest with the calendar
 // links' key (src/lib/sync-crypto.ts, their own additional data), never
 // logged, never quoted in an error. Without the key (or with another one), a
@@ -73,13 +74,16 @@ import {
 //   connection state and the chosen calendars stay on the phone (each phone
 //   connects itself; a token on the server would be a credential to Google).
 // - `aiSharingConfirmed`, the person's confirmation on a phone that AI search
-//   sends their interests to Anthropic: asked on each phone.
+//   sends their interests to the provider they chose: asked on each phone.
 // - The settings `voiceIdentifier` (voices are installed per phone),
 //   `aiLastSentAt`, `aiKeyRefused`, `aiLastProblemRaw` (this phone's own
-//   search state), and `aiProviderRaw` and `aiDailyCap` (gone with AI search
-//   on Seasign's key, plans/2026-11-27-two-tiers-and-own-ai-key.md). A saved
-//   item's `providerRaw` likewise.
-// - The day's AI search count (`SearchCount`; the server counts AI searches).
+//   search state), and `aiProviderRaw` and `aiDailyCap` (the provider and the
+//   cap belong with the key, which stays in each phone's Keychain;
+//   plans/2026-12-01-free-app-own-ai-key.md). A saved item's `providerRaw`
+//   likewise.
+// - The person's AI key: never, anywhere on the server (task 255).
+// - The day's AI search count (`SearchCount`): each phone counts its own
+//   searches against its cap; the server counts nothing since task 255.
 // - Everything in the phone's cache store (sky, events, feed items, Google
 //   events, watch records): fetched again from the API.
 // - The subscription itself: Apple's, linked by POST /v1/subscription/link.

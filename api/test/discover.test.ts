@@ -50,8 +50,41 @@ const trap = (name: string) =>
     },
   );
 
-/** The Worker's environment for these tests: the canaries, and D1 and KV that may not be used. */
-const strictEnv = () => ({ ...env, ...CANARIES, DB: trap("DB"), CACHE: trap("CACHE") }) as unknown as CloudflareBindings;
+/**
+ * The only binding a request to /v1/discover may read: the per-IP limiter
+ * (src/lib/rate-limit.ts, registered in src/app.ts), and only when the
+ * request carries CF-Connecting-IP. Anything else the route or its
+ * middleware read from the environment would be a way to a server-side key
+ * under a name no scan could guess.
+ */
+const ALLOWED_ENV_READS = ["RATE_LIMIT_DISCOVER"];
+/** Every property of the Worker's environment read during a test. */
+let envReads: string[] = [];
+
+/**
+ * The Worker's environment for these tests: the canaries, D1 and KV that may
+ * not be used, and every read of any property recorded (afterEach allows only
+ * ALLOWED_ENV_READS).
+ */
+const strictEnv = () =>
+  new Proxy({ ...env, ...CANARIES, DB: trap("DB"), CACHE: trap("CACHE") } as Record<PropertyKey, unknown>, {
+    get(target, property, receiver) {
+      envReads.push(String(property));
+      return Reflect.get(target, property, receiver);
+    },
+    has(target, property) {
+      envReads.push(`has ${String(property)}`);
+      return Reflect.has(target, property);
+    },
+    ownKeys(target) {
+      envReads.push("ownKeys");
+      return Reflect.ownKeys(target);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      envReads.push(`descriptor ${String(property)}`);
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+  }) as unknown as CloudflareBindings;
 
 type Reply = (signal: AbortSignal | undefined) => Response | Promise<Response>;
 type Sent = { url: string; headers: [string, string][]; body: string };
@@ -103,14 +136,35 @@ const PLANTED = [
 
 beforeEach(() => {
   touched = [];
+  envReads = [];
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
 });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  // Not one test in this file may have used D1 or KV.
+  // Not one test in this file may have used D1 or KV, or read any binding but the limiter.
   expect(touched).toEqual([]);
+  expect(envReads.filter((name) => !ALLOWED_ENV_READS.includes(name))).toEqual([]);
+});
+
+describe("POST /v1/discover: what it reads from the environment", () => {
+  it("reads only the limiter, and only for a request with a client address; never a key of the server's", async () => {
+    const sent: Sent[] = [];
+    mockProvider("anthropic", () => json(SUCCESS.anthropic(modelJson())), sent);
+    // A client address of its own, so this one request is well inside the limit.
+    const response = await post({ ...VALID, provider: "anthropic" }, { "x-llm-key": FAKE_KEY, "cf-connecting-ip": "192.0.2.255" });
+    expect(response.status).toBe(200);
+    expect([...new Set(envReads)]).toEqual(["RATE_LIMIT_DISCOVER"]);
+    expect(JSON.stringify(sent)).not.toContain(CANARIES.ANTHROPIC_API_KEY);
+
+    // Without a client address (the other tests here), nothing at all is read.
+    envReads = [];
+    vi.mocked(globalThis.fetch).mockRestore?.();
+    mockProvider("openai", () => json(SUCCESS.openai(modelJson())));
+    expect((await post(VALID)).status).toBe(200);
+    expect(envReads).toEqual([]);
+  });
 });
 
 describe("POST /v1/discover: refused before any outbound call", () => {
