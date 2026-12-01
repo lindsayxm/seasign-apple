@@ -1,11 +1,11 @@
 ---
 id: 256
 title: API: subscriptions off the server; sync and the morning refresh need only an account
-status: todo
-owner: 
+status: in-progress
+owner: implementer-3
 depends_on: [255]
 created: 2026-12-01T14:28:30Z
-updated: 2026-12-01T14:28:30Z
+updated: 2026-12-01T15:04:52Z
 ---
 
 ## Goal
@@ -35,3 +35,4 @@ Follow plans/2026-12-01-free-app-own-ai-key.md, API item 2. The app is free: del
 ## Log
 
 - 2026-12-01T14:28:30Z [li] created (todo)
+- 2026-12-01T15:04:52Z [implementer-3] status: todo → in-progress — claimed by implementer-3
