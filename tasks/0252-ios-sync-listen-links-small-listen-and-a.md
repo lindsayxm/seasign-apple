@@ -1,11 +1,11 @@
 ---
 id: 252
 title: iOS: sync Listen links; small Listen and audio follow-ups
-status: review
+status: done
 owner: implementer-4
 depends_on: []
 created: 2026-12-01T03:09:14Z
-updated: 2026-12-01T04:02:27Z
+updated: 2026-12-01T04:22:44Z
 ---
 
 ## Goal
@@ -14,8 +14,8 @@ Plan plans/2026-11-30-listen.md item 7, after task 241 round 2 (same files). (1)
 
 ## Acceptance criteria
 
-- [ ] Tests for the sync of listen links (both ways, removal, limit, starters not duplicated) and for items 2 to 5 where a rule can be tested
-- [ ] xcodebuild test passes on iPhone 17 / iOS 27.2
+- [x] Tests for the sync of listen links (both ways, removal, limit, starters not duplicated) and for items 2 to 5 where a rule can be tested
+- [x] xcodebuild test passes on iPhone 17 / iOS 27.2
 
 ## Relevant files
 
@@ -38,3 +38,8 @@ Plan plans/2026-11-30-listen.md item 7, after task 241 round 2 (same files). (1)
 - 2026-12-01T03:58:48Z [implementer-4] tried: Item 2 screenshot with the software keyboard: XcodeBuildMCP toggle_software_keyboard and toggle_connect_hardware_keyboard on T218 never showed the on-screen keyboard in screenshots (toggled back afterwards); type_text into the field typed nothing until the field was focused with touch, then HID key_sequence typed and Return submitted. The keyboard-covering state itself was not captured.
 - 2026-12-01T04:02:27Z [implementer-4] Follow-up 4824efd: leaving the app while the mic starts stops the run (micStartingRun; only the permission prompt exempt), test leavingTheAppWhileTheMicrophoneStartsStopsIt; probe aLinkRemovedWhileItsFirstPushIsOutIsRemovedOnTheServerToo. Final full suite on iPhone 17 / iOS 27.2: Test run with 1482 tests in 152 suites passed, TEST SUCCEEDED. Screenshots: scratchpad/t252/t252-listen-field-focused-add-link-centred.jpg, t252-listen-return-submits-checking.jpg (T218 Test). Not verified without a phone: Hang Risk gone, the real SystemSpeechListener start path (no on-device recognition in the Simulator), handoff timing, the software keyboard over Add link. Follow-up suggested: wiring tests build FeedModel/EventsModel/TodayModel on the default SeasignAPI() and send real requests.
 - 2026-12-01T04:02:27Z [implementer-4] status: in-progress → review
+- 2026-12-01T04:13:50Z [implementer-4] criterion 1 met: Tests for the sync of listen links (both ways, removal, limit, starters not duplicated) and for items 2 to 5 where a rule can be tested
+- 2026-12-01T04:13:50Z [implementer-4] criterion 2 met: xcodebuild test passes on iPhone 17 / iOS 27.2
+- 2026-12-01T04:14:03Z [implementer-4] review (reviewer, 2026-11-30, export of f356bc2, iPhone 17 / iOS 27.2): PASS, no blockers. Criterion 1 ticked: SyncListenTests (16 tests: both ways, removal, starters, limit, refused, account), AudioSessionOrderTests and VoiceEntryModelTests (items 3, 4), MainTabsTests (item 5), RefreshLifetimeTests (item 6); item 2 is UI only. Criterion 2 ticked: full suite 'Test run with 1482 tests in 152 suites' had 1 failure, StoreKitSubscriptionTests.eachTierIsLapsedByARefund (the known iPhone 17 StoreKit test-daemon flake from task 220's log; no StoreKit or subscription file changed); that suite alone passed (41 tests with the probes). Risk 1: every .listenLinks case matches the .sites case beside it; dropUnreturned only touches live rows, so a removed link is never uploaded again. Probes (T252ReviewProbes.swift, 9/9 passed): youtube vs youtube_music on one playlist settles on the later value in both sync orders, one row, 0 pushes and 6 requests per idle cycle; a removal pending across a restored reset stays removed and reaches the server; a removal sent and then a full pull the phone started itself, a tombstones_dropped reset and a fresh install bring nothing back; 21st link held with 18 requests over 3 idle cycles, removable from Settings; accountGone keeps local links and drops tombstones. Same as sites (accepted cost in the task 241 entry): a removal is undone by a restore to before it or by a fresh install after the 90-day tombstone drop. Risk 2 (by reading): one serial queue, async only (no sync dispatch, no deadlock); deactivations are queued behind activations; stop or interrupt while starting gives the session back and the start throws; second tap ignored in .asking; scene leave while starting interrupts (sceneChanged is called only on scenePhase changes; both permissions are asked before start); the podcast pauses before the mic or a read-aloud, its queued activation answers into a paused player and is ignored, and play calls setCategory(.playback) again; no unchecked Sendable or nonisolated(unsafe) added in the app. Follow-ups: SystemSpeechListener's attempt/sessionActive path has no unit test (SFSpeechRecognizer guard first); a tap during the mic start is dropped with the mic looking idle; an episode whose link falls past the first 20 by sync keeps playing; wording for approval (limitNote, notInUseNote, tooLong). Item 6: one container at launch (SeasignApp.swift:67), never replaced, no cycle. Hard rule: nothing in AISearch, the subscription state or the search checks changed. Phone only: Hang Risk gone, the real mic start and handoff timing, first-ever mic use after the permission prompts, the software keyboard over Add link.
+- 2026-12-01T04:22:06Z [implementer-4] review addendum (reviewer): second full run on iPhone 17 / iOS 27.2, export of f356bc2 with the 9 review probes: 'Test run with 1491 tests in 153 suites passed', TEST SUCCEEDED (1482 plus 9 probes), so criterion 2 holds. Correction to the note above: the 41-test isolation run ended failed with 1 issue, and that issue was a wrong assertion in my own probe (canAdd at 20). All 32 StoreKitSubscriptionTests cases passed in that run, and the 9 probes passed in the next run. Low follow-up, unverified: ListenModel.holds (ListenModel.swift:243-248) refuses a podcast feed whose address differs only in letter case, but the sync ID is the UUIDv5 of the exact string, so the same feed pulled from another phone in other letter case would be a second row; whether that can happen depends on what resolve returns.
+- 2026-12-01T04:22:44Z [implementer-4] status: review → done
