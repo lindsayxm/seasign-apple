@@ -514,6 +514,16 @@ sync.onError((error, c) => {
   return c.json(INTERNAL_ERROR, 500, NO_STORE);
 });
 
+// The one security scheme the spec's `security: [{ bearerAuth: [] }]` entries
+// (here and in account.ts) refer to. It was registered in the subscription
+// routes until task 256 deleted them; test/spec-security.test.ts pins that
+// every scheme a route names exists.
+sync.openAPIRegistry.registerComponent("securitySchemes", "bearerAuth", {
+  type: "http",
+  scheme: "bearer",
+  description: "The session token from sign-in (the `set-auth-token` header of POST /api/auth/sign-in/social)",
+});
+
 /** A session and nothing else (task 256: the app is free). */
 const gate = () => [requireSession];
 
