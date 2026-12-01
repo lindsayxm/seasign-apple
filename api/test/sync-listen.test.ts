@@ -109,7 +109,7 @@ describe("/v1/sync/listen-links", () => {
     expect((await push(bearer, [noOpensIn])).body.results[0]!.outcome).toBe("applied");
     expect((await pull(bearer)).body.rows[0]).toMatchObject({ opensIn: null });
     // Ordinary feed addresses, the starter podcast among them, still pass.
-    for (const canonical of ["https://feeds.simplecast.com/4T39_jAj", PODCAST, "https://feeds.megaphone.fm/abc?x=1", "HTTPS://Feeds.Example.com/Upper"]) {
+    for (const canonical of ["https://feeds.simplecast.com/4T39_jAj", PODCAST, "https://feeds.megaphone.fm/abc?x=1", "https://anchor.fm/s/abc123/podcast/rss"]) {
       expect((await push(bearer, [await row("podcast", canonical)])).body.results[0]!.outcome, canonical).toBe("applied");
     }
   });
