@@ -136,6 +136,8 @@ final class HostedView {
         let events = try EventsModel.sample()
         let google = try GoogleCalendarModel.sample()
         let ai = AISearchModel.sample(feed: feed, context: context, subscription: subscription)
+        // Listen's three sample links (task 250), frozen: nothing is asked.
+        let listen = try ListenModel.sample(context: context)
         let root: AnyView = cover
             ? AnyView(SettingsCover())
             : AnyView(SettingsView().environment(\.settingsAccess, gate.settingsAccess))
@@ -146,6 +148,7 @@ final class HostedView {
             .environment(events)
             .environment(google)
             .environment(ai)
+            .environment(listen)
             // Signed in (a frozen sample: nothing sent), so Sign out and
             // Delete account are on screen (task 14).
             .environment(AccountModel.sample(signedIn: true))
@@ -172,6 +175,8 @@ final class HostedView {
     private static let lockedLabels = [
         "Web page address", "Category", "Follow site", "Calendar link",
         "Personal", "Holidays", "New events go to", "Change voice", "AI search",
+        // Task 250: pasting a Listen link (its Remove is usable, above).
+        "Link",
     ]
 
     @Test(arguments: [SubscriptionStanding.lapsed, .unknown])
@@ -183,6 +188,11 @@ final class HostedView {
 
         let removes = elements.filter { $0.label.hasPrefix("Remove ") }
         #expect(!removes.isEmpty)
+        // Each Listen link's Remove is there and usable (task 250).
+        for starter in StarterContent.listenLinks {
+            let remove = try #require(hosted.control("Remove " + starter.name), "Remove \(starter.name) not found")
+            #expect(remove.isEnabled)
+        }
         for label in Self.usableLabels(elements) {
             let element = try #require(hosted.control(label), "\(label) not found")
             #expect(element.isEnabled, "\(label) should be usable read-only")
@@ -209,7 +219,7 @@ final class HostedView {
         let (hosted, _) = try await host(standing)
         defer { hosted.close() }
         let elements = hosted.elements()
-        for label in Self.usableLabels(elements) + ["Web page address", "Category", "Calendar link", "Personal", "Holidays", "New events go to", "Change voice"] {
+        for label in Self.usableLabels(elements) + ["Web page address", "Category", "Calendar link", "Personal", "Holidays", "New events go to", "Change voice", "Link"] {
             let element = try #require(hosted.control(label), "\(label) not found")
             #expect(element.isEnabled, "\(label) should be usable")
         }

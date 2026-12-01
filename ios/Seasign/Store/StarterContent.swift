@@ -4,7 +4,8 @@ import SwiftData
 /// What a fresh install starts with (task 218, plan
 /// `plans/2026-11-24-account-and-subscription.md` phase A, items 4 and 5):
 /// three followed sites and one item on each list, so a new person sees
-/// headlines and what the lists are for. For everyone, Free included: the
+/// headlines and what the lists are for, and since task 250 three Listen
+/// links. For everyone, Free included: the
 /// sites are plain followed sites (list refresh through `POST /v1/feed`, no
 /// AI and nothing that costs money), and nothing here touches AI search or
 /// the subscription.
@@ -68,6 +69,17 @@ enum StarterContent {
         (SyncIDs.concertTickets, .get, "Concert tickets"),
     ]
 
+    /// Listen's starter rows (task 250; the user's list of 2026-11-30, in
+    /// this order): a podcast, a YouTube channel and a YouTube Music
+    /// playlist, stored in resolve's canonical forms with the names the
+    /// user gave, so the screen shows them before the first refresh. Plain
+    /// links read by `POST /v1/listen/feed` (no account, no AI).
+    static let listenLinks: [(kind: ListenKind, canonical: String, opensIn: ListenOpensIn?, name: String)] = [
+        (.podcast, "https://feeds.simplecast.com/4T39_jAj", nil, "StarTalk with Neil deGrasse Tyson"),
+        (.youtubeChannel, "UCGq-a57w-aPwyi3pW7XLiHw", nil, "The Diary Of A CEO"),
+        (.youtubePlaylist, "PLSGWp60h5B1Y", .youtubeMusic, "lindsay.making"),
+    ]
+
     /// Opens the stores (`LocalStore.open`) and, only when the user store was
     /// created by this open, writes the starter content into it. The app's
     /// one way of opening its stores.
@@ -115,6 +127,13 @@ enum StarterContent {
             let row = ListItem(id: item.id, kind: item.kind, title: item.title, createdAt: next())
             row.updatedAt = untouched
             context.insert(row)
+        }
+        // After the sites and list items, so their times stay as before.
+        for link in listenLinks {
+            context.insert(ListenLink(
+                kind: link.kind, canonical: link.canonical, opensIn: link.opensIn,
+                name: link.name, createdAt: next(), updatedAt: untouched
+            ))
         }
         do {
             try context.save()

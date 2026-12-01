@@ -65,6 +65,10 @@ enum SettingsAction: CaseIterable, Sendable {
     case removeCalendarLink
     case followSite
     case removeSite
+    /// Task 250: adding a Listen link (locked when read-only, like
+    /// following a site) and removing one (usable, like removing a site).
+    case addListenLink
+    case removeListenLink
     case refreshHeadlines
     case aiSearch
     case chooseVoice
@@ -106,6 +110,7 @@ struct SettingsAccess: Equatable, Sendable {
         .disconnectGoogle,
         .removeCalendarLink,
         .removeSite,
+        .removeListenLink,
         .refreshHeadlines,
         .restorePurchases,
         .manageSubscription,

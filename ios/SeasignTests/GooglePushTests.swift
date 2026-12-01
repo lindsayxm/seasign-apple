@@ -93,7 +93,9 @@ func push(_ model: GoogleCalendarModel, _ type: String?, sourceLocation: SourceL
 
     @Test func theAppAsksForBackgroundPushesButNoPermission() throws {
         let modes = try #require(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])
-        #expect(modes == ["remote-notification"])
+        // Task 250 added `audio` for Listen's podcast player (approved by
+        // the user on 2026-11-30); still no notification permission.
+        #expect(modes == ["remote-notification", "audio"])
     }
 
     @Test func onlyAnHTTPSServerCanDeliverPushes() throws {

@@ -18,6 +18,9 @@ struct MainTabsView: View {
 
     @Environment(TodayModel.self) private var today
     @Environment(SavedModel.self) private var saved
+    /// Listen's rows (task 250); optional so a view hosted without it works.
+    @Environment(ListenModel.self) private var listen: ListenModel?
+    @Environment(\.scenePhase) private var scenePhase
 
     #if DEBUG
     /// `-debugTab list` (or `save`, `listen`): that page shows at launch,
@@ -48,6 +51,18 @@ struct MainTabsView: View {
             }
         }
         .environment(tabs)
+        // Listen's rows at launch and on return to the foreground, only
+        // while the scene is active (a launch for a push, or audio playing
+        // in the background, asks nothing), at most every 30 minutes
+        // (`ListenRefreshRule`); Listen itself also asks when it appears.
+        .task {
+            guard scenePhase == .active else { return }
+            await listen?.refresh()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await listen?.refresh() }
+        }
         .alert(
             Text(verbatim: "Your notes aren't saved yet"),
             isPresented: Binding(get: { tabs.heldBack != nil }, set: { _ in })

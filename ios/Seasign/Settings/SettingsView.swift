@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Settings: the zip code the Today scene follows (`ZipCodeSection`), the HUD colour
-/// (`HUDColourSettingsSection`), Google Calendar (`GoogleSettingsSection`), the calendar links (`CalendarSettingsSection`), the followed sites (`SitesSettingsSection`)
+/// (`HUDColourSettingsSection`), Google Calendar (`GoogleSettingsSection`), the calendar links (`CalendarSettingsSection`), the followed sites (`SitesSettingsSection`), the Listen links (`ListenSettingsSection`),
 /// AI search (`AISettingsSection`), the read-aloud voice (`VoiceSettingsSection`)
 /// and the subscription (`SubscriptionSettingsSection`, with the account's
 /// rows when signed in). A subscriber with no session sees "Finish setting
@@ -43,6 +43,11 @@ struct SettingsView: View {
             GoogleSettingsSection()
             CalendarSettingsSection()
             SitesSettingsSection()
+            // Task 250: adding is locked when read-only, Remove is not.
+            ListenSettingsSection()
+                #if DEBUG
+                .debugScrollsIntoView(when: "listen")
+                #endif
             // Disabled when read-only; AI search itself also needs the AI
             // tier, a session and the one-time confirmation (`AIRule`).
             AISettingsSection()

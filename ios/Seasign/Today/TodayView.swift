@@ -693,8 +693,10 @@ struct TodayView: View {
         // again on every redraw, and only its first models are kept).
         return VoiceEntryModel(
             adder: adder,
-            listener: SystemSpeechListener(),
-            speaker: SystemSpeechSpeaker(),
+            // The podcast pauses before the microphone or a reading
+            // starts (task 250: they share the one audio session).
+            listener: ListenPausingListener(SystemSpeechListener()),
+            speaker: ListenPausingSpeaker(SystemSpeechSpeaker()),
             voiceIdentifier: voiceIdentifier,
             names: names
         )

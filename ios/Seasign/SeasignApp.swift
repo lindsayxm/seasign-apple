@@ -6,7 +6,7 @@ struct SeasignApp: App {
     /// The local stores and the models that read them, or the fact that the
     /// user's store would not open (see `LocalStore`).
     private enum Session {
-        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, SubscriptionWiring, AccountModel, SyncEngine)
+        case ready(ModelContainer, TodayModel, ListsModel, EventsModel, GoogleCalendarModel, FeedModel, SavedModel, AISearchModel, SubscriptionWiring, AccountModel, SyncEngine, ListenWiring)
         case storeUnreadable
     }
 
@@ -21,7 +21,7 @@ struct SeasignApp: App {
     var body: some Scene {
         WindowGroup {
             switch session {
-            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let subscription, let account, let sync):
+            case .ready(let container, let today, let lists, let events, let google, let feed, let saved, let ai, let subscription, let account, let sync, let listen):
                 // The HUD accent comes from the settings row (design v12);
                 // the four main pages switch in place (`MainTabsView`).
                 HUDAccentRoot { MainTabsView() }
@@ -36,6 +36,9 @@ struct SeasignApp: App {
                     .environment(subscription.gate)
                     .environment(account)
                     .environment(sync)
+                    // Listen (task 250): links and rows, and the one player.
+                    .environment(listen.model)
+                    .environment(listen.player)
                     .modelContainer(container)
                     // The phone's 12- or 24-hour setting for every time shown,
                     // kept current while the app runs.
@@ -92,6 +95,9 @@ struct SeasignApp: App {
             #endif
             let feed = FeedModel(context: container.mainContext)
             let saved = SavedModel(context: container.mainContext)
+            // `-debugListen YES` (Debug): sample Listen rows in memory and a
+            // silent player; `-debugListenPlayer YES` shows it loaded.
+            let listen = ListenWiring.make(context: container.mainContext)
             // Searches are counted per day in the zip's time zone when known.
             let zone = { EventZone.resolve(zip: today.zip, snapshot: today.snapshot, device: .autoupdatingCurrent) }
             #if DEBUG
@@ -222,7 +228,7 @@ struct SeasignApp: App {
                 ))
             }
             RemotePushRelay.shared.attach(google)
-            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, subscription, account, sync)
+            return .ready(container, today, lists, events, google, sample.feed, sample.saved, ai, subscription, account, sync, listen)
             #else
             // Listens for StoreKit transactions from launch, as Apple asks,
             // so purchases made elsewhere and unfinished ones are finished.
@@ -240,7 +246,7 @@ struct SeasignApp: App {
                 today: today, lists: lists, events: live, feed: feed, saved: saved, ai: ai
             ))
             RemotePushRelay.shared.attach(liveGoogle)
-            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account, sync)
+            return .ready(container, today, lists, live, liveGoogle, feed, saved, ai, subscription, account, sync, listen)
             #endif
         } catch {
             return .storeUnreadable

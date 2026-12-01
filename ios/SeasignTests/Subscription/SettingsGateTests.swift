@@ -758,13 +758,13 @@ final class SequenceSubscriptionStore: SubscriptionStore, @unchecked Sendable {
         // (task 220) to "only the zip code changes without a subscription".
         let usable: Set<SettingsAction> = [
             .changeZip, .changeHUDColour, .disconnectGoogle, .removeCalendarLink,
-            .removeSite, .refreshHeadlines, .restorePurchases, .manageSubscription,
+            .removeSite, .removeListenLink, .refreshHeadlines, .restorePurchases, .manageSubscription,
             // Task 14: a lapsed person can always sign out and delete the account.
             .signOut, .deleteAccount,
         ]
         let locked: Set<SettingsAction> = [
             .connectGoogle, .chooseGoogleCalendars, .chooseNewEventsCalendar,
-            .addCalendarLink, .followSite, .aiSearch, .chooseVoice,
+            .addCalendarLink, .followSite, .addListenLink, .aiSearch, .chooseVoice,
         ]
         #expect(usable.union(locked) == Set(SettingsAction.allCases))
         #expect(usable.isDisjoint(with: locked))
