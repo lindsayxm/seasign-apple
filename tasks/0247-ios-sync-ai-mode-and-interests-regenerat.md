@@ -1,11 +1,11 @@
 ---
 id: 247
 title: iOS: sync AI mode and interests; regenerate the spec and client for the API changes of 2026-11-30
-status: in-progress
+status: review
 owner: implementer-3
 depends_on: []
 created: 2026-11-30T23:12:23Z
-updated: 2026-11-30T23:57:51Z
+updated: 2026-12-01T00:30:19Z
 ---
 
 ## Goal
@@ -32,3 +32,7 @@ Phone side of task 244 (read its log and its entry in memory/architecture.md for
 - 2026-11-30T23:57:51Z [li] depends on: #242, #246, #235, #241 → none
 - 2026-11-30T23:57:51Z [li] status: backlog → todo
 - 2026-11-30T23:57:51Z [implementer-3] status: todo → in-progress — claimed by implementer-3
+- 2026-12-01T00:27:28Z [implementer-3] Spec regenerated with npm run openapi at HEAD (api/ and openapi/ clean, so no export needed): carries tasks 235, 241, 243, 244. SyncAPI: SyncPage gains resetReason/epoch, pullSettings returns SyncSettingsPull (settings, epoch, unreadable); carried only, removal-by-absence, size guard and cursors untouched (phone side of 241). SyncSettingKey gains aiInterests and aiMode (in that order; a pull applies keys in allCases order). Settings.aiModeChangedAt/aiInterestsChangedAt (additive) stamped only by AISearchModel.store(mode:) and setInterests. Interests pushed as a SyncText.clean copy, held tooLong over 8000 UTF-16 units (SyncEngine.interestsTooLong, note under the interests: SyncWords.interestsTooLong, wording for approval). A pulled ai_search with no parsed interest is kept as Use My List with the server's time (never pushed back), taken again when interests arrive. SyncChanges.ai -> AISearchModel.reloadFromStore (memory only, nothing sent, confirmed untouched). unreadable keys skipped (value and mark kept). A settings push carrying interests answered 503 or 400 goes again without them (503: cycle continues, backs off at end; 400: interests held refused only when the rest went or they went alone). Second one-time migration sync-247-ai-once stamps a pre-existing ai_search mode and non-empty interests. AISettingsSection's draft follows pulled interests when it held the stored text.
+- 2026-12-01T00:27:28Z [implementer-3] Why the 503/400 fallback is here and not in 241: before this task the phone never pushed aiInterests, so a server without SYNC_ENCRYPTION_KEY never failed a settings push; with it, every phone's first push would 503 and the whole cycle (collections too) would stop. Why the one-time stamp: sync-237-once already ran on existing stores, so without it a chosen mode/interests carried the starter time and a fresh phone's empty defaults pushed first would win (equal time = stale) and overwrite the person's interests.
+- 2026-12-01T00:30:19Z [implementer-3] Verified: full suite on iPhone 17 (iOS 27.2) in a worktree of HEAD 4ddeeea plus this change (the other implementer's unfinished SavedModel/AISearchWaitTests left out): Test run with 1350 tests in 141 suites passed, ** TEST SUCCEEDED **. iOS 18 not run (the lead's instruction for this session). No screenshot: the simulator is unit tests only; the new note and the draft fix in AISettingsSection are untested SwiftUI. Commits 7c52e80, then the 400-hold fix.
+- 2026-12-01T00:30:19Z [implementer-3] status: in-progress → review
