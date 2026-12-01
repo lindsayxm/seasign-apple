@@ -3,7 +3,9 @@ import SwiftUI
 /// The Account section of Settings (task 257: accounts are free). Signed
 /// out: the line, Sign in with Apple and the last note
 /// (`AccountModel.offersSignIn`). Signed in: who is signed in, sync's notes,
-/// Sign out and Delete account. What a deletion said shows first.
+/// Sign out and Delete account. What a deletion said shows first. With
+/// nothing to show (the Keychain cannot be read now) not even the header
+/// shows.
 struct AccountSettingsSection: View {
     @Environment(AccountModel.self) private var account
     /// Sync (task 237), for the note shown once when the account had no
@@ -14,7 +16,11 @@ struct AccountSettingsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HUDSectionHeader(title: AccountWords.sectionTitle)
+            // No header alone: while the Keychain cannot be read there may be
+            // nothing under it (`AccountModel.sectionHasContent`).
+            if account.sectionHasContent {
+                HUDSectionHeader(title: AccountWords.sectionTitle)
+            }
             // What a deletion said comes first: then the offer to sign in
             // again (task 257).
             if let deletion = account.deletion {

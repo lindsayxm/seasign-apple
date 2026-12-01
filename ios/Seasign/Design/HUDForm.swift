@@ -180,8 +180,8 @@ struct HUDWarning: View {
 }
 
 /// A one-point hairline: grey between rows, or the accent under a field.
-/// Under a field that cannot be used (read-only Settings) the accent line
-/// turns grey too, like a disabled button (task 220).
+/// Under a field that cannot be used (disabled) the accent line turns grey
+/// too, like a disabled button (task 220).
 struct HUDRule: View {
     var accent = false
 

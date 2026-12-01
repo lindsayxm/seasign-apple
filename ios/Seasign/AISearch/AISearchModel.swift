@@ -50,7 +50,7 @@ import SwiftData
 ///   hours. After a 400 none is sent until the parsed interests change or a
 ///   search succeeds. "Search now" waits for none of these, never the cap.
 /// - After 401 `invalid_key` automatic searches stop until the key or the
-///   provider changes. A 401 is the provider refusing the key: it has
+///   provider changes, or a search (Search now) succeeds. A 401 is the provider refusing the key: it has
 ///   nothing to do with the Seasign account and never ends its session.
 /// - "No key" and "the Keychain could not be read" are kept apart
 ///   (`KeyStatus`): an unreadable Keychain (before the first unlock after a

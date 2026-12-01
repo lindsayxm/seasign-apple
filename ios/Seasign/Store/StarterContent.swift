@@ -1,8 +1,9 @@
 import Foundation
 import SwiftData
 
-/// What a fresh install starts with (task 218, plan
-/// `plans/2026-11-24-account-and-subscription.md` phase A, items 4 and 5):
+/// What a fresh install starts with (task 218, from the plan of 2026-11-24,
+/// phase A items 4 and 5; the app is free since
+/// `plans/2026-12-01-free-app-own-ai-key.md`):
 /// three followed sites and one item on each list, so a new person sees
 /// headlines and what the lists are for, and since task 250 three Listen
 /// links. For everyone: the sites are plain

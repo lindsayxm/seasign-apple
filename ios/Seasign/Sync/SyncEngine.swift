@@ -258,7 +258,8 @@ final class SyncEngine {
     /// nothing else waits for it (task 241 item (h)).
     @ObservationIgnored private(set) var interestsRetryAt: Date?
     @ObservationIgnored private var interestsFailures = 0
-    /// A 403 paused sync until then, or until a purchase is linked.
+    /// A 403 paused sync until then (the API sends none since task 256;
+    /// one that comes anyway waits `refusalWait`), or until a new sign-in.
     @ObservationIgnored private(set) var refusedUntil: Date?
     @ObservationIgnored private var failures = 0
     /// Requests sent in the current cycle.

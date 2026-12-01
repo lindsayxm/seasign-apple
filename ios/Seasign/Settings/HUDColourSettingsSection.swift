@@ -129,7 +129,7 @@ struct HUDColourTouch: Equatable {
     /// A tap at `point` in a block of `size`: the colour there, saved. A
     /// tap that SwiftUI hands over from just outside the block (a finger
     /// has some area) writes nothing.
-    /// Disabled (read-only Settings, task 217): nothing.
+    /// Disabled (task 217): nothing.
     static func tap(at point: CGPoint, size: CGSize, enabled: Bool = true) -> Write {
         guard enabled, HUDColourField.contains(point, size: size) else { return .none }
         return .set(HUDColourField.pick(at: point, size: size), save: true)
@@ -140,7 +140,7 @@ struct HUDColourTouch: Equatable {
     /// The press is offered touches outside the block too (just outside it,
     /// and on iOS 18 anywhere on the screen); those are left to the scroll
     /// view, which would otherwise wait for the press.
-    /// Disabled (read-only Settings, task 217): never, so no press begins
+    /// Disabled (task 217): never, so no press begins
     /// and every touch scrolls.
     static func takesPart(touchDownAt point: CGPoint, size: CGSize, enabled: Bool = true) -> Bool {
         enabled && HUDColourField.contains(point, size: size)
@@ -410,7 +410,7 @@ struct HUDColourSettingsSection: View {
 private struct HUDColourBlock: View {
     var hue: Double?
     var lightness: Double?
-    /// Off in read-only Settings (task 217): no tap, press, drag or
+    /// Off while disabled (task 217): no tap, press, drag or
     /// VoiceOver adjustment, and the block is dimmed.
     @Environment(\.isEnabled) private var isEnabled
     /// A new hue and lightness, and whether the change is finished (save it).
@@ -519,7 +519,7 @@ private struct HUDColourBlock: View {
 /// reports goes through `HUDColourTouch.handle`, which says what to write.
 private struct HUDColourFieldPress: UIGestureRecognizerRepresentable {
     var size: CGSize
-    /// Off in read-only Settings: the recognizer is disabled and takes no touch.
+    /// Off while disabled: the recognizer is disabled and takes no touch.
     var enabled: Bool
     var apply: (HUDColourTouch.Write) -> Void
 

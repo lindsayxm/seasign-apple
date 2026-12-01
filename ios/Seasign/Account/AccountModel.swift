@@ -150,6 +150,15 @@ final class AccountModel {
         AccountRules.offersSignIn(session: sessionStatus)
     }
 
+    /// Whether Settings' Account section has anything under its header:
+    /// the notes of a deletion, the signed-in rows, a note about an ended
+    /// session, or the offer to sign in. Nothing while the Keychain cannot
+    /// be read and nothing else is to say (task 257's review): the header
+    /// is then hidden too.
+    var sectionHasContent: Bool {
+        deletion != nil || isSignedIn || note?.isAboutEndedSession == true || offersSignIn
+    }
+
     /// Asks the Keychain again.
     func refreshSession() {
         readSession()
