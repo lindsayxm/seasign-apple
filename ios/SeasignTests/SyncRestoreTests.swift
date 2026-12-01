@@ -506,15 +506,16 @@ private final class Gets: @unchecked Sendable {
 
     // MARK: Item (f): the same calendar link on two phones
 
-    /// Two phones add the same calendar (one as webcal): after
-    /// a few cycles each holds one row, the earlier one, and the server one
-    /// live row. A row with unsent changes is never removed meanwhile.
+    /// Two phones add the same calendar (one as webcal) under the same name
+    /// (equal once cleaned, round 2 ruling 4): after a few cycles each holds
+    /// one row, the earlier one, and the server one live row. A row with
+    /// unsent changes is never removed meanwhile.
     @Test func theSameCalendarLinkOnTwoPhonesBecomesOneRow() async throws {
         let a = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let b = try SyncTestPhone(server: server, clock: clock, seeded: false)
         _ = EventsStore(context: a.context).insert(CalendarLink(name: "Family", url: "https://cal.example.com/family-secret.ics", createdAt: clock.now))
         clock.advance(60)
-        _ = EventsStore(context: b.context).insert(CalendarLink(name: "Family (B)", url: "webcal://cal.example.com/family-secret.ics", createdAt: clock.now))
+        _ = EventsStore(context: b.context).insert(CalendarLink(name: "Fam\u{200b}ily", url: "webcal://cal.example.com/family-secret.ics", createdAt: clock.now))
         await a.sync()
         // B's own row cannot go up yet (its push gets a 503): it is never
         // removed while unsent, even though A's row was created first.
@@ -536,13 +537,35 @@ private final class Gets: @unchecked Sendable {
         #expect(await quietPushes(b) == 0)
     }
 
-    /// Item (f): the row kept (created first) cannot go up (its name is
-    /// over the cap: held): the other phone's copy, synced, is never deleted
+    /// Round 2 ruling 4: the same link under two names is two calendars to
+    /// the person (each name was chosen): both stay, on both phones and on
+    /// the server.
+    @Test func theSameCalendarLinkUnderTwoNamesStaysTwoRows() async throws {
+        let a = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let b = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        _ = EventsStore(context: a.context).insert(CalendarLink(name: "Family", url: "https://cal.example.com/family-secret.ics", createdAt: clock.now))
+        clock.advance(60)
+        _ = EventsStore(context: b.context).insert(CalendarLink(name: "Family (B)", url: "webcal://cal.example.com/family-secret.ics", createdAt: clock.now))
+        for _ in 0..<4 {
+            clock.advance(120)
+            await a.sync()
+            await b.sync()
+        }
+        #expect(Set(a.links().map(\.name)) == ["Family", "Family (B)"])
+        #expect(Set(b.links().map(\.name)) == ["Family", "Family (B)"])
+        #expect(server.live(.calendarLinks).count == 2)
+        #expect(await quietPushes(a) == 0)
+    }
+
+    /// Item (f): the row kept (created first) cannot go up (the server
+    /// refuses it: held): the other phone's copy, synced, is never deleted
     /// for it, or the server and that phone would lose the calendar.
     @Test func aDuplicateIsNeverRemovedForAKeptRowTheServerLacks() async throws {
         let a = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let b = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        _ = EventsStore(context: a.context).insert(CalendarLink(name: String(repeating: "N", count: SyncCaps.calendarName + 1), url: "https://cal.example.com/held.ics", createdAt: clock.now))
+        let first = CalendarLink(name: "Family", url: "https://cal.example.com/held.ics", createdAt: clock.now)
+        _ = EventsStore(context: a.context).insert(first)
+        server.refusedIDs = [SyncIDs.wire(first.id)]
         clock.advance(60)
         _ = EventsStore(context: b.context).insert(CalendarLink(name: "Family", url: "https://cal.example.com/held.ics", createdAt: clock.now))
         for _ in 0..<3 {
@@ -550,7 +573,7 @@ private final class Gets: @unchecked Sendable {
             await b.sync()
             await a.sync()
         }
-        #expect(a.engine.heldTooLong[.calendarLinks] == 1, "premise: the kept row is held")
+        #expect(a.marks().first { $0.rowID == SyncIDs.wire(first.id) }?.hold == .refused, "premise: the kept row is held")
         #expect(a.links().count == 2)
         #expect(b.links().count == 1)
         #expect(server.live(.calendarLinks).count == 1)

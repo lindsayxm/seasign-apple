@@ -250,6 +250,7 @@ struct SessionBearer: ClientMiddleware {
         "getSyncSavedItems", "postSyncSavedItems",
         "getSyncListItems", "postSyncListItems",
         "getSyncSettings", "postSyncSettings",
+        "getSyncListenLinks", "postSyncListenLinks",
     ]
 
     let store: any SessionTokenStore

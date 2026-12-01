@@ -75,8 +75,7 @@ struct SyncPage: Sendable, Equatable {
     var reset: Bool
     /// Why the cursor could not be continued (task 241): nil when `reset`
     /// is false, else `"tombstones_dropped"`, `"restored"` or a value this
-    /// build does not know. Carried, not yet acted on (the phone side of
-    /// task 241 is its own task).
+    /// build does not know (read as `"restored"`).
     var resetReason: String? = nil
     /// The server's sync epoch (task 241), compared only for equality.
     var epoch: String = ""
@@ -87,6 +86,16 @@ enum SyncOutcome: Sendable, Equatable {
     case applied
     case stale
     case limitReached
+}
+
+/// One push result (`SyncPushResult`, `SyncSettingResult`): what was done,
+/// and the `updatedAt` (ms) the server holds after the push (task 241 round
+/// 2): the time stored when applied (the time sent held to the server's
+/// clock), the stored one when stale; nil for `limitReached`, or from a
+/// server that does not say.
+struct SyncPushed: Sendable, Equatable {
+    var outcome: SyncOutcome
+    var storedAt: Int? = nil
 }
 
 /// The synced settings (`SYNCED_SETTING_KEYS`). Since task 247 the AI mode
@@ -117,7 +126,7 @@ struct SyncSetting: Equatable, Sendable {
 /// What a settings pull answered.
 struct SyncSettingsPull: Equatable, Sendable {
     var settings: [SyncSettingKey: SyncSetting]
-    /// The server's sync epoch (task 241). Carried, not yet acted on.
+    /// The server's sync epoch (task 241), compared only for equality.
     var epoch: String = ""
     /// Settings the server holds but cannot read now (task 241: today only
     /// the interests, when its key for them is missing or changed); left
@@ -147,10 +156,10 @@ enum SyncFailure: Error, Equatable, Sendable {
 /// tests run the real `SeasignAPI` over a fake server's transport.
 protocol SyncTransport: Sendable {
     func pull(_ table: SyncTable, cursor: String) async -> Result<SyncPage, SyncFailure>
-    /// Outcomes by row ID (lower case).
-    func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncOutcome], SyncFailure>
+    /// Results by row ID (lower case).
+    func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncPushed], SyncFailure>
     func pullSettings() async -> Result<SyncSettingsPull, SyncFailure>
-    func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncOutcome], SyncFailure>
+    func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncPushed], SyncFailure>
 }
 
 extension SeasignAPI: SyncTransport {
@@ -217,7 +226,7 @@ extension SeasignAPI: SyncTransport {
         }
     }
 
-    func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncOutcome], SyncFailure> {
+    func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncPushed], SyncFailure> {
         guard session.current() != nil else { return .failure(.signedOut) }
         guard secretMayBeSent else { return .failure(.unavailable) }
         do {
@@ -313,7 +322,7 @@ extension SeasignAPI: SyncTransport {
         }
     }
 
-    func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncOutcome], SyncFailure> {
+    func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncPushed], SyncFailure> {
         guard session.current() != nil else { return .failure(.signedOut) }
         guard secretMayBeSent else { return .failure(.unavailable) }
         // nil values are sent as null by `SyncExplicitNulls`: the server needs the key.
@@ -333,10 +342,10 @@ extension SeasignAPI: SyncTransport {
             switch try await client.postSyncSettings(body: .json(body)) {
             case .ok(let response):
                 guard let answer = try? response.body.json else { return .failure(.unavailable) }
-                var out: [SyncSettingKey: SyncOutcome] = [:]
+                var out: [SyncSettingKey: SyncPushed] = [:]
                 for result in answer.results {
                     guard let key = SyncSettingKey(rawValue: result.key.rawValue) else { continue }
-                    out[key] = result.outcome.rawValue == "applied" ? .applied : .stale
+                    out[key] = SyncPushed(outcome: result.outcome.rawValue == "applied" ? .applied : .stale, storedAt: result.updatedAt)
                 }
                 return .success(out)
             case .badRequest: return .failure(.invalidRequest)
@@ -410,21 +419,22 @@ extension SeasignAPI: SyncTransport {
 }
 
 /// The four push operations' outputs, read the same way.
-private func syncPushOutcomes(_ answer: Components.Schemas.SyncPushAnswer?) -> Result<[String: SyncOutcome], SyncFailure> {
+private func syncPushOutcomes(_ answer: Components.Schemas.SyncPushAnswer?) -> Result<[String: SyncPushed], SyncFailure> {
     guard let answer else { return .failure(.unavailable) }
-    var out: [String: SyncOutcome] = [:]
+    var out: [String: SyncPushed] = [:]
     for result in answer.results {
-        switch result.outcome {
-        case .applied: out[result.id.lowercased()] = .applied
-        case .stale: out[result.id.lowercased()] = .stale
-        case .limit_reached: out[result.id.lowercased()] = .limitReached
+        let outcome: SyncOutcome = switch result.outcome {
+        case .applied: .applied
+        case .stale: .stale
+        case .limit_reached: .limitReached
         }
+        out[result.id.lowercased()] = SyncPushed(outcome: outcome, storedAt: result.updatedAt)
     }
     return .success(out)
 }
 
 extension Operations.postSyncCalendarLinks.Output {
-    fileprivate var syncOutcomes: Result<[String: SyncOutcome], SyncFailure> {
+    fileprivate var syncOutcomes: Result<[String: SyncPushed], SyncFailure> {
         switch self {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
@@ -437,7 +447,7 @@ extension Operations.postSyncCalendarLinks.Output {
 }
 
 extension Operations.postSyncSites.Output {
-    fileprivate var syncOutcomes: Result<[String: SyncOutcome], SyncFailure> {
+    fileprivate var syncOutcomes: Result<[String: SyncPushed], SyncFailure> {
         switch self {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
@@ -450,7 +460,7 @@ extension Operations.postSyncSites.Output {
 }
 
 extension Operations.postSyncSavedItems.Output {
-    fileprivate var syncOutcomes: Result<[String: SyncOutcome], SyncFailure> {
+    fileprivate var syncOutcomes: Result<[String: SyncPushed], SyncFailure> {
         switch self {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)
@@ -463,7 +473,7 @@ extension Operations.postSyncSavedItems.Output {
 }
 
 extension Operations.postSyncListItems.Output {
-    fileprivate var syncOutcomes: Result<[String: SyncOutcome], SyncFailure> {
+    fileprivate var syncOutcomes: Result<[String: SyncPushed], SyncFailure> {
         switch self {
         case .ok(let response): syncPushOutcomes(try? response.body.json)
         case .badRequest: .failure(.invalidRequest)

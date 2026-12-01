@@ -334,6 +334,23 @@ struct SyncLocal {
         return cleaned.utf16.count > SyncCaps.aiInterests ? .tooLong : nil
     }
 
+    /// Sets a setting's time of change to the server's (ms), changing
+    /// nothing else (task 241 round 2: a setting not changed since its push
+    /// takes the time the server stored, held to its clock). Not `take`:
+    /// that also decides the value (the AI mode's own rule, the zip's
+    /// place).
+    func setTime(_ key: SyncSettingKey, _ ms: Int) {
+        let row = SkyStore(context: context).settings()
+        let at = SyncTime.date(ms)
+        switch key {
+        case .zip: if row.zipChangedAt != at { row.zipChangedAt = at }
+        case .hudHue: if row.hudHueChangedAt != at { row.hudHueChangedAt = at }
+        case .hudLightness: if row.hudLightnessChangedAt != at { row.hudLightnessChangedAt = at }
+        case .aiMode: if row.aiModeChangedAt != at { row.aiModeChangedAt = at }
+        case .aiInterests: if row.aiInterestsChangedAt != at { row.aiInterestsChangedAt = at }
+        }
+    }
+
     /// Takes a setting from the server, with its time. False when the value
     /// is not one this build keeps.
     @discardableResult

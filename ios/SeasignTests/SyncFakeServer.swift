@@ -40,7 +40,10 @@ import OpenAPIRuntime
 ///   names them in `unreadable`, and a push carrying them is a 503 storing
 ///   nothing (task 241's contract);
 /// - every pull page carries `resetReason` and `epoch`, and the settings pull
-///   `epoch` (task 241).
+///   `epoch` (task 241);
+/// - every push result carries the `updatedAt` the server holds after the
+///   push (task 241 round 2): the time stored when applied (held to the
+///   server's clock), the stored one when stale, none for `limit_reached`.
 ///
 /// WHERE IT MAY DIFFER FROM THE REAL SERVER. The hidden-character rule is
 /// the app's own Swift port (`SyncText.isClean`), pinned separately against
@@ -166,6 +169,14 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
     }
     private var losing: Set<String> = []
 
+    /// True: push answers name no `updatedAt` (a server from before task
+    /// 241 round 2).
+    var omitStoredTimes: Bool {
+        get { lock.withLock { noStoredTimes } }
+        set { lock.withLock { noStoredTimes = newValue } }
+    }
+    private var noStoredTimes = false
+
     /// When set, a pull page holds at most this many rows, whatever the
     /// phone asks for.
     var pageRows: Int? {
@@ -251,7 +262,7 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
     /// Writes a row as another phone's push would (through the merge rule).
     @discardableResult
     func write(_ table: SyncTable, _ row: [String: Any]) -> String {
-        lock.withLock { merge(Self.path(table), [row]).first ?? "" }
+        lock.withLock { merge(Self.path(table), [row]).first?.outcome ?? "" }
     }
 
     static func path(_ table: SyncTable) -> String {
@@ -385,7 +396,11 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
               !list.contains(where: { refused.contains((($0["id"] as? String) ?? "").lowercased()) })
         else { return (400, error("invalid_request"), nil) }
         let outcomes = merge(path, list)
-        let results = zip(list, outcomes).map { row, outcome in ["id": (row["id"] as! String).lowercased(), "outcome": outcome] }
+        let results = zip(list, outcomes).map { row, result -> [String: Any] in
+            var json: [String: Any] = ["id": (row["id"] as! String).lowercased(), "outcome": result.outcome]
+            if let time = result.updatedAt, !noStoredTimes { json["updatedAt"] = time }
+            return json
+        }
         return (200, ["results": results], nil)
     }
 
@@ -460,10 +475,10 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
     }
 
     /// The merge rule, row by row, then the tombstone purge. Under the lock.
-    private func merge(_ path: String, _ list: [[String: Any]]) -> [String] {
+    private func merge(_ path: String, _ list: [[String: Any]]) -> [(outcome: String, updatedAt: Int?)] {
         guard let spec = Self.specs[path] else { return [] }
         var table = rows[path] ?? [:]
-        var outcomes: [String] = []
+        var outcomes: [(outcome: String, updatedAt: Int?)] = []
         for row in list {
             let id = (row["id"] as! String).lowercased()
             let deleted = (row["deleted"] as? Bool) == true
@@ -484,11 +499,11 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
                 var values: [String: Any] = [:]
                 if !deleted { for field in spec.fields { values[field.name] = row[field.name] ?? NSNull() } }
                 table[id] = Stored(updatedAt: held, deleted: deleted, revision: revision, changedAt: clock, values: values)
-                outcomes.append("applied")
+                outcomes.append(("applied", held))
             } else {
                 let current = table[id]
                 let newer = current.map { $0.updatedAt > held || ($0.updatedAt == held && !(deleted && !$0.deleted)) } ?? false
-                outcomes.append(deleted || newer ? "stale" : "limit_reached")
+                outcomes.append(deleted || newer ? ("stale", current?.updatedAt) : ("limit_reached", nil))
             }
         }
         // Tombstones past the limit (newest kept) or older than 90 days.
@@ -602,12 +617,15 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
         if noInterestsKey, object["aiInterests"] != nil { return (503, error("sync_unavailable"), nil) }
         var results: [[String: Any]] = []
         for (key, value, time) in writes {
+            var result: [String: Any]
             if let stored = settings[key], stored.updatedAt >= time {
-                results.append(["key": key, "outcome": "stale"])
+                result = ["key": key, "outcome": "stale", "updatedAt": stored.updatedAt]
             } else {
                 settings[key] = (value, time)
-                results.append(["key": key, "outcome": "applied"])
+                result = ["key": key, "outcome": "applied", "updatedAt": time]
             }
+            if noStoredTimes { result["updatedAt"] = nil }
+            results.append(result)
         }
         return (200, ["results": results], nil)
     }

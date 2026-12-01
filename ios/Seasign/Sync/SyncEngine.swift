@@ -106,8 +106,15 @@ struct SyncChanges: Equatable, Sendable {
 ///   of applying, in one main-actor step with nothing awaited between the
 ///   read and the write: an edit or a deletion made while a request was out
 ///   is never overwritten or undone.
-/// - Pushed rows are marked with the time sent, so a change made while the
-///   push was out is still dirty and goes next time. A row gets a mark
+/// - A pushed row's mark takes the time the server STORED, from its answer
+///   (task 241 round 2: the time sent held to the server's clock), never
+///   the time sent; a row not changed since it was sent takes that time
+///   too, so it does not look changed, and a change made while the push was
+///   out keeps its own time and is still dirty and goes next time. So the
+///   mark only ever holds a time the server reported (a push answer or a
+///   pulled row), and another phone's later write never looks older than
+///   what the server was known to hold. (An answer that names no time: the
+///   time sent, as before.) A row gets a mark
 ///   before its first push is sent, so a deletion made while it is out (or
 ///   after an answer that never came) leaves a tombstone; an answer for a
 ///   row that is gone pushes its deletion instead.
@@ -146,10 +153,13 @@ struct SyncChanges: Equatable, Sendable {
 ///   short and started again, the phone's own from a stored "0") removes
 ///   nothing: those rows lose their mark and go up again, and a row the
 ///   server returns OLDER than it was known to hold (not its own echo held
-///   back to the server's clock) is kept and goes up again. No size guard.
+///   back to the server's clock) is kept and goes up again; a saved article
+///   whose notes differ in such a copy merges them as for a row never
+///   synced (round 2 ruling 3: repeated, not lost). No size guard.
 ///   The cursor is stored exactly as given, at the end of a full pull (a
 ///   pull cut short starts again from "0"). After the calendar links are
-///   pulled, the same link held twice keeps the row created first.
+///   pulled, the same link held twice under the same name keeps the row
+///   created first.
 /// - Settings: pushed again, each with its own time, when the settings
 ///   epoch changes (a restore); a server value older than the one held as
 ///   synced is never taken.
@@ -835,9 +845,15 @@ final class SyncEngine {
         case .success(let outcomes):
             for (key, setting) in outgoing {
                 let mark = ensureMark(SyncMark.settingsTable, key.rawValue)
-                switch outcomes[key] {
+                switch outcomes[key]?.outcome {
                 case .applied?:
-                    mark.serverUpdatedAt = setting.updatedAt
+                    // Task 241 round 2: the time the server stored (held to
+                    // its clock), never the time sent; the setting takes it
+                    // too when it has not changed since it was sent (read
+                    // now, after the await), else it stays changed and goes.
+                    let stored = Self.storedTime(outcomes[key]?.storedAt, sent: setting.updatedAt)
+                    if local.settings()[key] == setting { local.setTime(key, stored) }
+                    mark.serverUpdatedAt = stored
                     clearHold(mark)
                     if key == .aiInterests {
                         interestsRetryAt = nil
@@ -901,7 +917,9 @@ final class SyncEngine {
 
     /// Task 241 item (f): the same calendar on two phones is two rows
     /// (calendar links have random IDs). Among the live rows with the same
-    /// link (trimmed; webcal read as https) the one created first is kept
+    /// link (trimmed; webcal read as https) AND the same name once cleaned
+    /// (round 2 ruling 4: under two names they are two calendars to the
+    /// person, and both stay) the one created first is kept
     /// (`createdAt` in whole ms, as it travels; a tie to the smaller ID), so
     /// every phone picks the same one, and the others are deleted with a
     /// tombstone no earlier than their own time (a deletion wins a tie), so
@@ -913,7 +931,7 @@ final class SyncEngine {
         guard rows.count > 1 else { return false }
         func created(_ row: CalendarLink) -> Int { SyncTime.clamped(SyncTime.ms(row.createdAt)) }
         var removed = false
-        for group in Dictionary(grouping: rows, by: { Self.calendarKey($0.url) }).values where group.count > 1 {
+        for group in Dictionary(grouping: rows, by: { [Self.calendarKey($0.url), SyncText.clean($0.name)] }).values where group.count > 1 {
             let ordered = group.sorted {
                 (created($0), SyncIDs.wire($0.id)) < (created($1), SyncIDs.wire($1.id))
             }
@@ -1034,7 +1052,8 @@ final class SyncEngine {
             switch answer {
             case .success(let outcomes):
                 for row in batch {
-                    guard let outcome = outcomes[row.id] else { continue }
+                    guard let result = outcomes[row.id] else { continue }
+                    let outcome = result.outcome
                     if outcome == .applied { applied = true }
                     if row.deleted {
                         // A deletion made again meanwhile (later) stays for next time.
@@ -1055,8 +1074,19 @@ final class SyncEngine {
                         let mark = ensureMark(table.rawValue, row.id)
                         switch outcome {
                         case .applied:
-                            // The time SENT: a change made meanwhile is still dirty.
-                            mark.known(at: row.updatedAt)
+                            // Task 241 round 2: the time the server STORED
+                            // (the time sent held to its clock), never the
+                            // time sent, as the echo branch of `apply` does.
+                            // The row takes it too only when it is still
+                            // what was sent (its time and its pushed copy,
+                            // read now, after the await); a change made
+                            // meanwhile keeps its own time and is still dirty.
+                            let stored = Self.storedTime(result.storedAt, sent: row.updatedAt)
+                            if stored != row.updatedAt, local.liveTime(table, id: row.id) == row.updatedAt,
+                               local.outgoing(table, id: row.id) == .row(row) {
+                                local.setTime(table, id: row.id, stored)
+                            }
+                            mark.known(at: stored)
                             clearHold(mark)
                         case .stale:
                             hold(mark, .stale, at: row.updatedAt)
@@ -1098,6 +1128,14 @@ final class SyncEngine {
             }
             save()
         }
+    }
+
+    /// The time the server holds after an applied push: the one its answer
+    /// names (task 241 round 2), never later than the time sent (the server
+    /// only holds a time back); the time sent when it names none.
+    nonisolated static func storedTime(_ storedAt: Int?, sent: Int) -> Int {
+        guard let storedAt else { return sent }
+        return min(storedAt, sent)
     }
 
     /// A row the server took live was deleted here while its push was out:
@@ -1215,6 +1253,23 @@ final class SyncEngine {
             // (later, so last-writer-wins takes it). The server's own echo
             // held back to its clock matches, and is not this.
             mark.serverUpdatedAt = nil
+            // Round 2 ruling 3, the belt: a saved article's notes in that
+            // copy are not thrown away with it (it may be another phone's
+            // later text that only looks older): merged as for a row never
+            // synced (repeated, never lost), or, when this phone's own notes
+            // are held (too long), remembered and merged once they can go.
+            if table == .savedItems, !row.deleted, let theirs = row.fields["notes"]?.text,
+               let mine = local.savedNotes(row.id), SyncText.clean(mine) != SyncText.clean(theirs) {
+                if local.savedNotesUnsendable(row.id) {
+                    remember(row, unmergedIn: mark)
+                    return false
+                }
+                let merge = SyncNotes.merge(local: mine, incoming: theirs, joined: mark.notesJoined, joinedFirst: mark.notesJoinedFirst, echo: mark.echo(at: row.updatedAt), incomingFirst: false)
+                if merge.joined != mark.notesJoined { mark.notesJoined = merge.joined }
+                if merge.joinedFirst != mark.notesJoinedFirst { mark.notesJoinedFirst = merge.joinedFirst }
+                if mark.notesUnmerged != nil { mark.notesUnmerged = nil }
+                return local.setNotes(row.id, merge.notes, at: nil)
+            }
             return false
         }
         // A saved article whose NOTES FIELD itself cannot be sent as it is
@@ -1594,9 +1649,9 @@ final class SyncEngine {
 
     private struct FrozenTransport: SyncTransport {
         func pull(_ table: SyncTable, cursor: String) async -> Result<SyncPage, SyncFailure> { .failure(.signedOut) }
-        func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncOutcome], SyncFailure> { .failure(.signedOut) }
+        func push(_ table: SyncTable, rows: [SyncRow]) async -> Result<[String: SyncPushed], SyncFailure> { .failure(.signedOut) }
         func pullSettings() async -> Result<SyncSettingsPull, SyncFailure> { .failure(.signedOut) }
-        func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncOutcome], SyncFailure> { .failure(.signedOut) }
+        func pushSettings(_ settings: [SyncSettingKey: SyncSetting]) async -> Result<[SyncSettingKey: SyncPushed], SyncFailure> { .failure(.signedOut) }
     }
     #endif
 }
@@ -1623,8 +1678,8 @@ enum SyncWords {
             return one ? "1 calendar has a name too long to sync. Shorten it to sync it."
                 : "\(count) calendars have names too long to sync. Shorten them to sync them."
         case .sites:
-            return one ? "1 site has a title or category too long to sync. It stays on this iPhone."
-                : "\(count) sites have a title or category too long to sync. They stay on this iPhone."
+            return one ? "1 site has a category too long to sync. It stays on this iPhone."
+                : "\(count) sites have a category too long to sync. They stay on this iPhone."
         case .savedItems:
             return one ? "1 saved article has notes too long to sync. Shorten them to sync it."
                 : "\(count) saved articles have notes too long to sync. Shorten them to sync them."
