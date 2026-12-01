@@ -26,7 +26,7 @@ import Testing
     }
 
     @Test(arguments: [301, 302, 303, 307, 308])
-    func aRedirectOnDiscoverFailsAndTheSessionNeverReachesTheTarget(status: Int) async throws {
+    func aRedirectOnDiscoverFailsAndTheKeyNeverReachesTheTarget(status: Int) async throws {
         let (first, target) = try await servers(status: status)
         defer {
             first.stop()
@@ -36,18 +36,20 @@ import Testing
         // Release-only https rule is switched off here explicitly.
         let api = SeasignAPI(serverURL: first.url, keyNeedsHTTPS: false, session: InMemorySessionTokenStore(.sample))
         do {
-            _ = try await api.discover(interests: ["tide pools"], timezone: nil)
+            _ = try await api.discover(key: APIKey(typed: fakeKey)!, provider: .anthropic, interests: ["tide pools"], timezone: nil)
             Issue.record("a redirect must not succeed")
         } catch {
             #expect(error as? SeasignAPI.DiscoverFailure == .unavailable)
-            #expect(!String(reflecting: error).contains(fakeSession))
+            #expect(!String(reflecting: error).contains(fakeKey))
         }
-        // The first server did get the token (that is where the app sent it)...
+        // The first server did get the key (that is where the app sent it),
+        // and no session...
         #expect(first.requests.count == 1)
-        #expect(first.requests.first?.header("authorization") == "Bearer " + fakeSession)
+        #expect(first.requests.first?.header("x-llm-key") == fakeKey)
+        #expect(first.requests.first?.header("authorization") == nil)
         // ...and the redirect target got nothing at all.
         #expect(target.requests.isEmpty)
-        #expect(!target.requests.contains { $0.header("authorization") != nil })
+        #expect(!target.requests.contains { $0.header("x-llm-key") != nil })
     }
 
     /// Every route goes through the same session, not only discover.

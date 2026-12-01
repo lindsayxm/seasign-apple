@@ -16,19 +16,22 @@ final class Settings {
     var zip: String?
     /// An `AIMode` raw value; nil is Use My List.
     var aiModeRaw: String?
-    /// No longer used (task 230: no choice of provider). Was the provider
-    /// the person's own key was for.
+    /// An `AIKeyProvider` raw value: the provider whose key AI search runs
+    /// on, chosen on this phone (task 258; unused from task 230 to 258).
+    /// Never synced. nil, or `gemini` / `perplexity` from a build before
+    /// 2026-11-27, is no choice (`AIKeyProvider(stored:)`).
     var aiProviderRaw: String?
     /// The interests exactly as typed; `InterestList.parse` reads them.
     var aiInterestsText: String?
-    /// No longer used (task 230: the server allows one search a day). Was
-    /// the phone's own daily cap.
+    /// The phone's daily cap on AI searches (`DailyCap`; nil is the
+    /// default). Unused from task 230 to 258, back since.
     var aiDailyCap: Int?
-    /// No longer used (task 230). Was when the last search was sent, for the
-    /// phone's own spacing.
+    /// When the last AI search was sent, for the phone's own spacing
+    /// (`DailyCap.spacing`). Unused from task 230 to 258, back since.
     var aiLastSentAt: Date?
-    /// No longer used (task 230: no key of the person's own). Was set after
-    /// the provider refused that key.
+    /// True after the provider refused the person's key (401
+    /// `invalid_key`): automatic searches stop until the key or the
+    /// provider changes. Unused from task 230 to 258, back since.
     var aiKeyRefused: Bool?
     /// An `AISearchProblem` raw value: how the last search went wrong.
     var aiLastProblemRaw: String?
@@ -45,20 +48,19 @@ final class Settings {
     /// white. Read through `HUDAccent.clampedLightness`, which holds it to
     /// 0...1; `HUDAccent.rgb(hue:lightness:)` turns both into the colour.
     var hudLightness: Double?
-    /// True once the person confirmed that AI search sends their interests
-    /// to Anthropic (task 230; asked the first time AI search is turned on).
-    /// nil or false: not confirmed, and nothing is ever sent.
+    /// No longer read (task 258). Was true once the person confirmed that AI
+    /// search sends their interests to Anthropic on Seasign's own key (task
+    /// 230). That consent was for another arrangement, so it does not count
+    /// for the person's own key: `aiConfirmedProvidersRaw` does.
     var aiSharingConfirmed: Bool?
-    /// When the next automatic AI search may be sent (task 238): the next
-    /// UTC midnight after an answered search, or a wait the server gave
-    /// (429 `Retry-After`, a timed-out search). Kept so a relaunch asks
+    /// When the next automatic AI search may be sent, besides the cap's
+    /// spacing (task 238, kept by task 258): Seasign's 429 `Retry-After`, or
+    /// the wait after a "try later" failure. Kept so a relaunch asks
     /// nothing; read back only when it is in the future and at most
     /// `AISearchModel.longestStoredWait` ahead. nil: no wait.
     var aiNextSearchAt: Date?
-    /// An `AISearchProblem` raw value when the server refused AI search for
-    /// this account (403 `subscription_required` / `ai_plan_required`) and
-    /// nothing has cleared it yet (a 200, a new sign-in, or the next UTC
-    /// day; task 238). nil: no refusal.
+    /// No longer used (task 258: no subscription, no server refusal). Was
+    /// the server's 403 refusal of AI search for the account (task 238).
     var aiServerRefusalRaw: String?
     /// True after a 400 `invalid_request` until the interests change or a
     /// search succeeds (task 238): no automatic search meanwhile.
@@ -75,10 +77,15 @@ final class Settings {
     /// person's choice, through `AISearchModel.store(mode:)` and
     /// `setInterests`) or the time sync took from the server (task 247).
     /// Nil: never changed, which syncs as `SyncTime.starter`. The one-time
-    /// confirmation (`aiSharingConfirmed`) has none: it is asked on each
-    /// phone and never synced.
+    /// confirmation (`aiConfirmedProvidersRaw`) and the provider
+    /// (`aiProviderRaw`) have none: they are this phone's and never synced.
     var aiModeChangedAt: Date?
     var aiInterestsChangedAt: Date?
+    /// The providers the person confirmed, on this phone, that AI search may
+    /// send their interests to (task 258): `AIKeyProvider` raw values joined
+    /// by commas, asked once per provider. nil or empty: none, and nothing
+    /// is ever sent. Never synced.
+    var aiConfirmedProvidersRaw: String?
 
     init(zip: String? = nil) {
         self.zip = zip
@@ -102,11 +109,9 @@ final class StoreMigration {
     }
 }
 
-/// No longer used (task 230: the server counts the one search a day; task
-/// 238 keeps the server's wait in `Settings.aiNextSearchAt` instead). Was
-/// how many AI searches the phone sent on one local calendar day. Kept in the
-/// schema so stores written by earlier builds open unchanged; nothing reads
-/// or writes it.
+/// How many AI searches the phone sent on one local calendar day, for the
+/// daily cap (`DailyCap`). Unused from task 230 to 258, back since; rows
+/// more than a week old are deleted when a search is counted.
 @Model
 final class SearchCount {
     /// "2026-11-16".

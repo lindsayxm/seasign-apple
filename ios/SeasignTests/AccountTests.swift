@@ -60,7 +60,7 @@ final class AccountStub: ClientTransport, CustomReflectable, @unchecked Sendable
     init() {
         answer(Self.signIn, Self.signedIn())
         answer(Self.signOut, Answer(status: 200, json: #"{"success":true}"#))
-        answer(Self.account, Self.deleted(revoked: true, mayRenew: false))
+        answer(Self.account, Self.deleted(revoked: true))
     }
 
     func answer(_ path: String, _ answers: Answer...) {
@@ -103,8 +103,9 @@ final class AccountStub: ClientTransport, CustomReflectable, @unchecked Sendable
     static func error(_ status: Int, _ code: String) -> Answer {
         Answer(status: status, json: #"{"error":"\#(code)","message":"Fixed text"}"#, headers: status == 429 ? ["Retry-After": "60"] : [:])
     }
-    static func deleted(revoked: Bool, mayRenew: Bool) -> Answer {
-        Answer(status: 200, json: #"{"deleted":true,"appleAccessRevoked":\#(revoked),"subscriptionMayRenew":\#(mayRenew)}"#)
+    /// The API's answer since task 256: no `subscriptionMayRenew`.
+    static func deleted(revoked: Bool) -> Answer {
+        Answer(status: 200, json: #"{"deleted":true,"appleAccessRevoked":\#(revoked)}"#)
     }
     static let noAnswer = Answer(status: 0, fails: true)
 }
@@ -416,7 +417,7 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
     /// the notes (the answer's subscription fact is not, task 257).
     @Test func deletionSendsTheCodeAndDeviceTokenAndWipes() async throws {
         let stub = AccountStub()
-        stub.answer(AccountStub.account, AccountStub.deleted(revoked: false, mayRenew: true))
+        stub.answer(AccountStub.account, AccountStub.deleted(revoked: false))
         let h = AccountHarness(token: .sample, stub: stub)
         var told = 0
         h.account.onSessionChange = { told += 1 }
@@ -537,10 +538,11 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
 // MARK: The hard rule with a real session
 
 /// Task 14 makes the session token exist, so AI search can really send.
-/// The rule needs a token and the confirmation (`AISendRuleTests`; no
-/// subscription since task 257); here: the account's sign-in gives AI
-/// its token, and a sign-out or a 401 from any session route takes it away
-/// before the next discover.
+/// The rule needs a session, a provider, its key and the confirmation
+/// (`AISendRuleTests`); here: the account's sign-in lets AI search run, and
+/// a sign-out, a deletion or a 401 from any session route stops it before
+/// the next discover. The session is never sent to discover, and the
+/// provider refusing the key never ends it.
 @Suite @MainActor struct AccountAIRuleTests {
     private let discover = DiscoverStub()
     private let feedStub = FeedStub()
@@ -555,32 +557,34 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         let row = SkyStore(context: context).settings()
         row.aiModeRaw = AIMode.aiSearch.rawValue
         row.aiInterestsText = "tide pools"
-        row.aiSharingConfirmed = true
+        row.aiProviderRaw = AIKeyProvider.openai.rawValue
+        row.aiConfirmedProvidersRaw = AIKeyProvider.openai.rawValue
         try context.save()
         let ai = AISearchModel(
             api: stubbedDiscoverAPI(discover, session: store),
             context: context,
+            keyStore: InMemoryKeyStore([.openai: APIKey(typed: fakeKey)!]),
             sessionStore: store,
             feed: FeedModel(api: stubbedFeedAPI(feedStub), context: context)
         )
         ai.setAppActive(true)
         h.account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
-        h.account.onAIRefusalMayBeStale = { [weak ai] in ai?.forgetServerRefusal() }
-        ai.sessionEnded = { [weak account = h.account] in account?.sessionDidEnd() }
         return (h, ai)
     }
 
-    /// Signed out, nothing is sent; after the account's sign-in the search
-    /// carries the stored bearer.
-    @Test func signInGivesAISearchItsSession() async throws {
+    /// Signed out, nothing is sent; after the account's sign-in a search
+    /// goes, with the key and without the bearer.
+    @Test func signInLetsAISearchRun() async throws {
         let (h, ai) = try pair(token: nil)
         await ai.searchNow()
         #expect(discover.count == 0)
+        #expect(ai.precondition.message == "AI search needs you to sign in.")
         await h.account.signIn()
         #expect(ai.sessionStatus == .present)
         await ai.searchNow()
         #expect(discover.count == 1)
-        #expect(authorization(discover.requests[0]) == "Bearer " + AccountStub.bearer)
+        #expect(authorization(discover.requests[0]) == nil)
+        #expect(llmKeyHeader(discover.requests[0]) == fakeKey)
     }
 
     @Test func signOutStopsAIAtOnce() async throws {
@@ -617,18 +621,17 @@ final class FailingSaveStore: SessionTokenStore, @unchecked Sendable {
         #expect(discover.count == 0)
     }
 
-    /// A 401 from discover itself ends the session in the account too, and
-    /// this phone's push channels are stopped.
-    @Test func a401FromDiscoverEndsTheAccountsSession() async throws {
+    /// A 401 from discover is the provider refusing the key (task 258): the
+    /// account's session is not touched and no push channel is stopped.
+    @Test func a401FromDiscoverNeverEndsTheAccountsSession() async throws {
         let (h, ai) = try pair(token: .sample)
-        discover.answer(.unauthorized, discoverErrorJSON("unauthorized"))
+        discover.answer(.unauthorized, discoverErrorJSON("invalid_key"))
         await ai.searchNow()
         #expect(discover.count == 1)
-        await h.account.pushStop?.value
-        #expect(h.memory.stored == nil)
-        #expect(!h.account.isSignedIn)
-        #expect(h.google.stops == 1)
-        await ai.searchNow()
-        #expect(discover.count == 1)
+        #expect(ai.problem == .invalidKey)
+        #expect(h.memory.stored == .sample)
+        #expect(h.account.isSignedIn)
+        #expect(h.google.stops == 0)
+        #expect(ai.sessionStatus == .present)
     }
 }

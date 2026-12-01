@@ -35,7 +35,8 @@ protocol AccountGoogleHooks: AnyObject {
 /// account. The one owner of the session token in the Keychain: every
 /// sign-in, sign-out, deletion and ended session goes through here, and each
 /// one tells AI search (`onSessionChange`), so AI stops at once when the
-/// token goes.
+/// token goes. AI search runs on the person's own key (task 258); nothing
+/// it hears from the server ends the session here.
 ///
 /// Rules, all unit-tested:
 /// - Sign in with Apple is offered only while `AccountRules.offersSignIn`
@@ -91,11 +92,6 @@ final class AccountModel {
     /// however it was noticed (an action, the app becoming active, Settings
     /// opening): Google push's permit (task 238, `SeasignApp.wireGooglePush`).
     @ObservationIgnored var onSessionStatusChange: (@MainActor (SessionStatus) -> Void)?
-    /// Called after a new sign-in (task 239): AI search forgets a
-    /// remembered 403 (`AISearchModel.forgetServerRefusal`). It turns
-    /// nothing on: AI search's own checks and the server still decide
-    /// every search.
-    @ObservationIgnored var onAIRefusalMayBeStale: (@MainActor () -> Void)?
     /// Sync (task 237): called when a session ends (sign-out or a 401:
     /// `.signedOut`, sync keeps its state for this account; Sign in with
     /// Apple revoked or account deletion: `.accountGone`, sync wipes it) and
@@ -231,8 +227,6 @@ final class AccountModel {
             // A new account: the notes of an earlier deletion go.
             deletion = nil
             sessionChanged()
-            // A new session: a 403 remembered from before it may be stale.
-            onAIRefusalMayBeStale?()
         case .tokenUsed:
             note = .tokenUsed
         case .rejected, .failed:
@@ -371,7 +365,7 @@ final class AccountModel {
             if [.unconfirmed, .noAnswer, .unclear].contains(answer) { inDoubt = true }
         }
         switch answer {
-        case .deleted(let revoked, _):
+        case .deleted(let revoked):
             finishDeletion(DeletionResult(appleAccessRevoked: revoked), deviceSent: device != nil)
         case .sessionEnded:
             if mayHaveDeleted {
@@ -530,13 +524,14 @@ enum AccountWords {
 /// What Today does when the scene becomes active (and at launch while it is
 /// active), in this order (task 239): Apple is asked whether the sign-in
 /// still stands, so a person who removed Sign in with Apple is signed out
-/// before any search; then the Keychain is read again for AI search and its
-/// automatic search runs.
+/// before any search; then the Keychain is read again for AI search (the
+/// session and the key) and its automatic search runs.
 @MainActor
 enum ForegroundSteps {
     static func run(account: AccountModel, ai: AISearchModel) async {
         await account.checkAppleSignIn()
         ai.refreshSessionStatus()
+        ai.refreshKeyStatus()
         await ai.refreshIfDue()
     }
 }

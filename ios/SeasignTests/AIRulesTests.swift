@@ -143,52 +143,152 @@ import Testing
 }
 
 @Suite struct AIPreconditionTests {
-    /// On the AI tier: signed in and an interest make it ready.
-    @Test func needsASessionAndAnInterest() {
-        #expect(AIPrecondition(session: .present, interests: ["x"]) == .ready)
-        #expect(AIPrecondition(session: .present, interests: []) == .needsInterests)
-        #expect(AIPrecondition(session: .absent, interests: ["x"]) == .signInNeeded)
-        #expect(AIPrecondition(session: .absent, interests: []) == .signInNeeded)
+    private func pre(_ session: SessionStatus = .present, _ provider: AIKeyProvider? = .anthropic, _ key: KeyStatus = .saved, _ interests: [String] = ["x"]) -> AIPrecondition {
+        AIPrecondition(session: session, provider: provider, key: key, interests: interests)
+    }
+
+    /// The sign-in first, then the provider, the key and the interests.
+    @Test func theOrderIsSessionProviderKeyInterests() {
+        #expect(pre() == .ready)
+        #expect(pre(.absent) == .signInNeeded)
+        #expect(pre(.absent, nil, .missing, []) == .signInNeeded)
+        #expect(pre(.unknown) == .sessionUnreadable)
+        #expect(pre(.present, nil) == .needsProvider)
+        #expect(pre(.present, nil, .missing, []) == .needsProvider)
+        #expect(pre(.present, .openai, .missing) == .needsKey)
+        #expect(pre(.present, .openai, .saved, []) == .needsInterests)
+        #expect(pre(.present, .openai, .missing, []) == .needsKeyAndInterests)
+        #expect(pre(.present, .anthropic, .unknown) == .keyUnreadable)
+        #expect(pre(.present, .anthropic, .unknown, []) == .keyUnreadable)
+    }
+
+    /// "Could not read the Keychain" is not "signed out" nor "no key".
+    @Test func unreadableIsNotMissing() throws {
+        let session = try #require(AIPrecondition.sessionUnreadable.message)
+        #expect(!session.localizedCaseInsensitiveContains("sign in."))
+        let key = try #require(AIPrecondition.keyUnreadable.message)
+        #expect(!key.localizedCaseInsensitiveContains("add your"))
+    }
+
+    /// The wording: reused from before 2026-11-27 and from task 257, plus
+    /// one new line for the provider.
+    @Test func theMessages() {
         #expect(AIPrecondition.ready.message == nil)
-        #expect(AIPrecondition.needsInterests.message?.contains("interest") == true)
         #expect(AIPrecondition.signInNeeded.message == "AI search needs you to sign in.")
-        // Only the interests can be fixed right there; everything else locks the pill.
-        #expect(!AIPrecondition.ready.locksToggle)
-        #expect(!AIPrecondition.needsInterests.locksToggle)
-        for locked in [AIPrecondition.signInNeeded, .sessionUnreadable] {
-            #expect(locked.locksToggle)
-        }
+        #expect(AIPrecondition.sessionUnreadable.message == "AI search waits until your sign-in can be read on this phone.")
+        #expect(AIPrecondition.needsProvider.message == "Choose a provider and add your API key below to let AI search.")
+        #expect(AIPrecondition.needsKey.message == "Add your API key below to let AI search.")
+        #expect(AIPrecondition.needsInterests.message == "Add at least one interest below to let AI search.")
+        #expect(AIPrecondition.needsKeyAndInterests.message == "Add your API key and at least one interest below to let AI search.")
+        #expect(AIPrecondition.keyUnreadable.message == "AI search waits until your saved key can be read.")
     }
 
-    /// "Could not read the Keychain" is not "signed out": it never asks to
-    /// sign in, whatever the interests.
-    @Test func anUnreadableKeychainIsNotSignedOut() throws {
-        #expect(AIPrecondition(session: .unknown, interests: ["x"]) == .sessionUnreadable)
-        #expect(AIPrecondition(session: .unknown, interests: []) == .sessionUnreadable)
-        let message = try #require(AIPrecondition.sessionUnreadable.message)
-        #expect(!message.localizedCaseInsensitiveContains("sign in."))
-    }
-
-    /// No word about a key or a provider is left anywhere the person reads.
-    @Test func noMessageMentionsAKeyOrAProvider() {
-        var texts = [AIPrecondition.ready, .needsInterests, .signInNeeded, .sessionUnreadable].compactMap(\.message)
+    /// No wording of the subscription era or of Seasign's own key is left.
+    @Test func noMessageMentionsASubscriptionOrADailyLimit() {
+        var texts = [AIPrecondition.ready, .signInNeeded, .sessionUnreadable, .needsProvider, .needsKey, .needsInterests, .needsKeyAndInterests, .keyUnreadable].compactMap(\.message)
         texts += AISearchProblem.all.map(\.message)
-        texts += [AISharingNotice.line, AISharingNotice.title, AISharingNotice.message, AISharingNotice.confirm, AISharingNotice.decline]
+        for provider in AIKeyProvider.allCases {
+            texts += [AISharingNotice.line(provider), AISharingNotice.title(provider), AISharingNotice.message(provider)]
+        }
+        texts += [AISharingNotice.line(nil), AISharingNotice.confirm, AISharingNotice.decline]
+        texts += [AISetUpHereNotice.chooseProvider, AISetUpHereNotice.addKey, AISetUpHereNotice.confirm]
         for text in texts {
-            #expect(!text.localizedCaseInsensitiveContains("key"), "\(text)")
-            #expect(!text.localizedCaseInsensitiveContains("provider"), "\(text)")
-            #expect(!text.localizedCaseInsensitiveContains("billed"), "\(text)")
+            #expect(!text.localizedCaseInsensitiveContains("subscription"), "\(text)")
+            #expect(!text.localizedCaseInsensitiveContains("plan"), "\(text)")
+            #expect(!text.localizedCaseInsensitiveContains("once a day"), "\(text)")
+            #expect(!text.localizedCaseInsensitiveContains("today's search"), "\(text)")
+            #expect(!text.localizedCaseInsensitiveContains("Claude"), "\(text)")
         }
     }
 
-    /// The user's wording for the AI section (2026-11-27).
-    @Test func theSharingLineIsTheUsersWording() {
-        #expect(AISharingNotice.line == "AI search sends your interests to Anthropic's Claude.")
+    /// The sharing line and the confirmation name the chosen provider.
+    @Test func theNoticeNamesTheProvider() {
+        #expect(AISharingNotice.line(.anthropic) == "AI search sends your interests to Anthropic.")
+        #expect(AISharingNotice.line(.openai) == "AI search sends your interests to OpenAI.")
+        #expect(AISharingNotice.line(nil) == "AI search sends your interests to the provider you choose.")
+        #expect(AISharingNotice.title(.openai) == "Send your interests to OpenAI?")
+        #expect(AISharingNotice.message(.openai).hasPrefix("AI search sends your interests to OpenAI, "))
+        #expect(AISharingNotice.message(.anthropic).contains("Anthropic"))
+        #expect(!AISharingNotice.message(.anthropic).contains("OpenAI"))
+        #expect(AISharingNotice.confirm == "Turn on AI search")
+        #expect(AISharingNotice.decline == "Not now")
+    }
+}
+
+@Suite struct AIKeyProviderTests {
+    /// The choice offers exactly Anthropic and OpenAI.
+    @Test func exactlyTwoProviders() {
+        #expect(AIKeyProvider.allCases == [.anthropic, .openai])
+        #expect(AIKeyProvider.allCases.map(\.displayName) == ["Anthropic", "OpenAI"])
+        #expect(AIKeyProvider.allCases.map(\.payload.rawValue) == ["anthropic", "openai"])
+        #expect(AIKeyProvider.allCases.map(\.provider) == [.anthropic, .openai])
     }
 
-    /// The one-time confirmation's message as the user approved it (2026-11-30).
-    @Test func theConfirmationMessageIsTheUsersWording() {
-        #expect(AISharingNotice.message == "AI search sends your interests to Anthropic's Claude, which searches the web for new articles on them. Your interests are kept in your Seasign account. Seasign asks you once.")
+    /// A provider stored by a build before 2026-11-27 that can no longer be
+    /// chosen reads as no choice made, as does nothing stored.
+    @Test(arguments: ["gemini", "perplexity", "", "Anthropic", "OPENAI", "claude"])
+    func anOldOrUnknownStoredValueIsNoChoice(stored: String) {
+        #expect(AIKeyProvider(stored: stored) == nil)
+    }
+
+    @Test func storedChoicesRead() {
+        #expect(AIKeyProvider(stored: nil) == nil)
+        #expect(AIKeyProvider(stored: "anthropic") == .anthropic)
+        #expect(AIKeyProvider(stored: "openai") == .openai)
+    }
+
+    /// Items found earlier by Gemini or Perplexity keep their "Found by" line.
+    @Test func oldItemsKeepTheirProvider() {
+        #expect(AILabel.foundBy(AIProvider(rawValue: "gemini")) == "AI search · Google Gemini")
+        #expect(AILabel.foundBy(AIProvider(rawValue: "perplexity")) == "AI search · Perplexity")
+    }
+}
+
+@Suite struct AISetUpHereNoticeTests {
+    /// The line shows only when Let AI Search is stored with an interest and
+    /// what is missing is this phone's own: the provider, the key, or the
+    /// confirmation.
+    @Test func theLineSaysWhatToDoHere() {
+        func line(_ precondition: AIPrecondition, mode: AIMode = .aiSearch, interests: [String] = ["x"], confirmed: Bool = false) -> String? {
+            AISetUpHereNotice.line(storedMode: mode, interests: interests, confirmed: confirmed, precondition: precondition)
+        }
+        #expect(line(.needsProvider) == "To use Let AI Search on this iPhone, choose a provider and add your API key below.")
+        #expect(line(.needsKey) == "To use Let AI Search on this iPhone, add your API key below.")
+        #expect(line(.ready) == "Turn on Let AI Search on this iPhone to use it here.")
+        #expect(line(.ready, confirmed: true) == nil)
+        #expect(line(.needsKey, confirmed: true) == AISetUpHereNotice.addKey)
+        // Other reasons keep their own line.
+        for other in [AIPrecondition.signInNeeded, .sessionUnreadable, .keyUnreadable, .needsInterests, .needsKeyAndInterests] {
+            #expect(line(other) == nil)
+        }
+        // Use My List stored, or no interest: no line.
+        #expect(line(.needsKey, mode: .myList) == nil)
+        #expect(line(.needsProvider, interests: []) == nil)
+    }
+}
+
+@Suite struct DailyCapTests {
+    @Test func theCapIsOneToTwentyAndThreeByDefault() {
+        #expect(DailyCap.clamp(nil) == 3)
+        #expect(DailyCap.clamp(0) == 1)
+        #expect(DailyCap.clamp(-4) == 1)
+        #expect(DailyCap.clamp(21) == 20)
+        #expect(DailyCap.clamp(7) == 7)
+        #expect(DailyCap.range == 1...20)
+    }
+
+    /// At least 24 h / cap apart, never closer than the feed's refresh.
+    @Test func automaticSearchesAreSpreadThroughTheDay() {
+        #expect(DailyCap.spacing(cap: 3) == 8 * 3600)
+        #expect(DailyCap.spacing(cap: 1) == 86_400)
+        #expect(DailyCap.spacing(cap: 20) == 86_400 / 20)
+        #expect(DailyCap.spacing(cap: 1000) == 86_400 / 20)
+        #expect(DailyCap.spacing(cap: 20) >= FeedModel.refreshInterval)
+    }
+
+    @Test func theUsageLine() {
+        #expect(DailyCap.usage(used: 2, cap: 3) == "2 of 3 searches used today")
+        #expect(DailyCap.usage(used: 0, cap: 1) == "0 of 1 search used today")
     }
 }
 
@@ -196,13 +296,11 @@ import Testing
     private let newYork = TimeZone(identifier: "America/New_York")!
     private let tokyo = TimeZone(identifier: "Asia/Tokyo")!
 
-    /// The server's day is the UTC day: the next one starts at UTC midnight.
-    @Test func theNextSearchDayIsTheNextUTCDay() {
+    /// Searches are counted on the local day of the zone given.
+    @Test func theDayFollowsTheZone() {
         let late = instant("2026-11-16T04:30:00Z")
-        #expect(SearchDay.nextUTCDay(after: late) == instant("2026-11-17T00:00:00Z"))
-        #expect(SearchDay.nextUTCDay(after: instant("2026-11-15T23:59:59Z")) == instant("2026-11-16T00:00:00Z"))
-        #expect(SearchDay.secondsToNextUTCDay(after: instant("2026-11-15T23:59:59Z")) == 1)
-        #expect(SearchDay.secondsToNextUTCDay(after: instant("2026-11-16T00:00:00Z")) == 86_400)
+        #expect(SearchDay.key(late, timeZone: newYork) == "2026-11-15")
+        #expect(SearchDay.key(late, timeZone: tokyo) == "2026-11-16")
     }
 
     @Test func onlyIANANamesAreSent() {
@@ -254,29 +352,49 @@ import Testing
     private let now = instant("2026-11-15T23:05:00Z")
 
     private func gate(
+        session: SessionStatus = .present,
+        provider: AIKeyProvider? = .anthropic,
+        key: KeyStatus = .saved,
+        confirmed: Bool = true,
         mode: AIMode = .aiSearch,
         interests: [String] = ["tide pools"],
+        cap: Int = 3,
+        usedToday: Int = 0,
+        lastSentAt: Date? = nil,
+        keyRefused: Bool = false,
         isSearching: Bool = false,
-        refusedByServer: Bool = false,
         heldAfterInvalidRequest: Bool = false,
         notBefore: Date? = nil
     ) -> SearchGate {
         SearchGate(
-            session: .present, confirmed: true,
-            mode: mode, interests: interests, isSearching: isSearching,
-            refusedByServer: refusedByServer, heldAfterInvalidRequest: heldAfterInvalidRequest,
-            notBefore: notBefore
+            session: session, provider: provider, key: key, confirmed: confirmed,
+            mode: mode, interests: interests, cap: cap, usedToday: usedToday, lastSentAt: lastSentAt,
+            keyRefused: keyRefused, isSearching: isSearching,
+            heldAfterInvalidRequest: heldAfterInvalidRequest, notBefore: notBefore
         )
     }
 
-    /// Automatic searches wait for the instant the server's answers gave;
-    /// Search now does not.
-    @Test func automaticSearchesWaitForNotBefore() {
-        let until = now.addingTimeInterval(60)
-        #expect(gate(notBefore: until).decide(.automatic, now: now) == .tooSoon(until: until))
-        #expect(gate(notBefore: until).decide(.manual, now: now) == .send)
-        #expect(gate(notBefore: until).decide(.automatic, now: until) == .send)
-        #expect(gate(notBefore: now.addingTimeInterval(-1)).decide(.automatic, now: now) == .send)
+    /// THE HARD RULE: no session, no provider, no key or no confirmation for
+    /// it, and nothing is sent, by either trigger, whatever else holds.
+    @Test func theHardRuleComesFirst() {
+        let refused = [
+            gate(session: .absent), gate(session: .unknown),
+            gate(provider: nil), gate(key: .missing), gate(key: .unknown), gate(confirmed: false),
+        ]
+        for candidate in refused {
+            for trigger in [SearchGate.Trigger.automatic, .manual] {
+                #expect(candidate.decide(trigger, now: now) == .notAllowed)
+            }
+        }
+        #expect(gate().decide(.manual, now: now) == .send)
+        #expect(gate().decide(.automatic, now: now) == .send)
+        #expect(AIRule.maySend(session: .present, provider: .openai, key: .saved, confirmed: true))
+        for (session, provider, key, confirmed) in [
+            (SessionStatus.absent, AIKeyProvider?.some(.openai), KeyStatus.saved, true),
+            (.present, nil, .saved, true), (.present, .openai, .missing, true), (.present, .openai, .saved, false),
+        ] {
+            #expect(!AIRule.maySend(session: session, provider: provider, key: key, confirmed: confirmed))
+        }
     }
 
     @Test func myListModeNeverSends() {
@@ -289,17 +407,36 @@ import Testing
         #expect(gate(interests: []).decide(.manual, now: now) == .notReady(.needsInterests))
     }
 
-    /// No cap or spacing on the phone any more: the server counts.
-    @Test func thereIsNoCapOnThePhone() {
-        for _ in 0..<30 {
-            #expect(gate().decide(.manual, now: now) == .send)
-            #expect(gate().decide(.automatic, now: now) == .send)
-        }
+    /// The cap stops both triggers.
+    @Test func theCapStopsEverySearch() {
+        #expect(gate(cap: 3, usedToday: 3).decide(.manual, now: now) == .capReached)
+        #expect(gate(cap: 3, usedToday: 3).decide(.automatic, now: now) == .capReached)
+        #expect(gate(cap: 3, usedToday: 2).decide(.manual, now: now) == .send)
+        #expect(gate(cap: 1, usedToday: 1).decide(.manual, now: now) == .capReached)
     }
 
-    @Test func aServerRefusalStopsAutomaticSearchesOnly() {
-        #expect(gate(refusedByServer: true).decide(.automatic, now: now) == .refusedByServer)
-        #expect(gate(refusedByServer: true).decide(.manual, now: now) == .send)
+    /// Automatic searches wait for the spacing and for `notBefore`; Search
+    /// now waits for neither.
+    @Test func automaticSearchesWaitForTheSpacingAndTheWaits() {
+        let sent = now.addingTimeInterval(-3600)
+        let spaced = sent.addingTimeInterval(DailyCap.spacing(cap: 3))
+        #expect(gate(lastSentAt: sent).decide(.automatic, now: now) == .tooSoon(until: spaced))
+        #expect(gate(lastSentAt: sent).decide(.manual, now: now) == .send)
+        #expect(gate(lastSentAt: sent).decide(.automatic, now: spaced) == .send)
+        let until = now.addingTimeInterval(60)
+        #expect(gate(notBefore: until).decide(.automatic, now: now) == .tooSoon(until: until))
+        #expect(gate(notBefore: until).decide(.manual, now: now) == .send)
+        #expect(gate(notBefore: now.addingTimeInterval(-1)).decide(.automatic, now: now) == .send)
+        // The later of the two.
+        let far = spaced.addingTimeInterval(600)
+        #expect(gate(lastSentAt: sent, notBefore: far).decide(.automatic, now: now) == .tooSoon(until: far))
+        // A clock set back past the last search is too soon too.
+        #expect(gate(lastSentAt: now.addingTimeInterval(3600)).decide(.automatic, now: now) != .send)
+    }
+
+    @Test func aRefusedKeyStopsAutomaticSearchesOnly() {
+        #expect(gate(keyRefused: true).decide(.automatic, now: now) == .stoppedAfterInvalidKey)
+        #expect(gate(keyRefused: true).decide(.manual, now: now) == .send)
     }
 
     /// Task 238: after a 400, automatic searches wait for other interests;
@@ -315,47 +452,47 @@ import Testing
 }
 
 @Suite struct AISearchProblemTests {
-    /// Every answer has its own fixed problem, except "signed out", which
-    /// sent nothing and is said by the toggle.
     @Test func eachFailureHasItsProblem() {
-        #expect(AISearchProblem(.signedOut) == nil)
-        #expect(AISearchProblem(.sessionEnded) == .sessionEnded)
-        #expect(AISearchProblem(.subscriptionRequired) == .subscriptionRequired)
-        #expect(AISearchProblem(.aiPlanRequired) == .aiPlanRequired)
+        #expect(AISearchProblem(.invalidRequest) == .invalidRequest)
+        #expect(AISearchProblem(.invalidKey) == .invalidKey)
+        #expect(AISearchProblem(.quotaExceeded) == .quotaExceeded)
+        #expect(AISearchProblem(.rateLimited) == .rateLimited)
         #expect(AISearchProblem(.limitedByServer(retryAfter: 60)) == .limitedByServer)
-        #expect(AISearchProblem(.dailyLimitReached(retryAfter: 60)) == .dailyLimitReached)
-        #expect(AISearchProblem(.serviceUnavailable) == .serviceUnavailable)
+        #expect(AISearchProblem(.providerError) == .providerError)
+        #expect(AISearchProblem(.timeout) == .timeout)
+        #expect(AISearchProblem(.internalError) == .internalError)
+        #expect(AISearchProblem(.unavailable) == .unavailable)
     }
 
-    /// Only the server's 403s turn AI off; 503 and 502 never read as a lapse.
-    @Test func only403sTurnAIOff() {
-        let off = SeasignAPI.DiscoverFailure.allCases.compactMap(AISearchProblem.init).filter(\.turnsAIOff)
-        #expect(off == [.subscriptionRequired, .aiPlanRequired])
-        #expect(!AISearchProblem.serviceUnavailable.message.localizedCaseInsensitiveContains("subscription"))
-        #expect(!AISearchProblem.providerError.message.localizedCaseInsensitiveContains("subscription"))
+    /// Only answers that prove the provider was never called give the
+    /// search back; only the refused key stops automatic searches.
+    @Test func refundsAndStops() {
+        let refunded = AISearchProblem.all.filter(\.refundsSearch)
+        #expect(refunded == [.invalidRequest, .invalidKey, .limitedByServer])
+        #expect(AISearchProblem.all.filter(\.stopsAutomaticSearch) == [.invalidKey])
+        #expect(AISearchProblem.all.filter(\.waitsToRetry) == [.quotaExceeded, .rateLimited, .providerError, .timeout, .internalError, .unavailable])
     }
 
-    /// Task 246 (the user's decision of 2026-11-30): since task 243 a search
-    /// that reached Anthropic uses up the day, and the failed-search lines
-    /// say so. A 503 is refused before the call and uses nothing.
-    @Test func failedSearchLinesSayWhetherTheDayIsUsed() {
-        #expect(AISearchProblem.providerError.message == "The search couldn't be completed. It counts as today's search.")
-        #expect(AISearchProblem.internalError.message == "Seasign's server had a problem with the search. It may count as today's search.")
-        #expect(AISearchProblem.timeout.message == "The search took too long. It counts as today's search.")
-        #expect(AISearchProblem.serviceUnavailable.message == "AI search isn't available right now. Try again later.")
+    /// The wording of the builds before 2026-11-27.
+    @Test func theMessagesAreTheOldOnes() {
+        #expect(AISearchProblem.invalidKey.message == "That key was refused by the provider. Check the key and the provider.")
+        #expect(AISearchProblem.quotaExceeded.message == "Your provider account is out of credit.")
+        #expect(AISearchProblem.rateLimited.message == "Your provider is limiting searches right now. Try again later.")
+        #expect(AISearchProblem.limitedByServer.message == "Too many searches from this network. Try again in a minute.")
+        #expect(AISearchProblem.providerError.message == "The provider couldn't run the search. Try again later.")
+        #expect(AISearchProblem.timeout.message == "The provider took too long to answer. The search may still be billed.")
+        #expect(AISearchProblem.internalError.message == "Seasign's server had a problem with the search. Try again later.")
     }
 
     @Test func messagesAreFixedAndRoundTrip() {
-        #expect(AISearchProblem.limitedByServer.message == "Too many searches from this network. Try again in a minute.")
         #expect(AISearchProblem.limitedByServer.rawValue == "server_rate_limited")
-        #expect(AISearchProblem.subscriptionRequired.message == "AI search is off because your subscription isn't active.")
         for problem in AISearchProblem.all {
             #expect(!problem.message.isEmpty)
             #expect(AISearchProblem(rawValue: problem.rawValue) == problem)
         }
         #expect(Set(AISearchProblem.all.map(\.rawValue)).count == AISearchProblem.all.count)
-        // What earlier builds stored reads as no problem.
-        for old in ["invalid_key", "quota_exceeded", "key_unreadable", "count_not_saved", "rate_limited"] {
+        // What the builds of 2026-11-27 to 2026-12-01 stored reads as no problem.
+        for old in ["subscription_required", "ai_plan_required", "daily_limit_reached", "session_ended", "service_unavailable"] {
             #expect(AISearchProblem(rawValue: old) == nil)
         }
     }

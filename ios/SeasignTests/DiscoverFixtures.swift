@@ -4,8 +4,12 @@ import OpenAPIRuntime
 
 @testable import Seasign
 
-/// The obviously fake session token the tests send. Never a real one.
+/// The obviously fake session token the tests use. Never a real one.
 let fakeSession = SessionToken.sample.secret
+
+/// The obviously fake LLM key the tests use. Never a real one, and never a
+/// `@Test(arguments:)` value, so it never lands in a test's name.
+let fakeKey = AISearchModel.sampleKey
 
 /// A `POST /v1/discover` answer as the API sends it: a dated item, an undated
 /// one with no excerpt or interest, and one whose link is not https.
@@ -37,13 +41,13 @@ let discoverJSONThreeItems = """
       "interest": "tide pools"
     }
   ],
-  "searchedAt": "2026-11-15T23:00:00Z",
-  "kept": false
+  "provider": "anthropic",
+  "searchedAt": "2026-11-15T23:00:00Z"
 }
 """
 
-/// The same answer as the day's search answered again (`kept: true`).
-let discoverJSONKept = discoverJSONThreeItems.replacingOccurrences(of: #""kept": false"#, with: #""kept": true"#)
+/// The same answer from OpenAI.
+let discoverJSONOpenAI = discoverJSONThreeItems.replacingOccurrences(of: #""provider": "anthropic""#, with: #""provider": "openai""#)
 
 /// The fixed error body the API sends for `code`.
 func discoverErrorJSON(_ code: String) -> String {
@@ -54,7 +58,7 @@ func discoverErrorJSON(_ code: String) -> String {
 /// request until the test releases it, to make two searches overlap.
 ///
 /// It reflects as nothing: it stands in for the network, and what it
-/// records (the session header included) is not part of the app's state
+/// records (the key header included) is not part of the app's state
 /// that the leak test dumps.
 final class DiscoverStub: ClientTransport, CustomReflectable, @unchecked Sendable {
     var customMirror: Mirror { Mirror(self, children: [:]) }
@@ -147,6 +151,17 @@ func stubbedDiscoverAPI(
 /// The `Authorization` header a request carried.
 func authorization(_ recorded: DiscoverStub.Recorded) -> String? {
     recorded.request.headerFields[.authorization]
+}
+
+/// The `X-LLM-Key` header a request carried.
+func llmKeyHeader(_ recorded: DiscoverStub.Recorded) -> String? {
+    recorded.request.headerFields[HTTPField.Name("x-llm-key")!]
+}
+
+/// The request body's `provider`.
+func sentProvider(_ recorded: DiscoverStub.Recorded) -> String? {
+    let object = try? JSONSerialization.jsonObject(with: recorded.body) as? [String: Any]
+    return object?["provider"] as? String
 }
 
 /// An error whose description holds whatever it was given, standing in for a

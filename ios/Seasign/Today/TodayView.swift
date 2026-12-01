@@ -189,13 +189,13 @@ struct TodayView: View {
                     await events.refresh(force: eventsForce)
                 }
                 Task { await feed.refresh() }
-                // The Keychain is asked again first: a session token that
-                // could not be read at launch (before the first unlock) may
-                // be readable now.
+                // The Keychain is asked again first: a session token or an
+                // API key that could not be read at launch (before the first
+                // unlock) may be readable now.
                 ai.refreshSessionStatus()
-                // Apple is asked whether the sign-in still stands, THEN AI
-                // search runs (task 239: a revoked Sign in with Apple sends
-                // no search), beside a purchase still to be linked (task 14).
+                ai.refreshKeyStatus()
+                // Apple is asked whether the sign-in still stands, then AI
+                // search's automatic search runs (`ForegroundSteps`).
                 Task { await ForegroundSteps.run(account: account, ai: ai) }
                 // Google push channels with under two days left are replaced.
                 google.appOpened()

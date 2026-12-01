@@ -350,9 +350,8 @@ final class FeedModel {
     /// Blends what AI search found into the cache: cleaned like site items,
     /// https links only, nothing older than 7 days, and an article a
     /// followed site already has stays the site's (`FeedStore.upsertDiscovered`).
-    /// Every search runs on Seasign's Claude key, so `provider` is
-    /// `AIProvider.seasign` unless a test says otherwise.
-    func applyDiscovered(_ answer: DiscoverAnswer, provider: AIProvider = .seasign) {
+    /// `provider` is the one the phone asked, for the "Found by" line.
+    func applyDiscovered(_ answer: DiscoverAnswer, provider: AIProvider) {
         let current = now()
         let incoming = answer.items.compactMap {
             Self.entry(fromDiscovered: $0, provider: provider, searchedAt: answer.searchedAt, now: current)
@@ -546,8 +545,8 @@ extension FeedModel {
                     interest: "lake ice"
                 ),
             ],
-            searchedAt: now.addingTimeInterval(-2 * 3600),
-            kept: false
+            provider: .anthropic,
+            searchedAt: now.addingTimeInterval(-2 * 3600)
         )
         let current = now
         let incoming = answer.items.compactMap {

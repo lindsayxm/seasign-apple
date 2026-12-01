@@ -56,8 +56,9 @@ struct SeasignApp: App {
             return .storeUnreadable
         }
         #endif
-        // The LLM key earlier builds kept in the Keychain is deleted once
-        // (task 230: AI search runs on Seasign's own key).
+        // The single LLM key the builds before 2026-11-27 kept is deleted
+        // once (task 230). Keys stored since task 258 are per provider under
+        // other accounts, which this never matches (`LegacyLLMKey`).
         LegacyLLMKey.removeOnce()
         do {
             // A fresh install gets the starter sites and list items here,
@@ -102,13 +103,16 @@ struct SeasignApp: App {
             // `-debugEvents YES` shows sample links and events held in memory;
             // `-debugFeed YES` sample sites and headlines, likewise;
             // `-debugSaved YES` sample saved articles, likewise;
-            // `-debugAI YES` AI search configured, signed in with a fake
-            // session token and confirmed, with AI-found items, likewise (it
+            // `-debugAI YES` AI search configured with Anthropic, a fake key
+            // held in memory and confirmed, with AI-found items, likewise (it
             // implies the feed sample); `-debugAIConfirmation YES` (with
             // `-debugAI`) not confirmed yet, so the AI section in Settings
             // shows the one-time confirmation when it appears;
             // `-debugAIFromOtherPhone YES` (with `-debugAI`) Let AI Search as
-            // if taken from another phone, not confirmed here (task 254).
+            // if taken from another phone, with no provider, key or
+            // confirmation here (tasks 254, 258); `-debugAIKeyUnreadable YES`
+            // (with `-debugAI`) the key store will not answer, as a locked
+            // Keychain would.
             // `-debugSeedLink <link>` one public calendar link in a store held
             // in memory, asked for from the API as usual (`EventsModel.seeded`).
             let defaults = UserDefaults.standard
@@ -145,11 +149,12 @@ struct SeasignApp: App {
                 savedProblem: savedProblem,
                 savedNotesFull: defaults.bool(forKey: "debugSavedNotesFull"),
                 aiAsksConfirmation: defaults.bool(forKey: "debugAIConfirmation"),
-                aiFromOtherPhone: defaults.bool(forKey: "debugAIFromOtherPhone")
+                aiFromOtherPhone: defaults.bool(forKey: "debugAIFromOtherPhone"),
+                aiKeyUnreadable: defaults.bool(forKey: "debugAIKeyUnreadable")
             )
             // With `-debugAI` the real Keychain is never used, even when the
-            // samples could not be built: the fallback holds a fake session
-            // in memory and sends nothing.
+            // samples could not be built: the fallback keeps its keys in
+            // memory and sends nothing.
             let ai = sample.ai ?? (showAI
                 ? AISearchModel.debugFallback(feed: sample.feed, context: container.mainContext)
                 : AISearchModel(context: container.mainContext, feed: sample.feed, zone: zone))
@@ -214,15 +219,15 @@ struct SeasignApp: App {
 
     /// The account (task 14) on the real Keychain and Apple's sheet, wired
     /// to AI search (each change to the session makes it read the Keychain
-    /// again; its 401 ends the session here) and to Google (device token,
-    /// deletion, unwatch).
+    /// again; nothing AI search hears ends the session) and to Google
+    /// (device token, deletion, unwatch).
     @MainActor
     static func liveAccount(google: GoogleCalendarModel, ai: AISearchModel) -> AccountModel {
         let account = AccountModel(apple: SystemAppleSignIn())
         account.google = google
+        // AI search needs a signed-in account on this phone: each change to
+        // the session makes it read the Keychain again.
         account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
-        account.onAIRefusalMayBeStale = { [weak ai] in ai?.forgetServerRefusal() }
-        ai.sessionEnded = { [weak account] in account?.sessionDidEnd() }
         wireGooglePush(account: account, google: google)
         return account
     }
@@ -314,8 +319,7 @@ struct SeasignApp: App {
     /// The DEBUG feed, saved and AI samples share one store in memory. With
     /// any flag on, Saved uses that store too (empty unless `showSaved`),
     /// so saving a sample headline never writes into the user's own store.
-    /// The AI sample also keeps its settings and its fake session token in
-    /// memory, so the user's store and the real Keychain are not touched;
+    /// The AI sample also keeps its settings and its fake key in memory, so the user's store and the real Keychain are not touched;
     /// if the feed sample cannot be built, the AI model is still the frozen
     /// in-memory fallback, never one on the real Keychain. `ai` is nil only
     /// when `showAI` is off or no in-memory store could be made.
@@ -331,6 +335,7 @@ struct SeasignApp: App {
         savedNotesFull: Bool = false,
         aiAsksConfirmation: Bool = false,
         aiFromOtherPhone: Bool = false,
+        aiKeyUnreadable: Bool = false,
         feedSample: (ModelContext) throws -> FeedModel = { try FeedModel.sample(context: $0) }
     ) -> (feed: FeedModel, saved: SavedModel, ai: AISearchModel?) {
         guard showFeed || showSaved || showAI || savedProblem != nil,
@@ -348,7 +353,8 @@ struct SeasignApp: App {
                 sampleFeed.addSampleAIItems()
                 ai = AISearchModel.sample(
                     feed: sampleFeed, context: context,
-                    asksConfirmation: aiAsksConfirmation, fromOtherPhone: aiFromOtherPhone
+                    asksConfirmation: aiAsksConfirmation, fromOtherPhone: aiFromOtherPhone,
+                    keyUnreadable: aiKeyUnreadable
                 )
             } else {
                 ai = AISearchModel.debugFallback(feed: sampleFeed, context: context)

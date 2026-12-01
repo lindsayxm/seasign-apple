@@ -17,8 +17,9 @@ struct SeasignAPI: Sendable {
         #endif
     }
 
-    /// Whether `discover` and the `/v1/google/*` calls refuse to send the
-    /// session token or the Google token to a server that is not https. On in Release builds; Debug builds talk to `wrangler dev` over
+    /// Whether `discover`, the session calls and the `/v1/google/*` calls
+    /// refuse to send the person's LLM key, the session token or the Google
+    /// token to a server that is not https. On in Release builds; Debug builds talk to `wrangler dev` over
     /// plain http on this Mac.
     static var keyNeedsHTTPSByDefault: Bool {
         #if DEBUG
@@ -30,8 +31,8 @@ struct SeasignAPI: Sendable {
 
     /// The one URLSession every API call goes through. Ephemeral, with no
     /// cookies, cache or credential store, and it never follows a redirect:
-    /// URLSession would send the request's headers, the session token and
-    /// the Google token among them, again to whatever address a redirect names. None of the
+    /// URLSession would send the request's headers, the LLM key, the session
+    /// token and the Google token among them, again to whatever address a redirect names. None of the
     /// API's routes redirects, so a 3xx answer comes back as itself and each
     /// call reports it as a failure. Shared, because a session with a
     /// delegate lives until it is invalidated.
@@ -74,7 +75,7 @@ struct SeasignAPI: Sendable {
         client = Client(
             serverURL: serverURL,
             transport: transport,
-            middlewares: [SessionBearer(store: session, needsHTTPS: keyNeedsHTTPS), RawGoogleTokenHeader(), SyncExplicitNulls()]
+            middlewares: [SessionBearer(store: session, needsHTTPS: keyNeedsHTTPS), RawKeyHeader(), RawGoogleTokenHeader(), SyncExplicitNulls()]
         )
     }
 
@@ -107,7 +108,8 @@ struct SeasignAPI: Sendable {
         serverURL.scheme?.lowercased() == "https"
     }
 
-    /// Whether a request carrying the session token or Google token may go
+    /// Whether a request carrying the LLM key, the session token or the
+    /// Google token may go
     /// to `serverURL`: Release builds (`keyNeedsHTTPS`) send them only over
     /// https.
     var secretMayBeSent: Bool {
@@ -521,87 +523,88 @@ struct SeasignAPI: Sendable {
         }
     }
 
-    /// Why `discover` failed: the API's fixed error codes, plus `signedOut`
-    /// (nothing was sent: no session on this phone) and `unavailable` (the
-    /// server could not be reached or answered with something unreadable).
-    /// Payload-free: the generated client's errors describe the request,
-    /// and this request carries the session token in a header.
+    /// Why `discover` failed: the API's fixed error codes, plus `unavailable`
+    /// for a server that could not be reached or answered with something
+    /// unreadable. Payload-free: the generated client's errors describe the
+    /// request, and this request carries the person's key in a header.
     ///
-    /// 403 and 429 each carry more than one code, so those are told apart
-    /// by the body's `error`; a body that cannot be read is `unavailable`
-    /// ("try later"), never a lapse.
+    /// The API answers 429 for two reasons with the same body: the provider
+    /// is limiting the person's key (`rateLimited`, sent without
+    /// `Retry-After`), or Seasign's own per-network limit refused the request
+    /// before any provider call (`limitedByServer`, always with
+    /// `Retry-After`). They are told apart by that header alone.
+    ///
+    /// 401 is `invalid_key`: the provider refused the person's key. It has
+    /// nothing to do with the Seasign account, whose session it never ends.
     enum DiscoverFailure: Error, Equatable, CaseIterable {
-        /// No session token on this phone (signed out, or the Keychain
-        /// cannot be read now). Nothing was sent.
-        case signedOut
         /// 400 `invalid_request`.
         case invalidRequest
-        /// 401 `unauthorized`: the session has ended or is not known.
-        case sessionEnded
-        /// 403 `subscription_required`: the server sees no active subscription.
-        case subscriptionRequired
-        /// 403 `ai_plan_required`: active, but the plan without AI search.
-        case aiPlanRequired
-        /// 429 `rate_limited`: Seasign's per-network limit. Carries only the
-        /// delay in seconds (`ServerRateLimit.delay`).
+        /// 401 `invalid_key`: the provider did not accept the key.
+        case invalidKey
+        /// 402 `quota_exceeded`: the key's provider account has no credit.
+        case quotaExceeded
+        /// The provider is limiting the key (429 without a usable `Retry-After`).
+        case rateLimited
+        /// Seasign's own limit (429 with `Retry-After`): nothing reached the
+        /// provider. Carries only the delay in seconds (`ServerRateLimit.delay`).
         case limitedByServer(retryAfter: Int)
-        /// 429 `daily_limit_reached`: the account's search of the day was
-        /// used and no result is kept. Carries the seconds to the next UTC
-        /// day (`ServerRateLimit.dailyDelay`).
-        case dailyLimitReached(retryAfter: Int)
         /// 502 `provider_error`.
         case providerError
-        /// 504 `timeout`: counts as the day's search on the server.
+        /// 504 `timeout`.
         case timeout
         /// 500 `internal_error`.
         case internalError
-        /// 503 `auth_unavailable`, `entitlement_unavailable` or
-        /// `search_unavailable`: try later. Never a lapse.
-        case serviceUnavailable
         case unavailable
 
         static var allCases: [DiscoverFailure] {
             [
-                .signedOut, .invalidRequest, .sessionEnded, .subscriptionRequired, .aiPlanRequired,
+                .invalidRequest, .invalidKey, .quotaExceeded, .rateLimited,
                 .limitedByServer(retryAfter: ServerRateLimit.fallbackDelay),
-                .dailyLimitReached(retryAfter: ServerRateLimit.fallbackDelay),
-                .providerError, .timeout, .internalError, .serviceUnavailable, .unavailable,
+                .providerError, .timeout, .internalError, .unavailable,
             ]
         }
     }
 
     /// `POST /v1/discover`: recent publications on `interests`, found by
-    /// Claude on Seasign's own key. Needs a session: the token goes in
-    /// `Authorization: Bearer` (`SessionBearer`) and nowhere else. With no
-    /// token in `session` nothing is sent and it fails as `signedOut`.
+    /// `provider` with the person's own `key`, which goes in the `X-LLM-Key`
+    /// header and nowhere else (`RawKeyHeader`). No session is needed or
+    /// sent: the route is not one of `SessionBearer.operations`. `provider`
+    /// can only be one of the two the API takes; there is no fallback.
     /// `timezone` is sent only when it is an IANA name the API accepts
     /// (`SearchDay.ianaName(identifier:)`); anything else is left out, so
     /// the API uses UTC rather than refusing the search. When `keyNeedsHTTPS`
     /// is on (Release builds) and the server is not https, nothing is sent
-    /// and the call fails as `unavailable`. Throws a `DiscoverFailure`; a
-    /// redirect, which is never followed, is `unavailable`.
-    func discover(interests: [String], timezone: String?) async throws -> DiscoverAnswer {
-        // No session, no request: checked here as well as in `SessionBearer`.
-        guard session.current() != nil else { throw DiscoverFailure.signedOut }
+    /// and the call fails as `unavailable`. Throws a `DiscoverFailure`, chosen
+    /// by the status code alone; a redirect, which is never followed, is
+    /// `unavailable`.
+    func discover(
+        key: APIKey,
+        provider: AIKeyProvider,
+        interests: [String],
+        timezone: String?
+    ) async throws -> DiscoverAnswer {
         guard secretMayBeSent else { throw DiscoverFailure.unavailable }
         let output: Operations.postDiscover.Output
         do {
             output = try await client.postDiscover(
+                headers: .init(x_hyphen_llm_hyphen_key: key.secret),
                 body: .json(.init(
+                    provider: provider.payload,
                     interests: interests,
                     timezone: timezone.flatMap(SearchDay.ianaName(identifier:))
                 ))
             )
         } catch {
-            // Dropped on purpose: a ClientError describes the request.
-            // Only the status and `Retry-After` are read.
-            if (error as? ClientError)?.underlyingError is SessionBearer.SessionMissing {
-                throw DiscoverFailure.signedOut
-            }
-            // A 429 whose `Retry-After` the generated client could not read.
+            // Dropped on purpose: a ClientError describes the request, key
+            // header included. Only the status and `Retry-After` are read.
+            // A 429 lands here when its `Retry-After` is not a number (the
+            // generated client fails to decode it): that is not ours, so it
+            // is the provider's limit.
             if ServerRateLimit.status(of: error) == 429 {
-                let seconds = ServerRateLimit.header(of: error).flatMap(ServerRateLimit.parse)
-                throw DiscoverFailure.limitedByServer(retryAfter: ServerRateLimit.delay(seconds))
+                if let raw = ServerRateLimit.header(of: error), let seconds = ServerRateLimit.parse(raw) {
+                    throw DiscoverFailure.limitedByServer(retryAfter: ServerRateLimit.delay(seconds))
+                }
+                throw DiscoverFailure.rateLimited
             }
             throw DiscoverFailure.unavailable
         }
@@ -612,25 +615,18 @@ struct SeasignAPI: Sendable {
         case .badRequest:
             throw DiscoverFailure.invalidRequest
         case .unauthorized:
-            throw DiscoverFailure.sessionEnded
-        case .forbidden(let response):
-            // A body the generated client cannot read never gets here: it
-            // fails above as `unavailable`.
-            switch try? response.body.json.error.rawValue {
-            case "ai_plan_required": throw DiscoverFailure.aiPlanRequired
-            case "subscription_required": throw DiscoverFailure.subscriptionRequired
-            default: throw DiscoverFailure.unavailable
-            }
+            throw DiscoverFailure.invalidKey
+        case .code402:
+            throw DiscoverFailure.quotaExceeded
         case .tooManyRequests(let response):
-            let seconds = response.headers.Retry_hyphen_After
-            if (try? response.body.json.error.rawValue) == "daily_limit_reached" {
-                throw DiscoverFailure.dailyLimitReached(retryAfter: ServerRateLimit.dailyDelay(seconds))
+            // Ours always sends `Retry-After`; the route forwards no provider
+            // headers, so a provider 429 never has one.
+            if let seconds = response.headers.Retry_hyphen_After {
+                throw DiscoverFailure.limitedByServer(retryAfter: ServerRateLimit.delay(seconds))
             }
-            throw DiscoverFailure.limitedByServer(retryAfter: ServerRateLimit.delay(seconds))
+            throw DiscoverFailure.rateLimited
         case .badGateway:
             throw DiscoverFailure.providerError
-        case .serviceUnavailable:
-            throw DiscoverFailure.serviceUnavailable
         case .gatewayTimeout:
             throw DiscoverFailure.timeout
         case .internalServerError:
@@ -661,7 +657,7 @@ struct SeasignAPI: Sendable {
     /// How `DELETE /v1/account` ended. Payload-free.
     enum DeleteAnswer: Equatable, Sendable {
         /// 200: the account is gone.
-        case deleted(appleAccessRevoked: Bool, subscriptionMayRenew: Bool)
+        case deleted(appleAccessRevoked: Bool)
         /// 401: no session (or the account is already gone).
         case sessionEnded
         /// 503 `deletion_unavailable`: not confirmed; the deletion may have
@@ -683,7 +679,7 @@ struct SeasignAPI: Sendable {
         case rateLimited(Int)
         /// 400, 500 or another status: not deleted as far as the phone can
         /// tell; try again. (A 200 whose body cannot be read is `deleted`,
-        /// with revocation unknown and the subscription possibly renewing.)
+        /// with revocation unknown.)
         case failed
         /// No session token on this phone: nothing was sent.
         case signedOut
@@ -710,9 +706,9 @@ struct SeasignAPI: Sendable {
             // `auth_unavailable`, a 401 after it is an ended session.
             case nil where Self.neverReachedServer(error): return .notChecked
             case nil: return .noAnswer
-            // A 200 whose body could not be read: deleted, with neither fact
-            // known, so both hints are shown.
-            case 200: return .deleted(appleAccessRevoked: false, subscriptionMayRenew: true)
+            // A 200 whose body could not be read: deleted, with the
+            // revocation not known, so its hint is shown.
+            case 200: return .deleted(appleAccessRevoked: false)
             case 401: return .sessionEnded
             // The body (and so its code) could not be read.
             case 503: return .unclear
@@ -722,8 +718,8 @@ struct SeasignAPI: Sendable {
         }
         switch output {
         case .ok(let response):
-            guard let body = try? response.body.json else { return .deleted(appleAccessRevoked: false, subscriptionMayRenew: true) }
-            return .deleted(appleAccessRevoked: body.appleAccessRevoked, subscriptionMayRenew: body.subscriptionMayRenew)
+            guard let body = try? response.body.json else { return .deleted(appleAccessRevoked: false) }
+            return .deleted(appleAccessRevoked: body.appleAccessRevoked)
         case .unauthorized: return .sessionEnded
         case .serviceUnavailable(let response):
             // Told apart by the body's code: only `deletion_unavailable` may
@@ -754,18 +750,6 @@ enum ServerRateLimit {
 
     /// Fixed text for Settings when sky, calendar or sites answer 429.
     static let message = "Too many requests from this network. Try again in a minute."
-
-    /// The bounds of the delay `daily_limit_reached` asks for: the seconds
-    /// to the next UTC day, so up to a day (with an hour to spare for a
-    /// server clock a little off).
-    static let dailyDelayRange = 1...90_000
-
-    /// A daily-limit delay brought into `dailyDelayRange`; nil is the
-    /// seconds to the next UTC midnight by this phone's clock.
-    static func dailyDelay(_ seconds: Int?, now: Date = Date()) -> Int {
-        guard let seconds else { return SearchDay.secondsToNextUTCDay(after: now) }
-        return min(dailyDelayRange.upperBound, max(dailyDelayRange.lowerBound, seconds))
-    }
 
     /// `seconds` brought into `delayRange`; nil is `fallbackDelay`.
     static func delay(_ seconds: Int?) -> Int {
@@ -812,6 +796,29 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         completionHandler(nil)
+    }
+}
+
+/// The generated client writes header parameters as URI components, so a
+/// key holding `/`, `+`, `=` or `%` would reach the server percent-encoded,
+/// that is, as a different key. This puts the person's LLM key back to its
+/// own characters before the request leaves. Percent-encoding is reversed
+/// exactly, and only this one header is touched.
+struct RawKeyHeader: ClientMiddleware {
+    static let name = HTTPField.Name("x-llm-key")!
+
+    func intercept(
+        _ request: HTTPRequest,
+        body: HTTPBody?,
+        baseURL: URL,
+        operationID: String,
+        next: @Sendable (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        var request = request
+        if let encoded = request.headerFields[Self.name], let raw = encoded.removingPercentEncoding {
+            request.headerFields[Self.name] = raw
+        }
+        return try await next(request, body, baseURL)
     }
 }
 
@@ -997,10 +1004,10 @@ struct DiscoverAnswer: Sendable, Equatable {
     }
 
     var items: [Item]
+    /// The provider the server says it asked; nil for one this build does
+    /// not know.
+    var provider: AIKeyProvider?
     var searchedAt: Date
-    /// The account's search of the day answered again (the server allows
-    /// one a day and keeps its result); false for a new search.
-    var kept: Bool
 }
 
 extension DiscoverAnswer {
@@ -1015,8 +1022,8 @@ extension DiscoverAnswer {
                 interest: $0.interest
             )
         }
+        provider = AIKeyProvider(rawValue: body.provider.rawValue)
         searchedAt = body.searchedAt
-        kept = body.kept
     }
 }
 

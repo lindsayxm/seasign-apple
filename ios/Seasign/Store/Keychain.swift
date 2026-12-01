@@ -6,15 +6,20 @@ struct KeychainFailure: Error, Equatable {
     var status: OSStatus
 }
 
-/// The LLM API key earlier builds kept in the Keychain (service
-/// `seasign.llm-api-key`, account `default`). Since task 230 AI search runs on
-/// Seasign's own key, so the person's key is deleted once, the first time
-/// this build runs (the user approved the deletion,
-/// `memory/decisions/2026-11-27-user-decisions.md`). Nothing reads it.
+/// The one LLM API key the builds before 2026-11-27 kept in the Keychain
+/// (service `seasign.llm-api-key`, account `default`), for whichever of four
+/// providers was chosen then. The builds of 2026-11-27 ran AI search on
+/// Seasign's own key and delete it once, the first time they run (the user
+/// approved the deletion, `memory/decisions/2026-11-27-user-decisions.md`).
+/// Since task 258 AI search is on the person's own key again, one key per
+/// provider (`KeychainKeyStore`, same service, account `anthropic` or
+/// `openai`), so this removal never matches a key stored now: its query
+/// names the account `default`, which no provider uses. Nothing reads the
+/// old key.
 ///
 /// The query names the class, the service, the account and "not
 /// synchronisable", so no other item (the Google refresh token, the session
-/// token) can match it.
+/// token, a provider's key) can match it.
 enum LegacyLLMKey {
     static let service = "seasign.llm-api-key"
     static let account = "default"

@@ -27,6 +27,18 @@ struct SessionToken: Sendable, Equatable, CustomStringConvertible, CustomDebugSt
     var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
+/// What is known about the session token in the Keychain (sign-in, task
+/// 14). The token itself is never held here.
+enum SessionStatus: Equatable, Sendable {
+    /// A token is stored: signed in.
+    case present
+    /// The Keychain answered that no token is stored: signed out.
+    case absent
+    /// The Keychain could not be read (for one, before the phone's first
+    /// unlock after a restart). Nothing is sent until it can be read.
+    case unknown
+}
+
 /// Where the session token lives. The app uses `KeychainSessionTokenStore`;
 /// tests and the DEBUG samples use an in-memory one, so they never touch the
 /// real Keychain.
@@ -34,8 +46,8 @@ struct SessionToken: Sendable, Equatable, CustomStringConvertible, CustomDebugSt
 /// Empty until Sign in with Apple: `AccountModel` (task 14) saves the
 /// sign-in's bearer here and is the one that removes it (sign-out, a 401,
 /// account deletion). With no token the person counts as signed out: no
-/// request that needs a session is sent (`SessionBearer`,
-/// `SeasignAPI.discover`, `AISearchModel`).
+/// request that needs a session is sent (`SessionBearer`), and no AI search
+/// (`AIRule`), though the token itself is never sent with one.
 protocol SessionTokenStore: Sendable {
     /// The stored token, or nil when none is stored. Throws when the store
     /// cannot be read (for example before the phone's first unlock).
@@ -242,8 +254,6 @@ struct SessionBearer: ClientMiddleware {
     /// The operations of `openapi/openapi.json` with `security: bearerAuth`.
     /// A new route that needs a session is added here.
     static let operations: Set<String> = [
-        "postDiscover",
-        "postSubscriptionLink",
         "deleteAccount",
         "getSyncCalendarLinks", "postSyncCalendarLinks",
         "getSyncSites", "postSyncSites",

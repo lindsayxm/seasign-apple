@@ -8,7 +8,8 @@ import Testing
 // (`aiMode`, `aiInterests`; the API side is task 244), and THE HARD RULE
 // holds: a pulled `ai_search` only sets the stored choice. It never starts a
 // search, never gives the one-time confirmation (not synced), and never
-// loosens the session check (no subscription since task 257). Each phone below is a `SyncTestPhone`
+// brings the provider or the key (this phone's own since task 258), nor
+// loosens the session check. Each phone below is a `SyncTestPhone`
 // over `SyncFakeServer`, with a real `AISearchModel` on its store wired by
 // the app's own `SeasignApp.wireSync`; `stub.count` is every
 // `POST /v1/discover` that phone sent.
@@ -22,22 +23,32 @@ private final class AIPhone {
     let ai: AISearchModel
     let feed: FeedModel
     let stub = DiscoverStub()
+    let keys: InMemoryKeyStore
     let harness: AccountHarness
 
-    /// `confirmed`: the one-time confirmation already stored on this phone
-    /// (set in the store, so a phone that could not confirm today, a
-    /// signed-out one, is tested at its most permissive). `signedIn`: AI
-    /// search has a session token.
-    init(server: SyncFakeServer, clock: SyncTestClock, signedIn: Bool = true, confirmed: Bool = false) throws {
+    /// `providerChosen`: Anthropic chosen on this phone. `confirmed`: its
+    /// one-time confirmation already stored on this phone (set in the store,
+    /// so a phone that could not confirm today, a signed-out one, is tested
+    /// at its most permissive). `hasKey`: a fake Anthropic key in this
+    /// phone's (in-memory) Keychain. `signedIn`: a session token is stored.
+    init(
+        server: SyncFakeServer, clock: SyncTestClock, signedIn: Bool = true, confirmed: Bool = false,
+        providerChosen: Bool = true, hasKey: Bool = true
+    ) throws {
         phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        if confirmed {
-            phone.settings().aiSharingConfirmed = true
-            try phone.context.save()
+        if providerChosen {
+            phone.settings().aiProviderRaw = AIKeyProvider.anthropic.rawValue
         }
+        if confirmed {
+            phone.settings().aiConfirmedProvidersRaw = AIKeyProvider.anthropic.rawValue
+        }
+        try phone.context.save()
+        keys = InMemoryKeyStore(hasKey ? [.anthropic: APIKey(typed: fakeKey)!] : [:])
         feed = FeedModel(api: stubbedFeedAPI(FeedStub()), context: phone.context, now: { clock.now })
         ai = AISearchModel(
             api: stubbedDiscoverAPI(stub),
             context: phone.context,
+            keyStore: keys,
             sessionStore: InMemorySessionTokenStore(signedIn ? .sample : nil),
             feed: feed,
             now: { clock.now },
@@ -191,7 +202,7 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         let before = phone.settings.aiModeChangedAt
         phone.settings.aiModeRaw = "ai_search"
         try phone.phone.context.save()
-        let relaunched = AISearchModel(context: phone.phone.context, sessionStore: InMemorySessionTokenStore(.sample), feed: phone.feed, now: { clock.now })
+        let relaunched = AISearchModel(context: phone.phone.context, keyStore: phone.keys, sessionStore: InMemorySessionTokenStore(.sample), feed: phone.feed, now: { clock.now })
         #expect(relaunched.mode == .myList)
         #expect(phone.settings.aiModeRaw == "my_list")
         #expect(phone.settings.aiModeChangedAt == before)
@@ -545,7 +556,7 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         let phone = try AIPhone(server: server, clock: clock, confirmed: false)
         await phone.sync()
         #expect(phone.settings.aiModeRaw == "ai_search")
-        #expect(phone.settings.aiSharingConfirmed == nil)
+        #expect(phone.settings.aiConfirmedProvidersRaw == nil)
         #expect(phone.ai.mode == .aiSearch)
         #expect(!phone.ai.confirmed)
         #expect(phone.ai.precondition == .ready)
@@ -577,6 +588,57 @@ private let atCap = String(repeating: "a, ", count: 2666) + "ab"
         #expect(phone.ai.isActive)
         await phone.ai.refreshIfDue()
         #expect(phone.stub.count == 1)
+    }
+
+    /// Task 258: a signed-in phone that pulls Let AI Search but has no
+    /// provider chosen, or no key for it, sends nothing, shows Use My List
+    /// and says what to do here; the stored choice is not written back.
+    @Test(arguments: [false, true])
+    func aPhoneWithoutItsOwnProviderOrKeySendsNothingAndSaysWhatToDo(providerChosen: Bool) async throws {
+        server.writeSetting("aiInterests", "tide pools", updatedAt: ms(clock.now))
+        server.writeSetting("aiMode", "ai_search", updatedAt: ms(clock.now))
+        let modeTime = server.setting("aiMode")?.updatedAt
+        let phone = try AIPhone(server: server, clock: clock, confirmed: true, providerChosen: providerChosen, hasKey: false)
+        await phone.sync()
+        #expect(phone.ai.mode == .aiSearch)
+        #expect(phone.ai.shownMode == .myList)
+        #expect(!phone.ai.isActive)
+        #expect(!phone.feed.showsAI)
+        #expect(!phone.ai.canSearchNow)
+        #expect(phone.ai.setUpHereLine == (providerChosen ? AISetUpHereNotice.addKey : AISetUpHereNotice.chooseProvider))
+        await phone.ai.refreshIfDue()
+        await phone.ai.searchNow()
+        // A tap on Use My List, already shown, writes nothing.
+        #expect(phone.ai.setMode(.myList))
+        await phone.sync()
+        #expect(phone.stub.count == 0)
+        #expect(phone.settings.aiModeRaw == "ai_search")
+        #expect(serverValue("aiMode") == "ai_search")
+        #expect(server.setting("aiMode")?.updatedAt == modeTime)
+    }
+
+    /// The key and the provider never travel: choosing a provider and saving
+    /// a key push nothing, and no sync request holds either.
+    @Test func theKeyAndTheProviderNeverSync() async throws {
+        let phone = try AIPhone(server: server, clock: clock, confirmed: true, providerChosen: false, hasKey: false)
+        phone.ai.setInterests("tide pools")
+        await phone.sync()
+        let before = server.requests.count
+        phone.ai.setProvider(.openai)
+        try phone.ai.saveKey(fakeKey)
+        #expect(phone.keys.holds(.openai))
+        _ = phone.ai.confirmSharing(for: .openai)
+        await phone.sync()
+        #expect(server.requests.count >= before)
+        for request in server.requests {
+            let body = String(decoding: request.body, as: UTF8.self)
+            #expect(!body.contains(fakeKey))
+            #expect(!body.contains("aiProvider"))
+            #expect(!body.contains("openai"))
+            #expect(!body.contains("aiConfirmedProviders"))
+            #expect(!request.query.contains(fakeKey))
+            #expect(!request.path.contains(fakeKey))
+        }
     }
 
     // MARK: Transport

@@ -14,28 +14,25 @@ private func accountAndAI(
     token: SessionToken?,
     stub: AccountStub = AccountStub(),
     discover: DiscoverStub,
-    wrap: ((InMemorySessionTokenStore, UserDefaults) -> any SessionTokenStore)? = nil,
-    refusal: AISearchProblem? = nil
+    wrap: ((InMemorySessionTokenStore, UserDefaults) -> any SessionTokenStore)? = nil
 ) throws -> (AccountHarness, AISearchModel) {
     let h = AccountHarness(stub: stub, store: InMemorySessionTokenStore(token), wrap: wrap)
     let context = try inMemoryContext()
     let row = SkyStore(context: context).settings()
     row.aiModeRaw = AIMode.aiSearch.rawValue
     row.aiInterestsText = "tide pools"
-    row.aiSharingConfirmed = true
-    // Kept until tomorrow (the model runs on the real clock here).
-    row.aiServerRefusalRaw = AISearchModel.refusalRaw(refusal, until: Date().addingTimeInterval(86_400))
+    row.aiProviderRaw = AIKeyProvider.anthropic.rawValue
+    row.aiConfirmedProvidersRaw = AIKeyProvider.anthropic.rawValue
     try context.save()
     let ai = AISearchModel(
         api: stubbedDiscoverAPI(discover, session: h.store),
         context: context,
+        keyStore: InMemoryKeyStore([.anthropic: APIKey(typed: fakeKey)!]),
         sessionStore: h.store,
         feed: FeedModel(api: stubbedFeedAPI(FeedStub()), context: context)
     )
     ai.setAppActive(true)
     h.account.onSessionChange = { [weak ai] in ai?.refreshSessionStatus() }
-    h.account.onAIRefusalMayBeStale = { [weak ai] in ai?.forgetServerRefusal() }
-    ai.sessionEnded = { [weak account = h.account] in account?.sessionDidEnd() }
     return (h, ai)
 }
 
@@ -207,6 +204,28 @@ private func waitUntil(_ condition: () -> Bool) async {
             let answer = await api.deleteAccount(appleCode: nil, deviceToken: nil, googleToken: nil)
             #expect(answer == expected)
         }
+    }
+}
+
+/// The deletion's answer as the API sends it since task 256 (no
+/// `subscriptionMayRenew`) decodes: Apple's revocation is read from the
+/// body, not taken from the fallback for an unreadable 200.
+@Suite @MainActor struct AccountDeletionAnswerTests {
+    @Test(arguments: [true, false])
+    func theNewAnswerDecodes(revoked: Bool) async {
+        let stub = AccountStub()
+        stub.answer(AccountStub.account, AccountStub.deleted(revoked: revoked))
+        let api = SeasignAPI(serverURL: URL(string: "https://example.test")!, transport: stub, session: InMemorySessionTokenStore(.sample))
+        let answer = await api.deleteAccount(appleCode: nil, deviceToken: nil, googleToken: nil)
+        #expect(answer == .deleted(appleAccessRevoked: revoked))
+    }
+
+    /// The old shape still decodes too (an extra field is ignored).
+    @Test func theOldAnswerStillDecodes() async {
+        let stub = AccountStub()
+        stub.answer(AccountStub.account, AccountStub.Answer(status: 200, json: #"{"deleted":true,"appleAccessRevoked":true,"subscriptionMayRenew":false}"#))
+        let api = SeasignAPI(serverURL: URL(string: "https://example.test")!, transport: stub, session: InMemorySessionTokenStore(.sample))
+        #expect(await api.deleteAccount(appleCode: nil, deviceToken: nil, googleToken: nil) == .deleted(appleAccessRevoked: true))
     }
 }
 
@@ -393,17 +412,23 @@ private func waitUntil(_ condition: () -> Bool) async {
     }
 }
 
-// MARK: The lead's addition: a remembered AI 403 is forgotten after a sign-in
+// MARK: Task 258: AI search's key is not the account
 
-@Suite @MainActor struct AccountForgetsAIRefusalTests {
-    @Test func aNewSignInForgetsIt() async throws {
+@Suite @MainActor struct AccountAndAIKeyTests {
+    /// The provider refusing the key (401 `invalid_key`) never ends the
+    /// account's session: the token stays and the account stays signed in.
+    @Test func aRefusedKeyNeverEndsTheSession() async throws {
         let discover = DiscoverStub()
-        let (h, ai) = try accountAndAI(token: nil, discover: discover, refusal: .aiPlanRequired)
-        #expect(ai.serverRefusal == .aiPlanRequired)
-        await h.account.signIn()
-        #expect(ai.serverRefusal == nil)
-        // The checks still decide: it searches because they all hold.
+        discover.answer(.init(code: 401), discoverErrorJSON("invalid_key"))
+        let (h, ai) = try accountAndAI(token: .sample, discover: discover)
+        #expect(h.account.isSignedIn)
         await ai.searchNow()
         #expect(discover.count == 1)
+        #expect(ai.problem == .invalidKey)
+        #expect(h.memory.stored == .sample)
+        #expect(h.account.isSignedIn)
+        #expect(ai.sessionStatus == .present)
+        // Discover never carried the session.
+        #expect(discover.requests.allSatisfy { authorization($0) == nil })
     }
 }

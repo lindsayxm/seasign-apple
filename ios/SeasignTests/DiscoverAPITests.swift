@@ -6,17 +6,24 @@ import Testing
 @testable import Seasign
 
 /// `SeasignAPI.discover` through the generated client and a stub transport
-/// (task 230: Seasign's own key behind a session; no key, no provider).
+/// (task 258: the person's own key in `X-LLM-Key`, Anthropic or OpenAI; no
+/// `Authorization`, even when signed in).
 @Suite struct DiscoverAPITests {
-    private func discover(_ api: SeasignAPI, timezone: String? = nil) async throws -> DiscoverAnswer {
-        try await api.discover(interests: ["x"], timezone: timezone)
+    private var key: APIKey { APIKey(typed: fakeKey)! }
+
+    private func discover(
+        _ api: SeasignAPI,
+        provider: AIKeyProvider = .anthropic,
+        timezone: String? = nil
+    ) async throws -> DiscoverAnswer {
+        try await api.discover(key: key, provider: provider, interests: ["x"], timezone: timezone)
     }
 
     @Test func decodesTheAnswer() async throws {
         let stub = DiscoverStub()
-        let answer = try await stubbedDiscoverAPI(stub).discover(interests: ["tide pools"], timezone: "America/New_York")
+        let answer = try await stubbedDiscoverAPI(stub).discover(key: key, provider: .anthropic, interests: ["tide pools"], timezone: "America/New_York")
         #expect(answer.searchedAt == instant("2026-11-15T23:00:00Z"))
-        #expect(answer.kept == false)
+        #expect(answer.provider == .anthropic)
         #expect(answer.items.count == 3)
         #expect(answer.items[0].published == instant("2026-11-15T20:00:00Z"))
         #expect(answer.items[0].interest == "tide pools")
@@ -25,49 +32,65 @@ import Testing
         #expect(answer.items[1].interest == nil)
     }
 
-    @Test func decodesAKeptAnswer() async throws {
+    @Test func decodesAnOpenAIAnswer() async throws {
         let stub = DiscoverStub()
-        stub.answer(.ok, discoverJSONKept)
-        let answer = try await discover(stubbedDiscoverAPI(stub))
-        #expect(answer.kept)
+        stub.answer(.ok, discoverJSONOpenAI)
+        let answer = try await discover(stubbedDiscoverAPI(stub), provider: .openai)
+        #expect(answer.provider == .openai)
         #expect(answer.items.count == 3)
     }
 
-    /// The session token goes in `Authorization: Bearer` and nowhere else: not
-    /// in the path, the query or the body, and not in any other header. No
-    /// `X-LLM-Key` and no `provider` are sent.
-    @Test func theSessionIsInTheAuthorizationHeaderOnly() async throws {
+    /// The key goes in `X-LLM-Key` and nowhere else: not in the path, the
+    /// query or the body, and not in any other header. No `Authorization`
+    /// is sent although the API's session store holds a token: discover
+    /// needs no account at the server.
+    @Test func theKeyIsInItsHeaderOnlyAndNoSessionIsSent() async throws {
         let stub = DiscoverStub()
-        _ = try await stubbedDiscoverAPI(stub).discover(interests: ["tide pools", "lake ice"], timezone: "America/Chicago")
+        _ = try await stubbedDiscoverAPI(stub).discover(key: key, provider: .openai, interests: ["tide pools", "lake ice"], timezone: "America/Chicago")
         let recorded = try #require(stub.requests.first)
-        #expect(authorization(recorded) == "Bearer " + fakeSession)
-        #expect(recorded.request.path?.contains(fakeSession) == false)
-        for field in recorded.request.headerFields where field.name != .authorization {
+        #expect(llmKeyHeader(recorded) == fakeKey)
+        #expect(authorization(recorded) == nil)
+        #expect(recorded.request.path?.contains(fakeKey) == false)
+        for field in recorded.request.headerFields where field.name != RawKeyHeader.name {
+            #expect(!field.value.contains(fakeKey))
             #expect(!field.value.contains(fakeSession))
         }
-        #expect(recorded.request.headerFields[HTTPField.Name("x-llm-key")!] == nil)
         let body = String(decoding: recorded.body, as: UTF8.self)
+        #expect(!body.contains(fakeKey))
         #expect(!body.contains(fakeSession))
         let object = try #require(try JSONSerialization.jsonObject(with: recorded.body) as? [String: Any])
+        #expect(object["provider"] as? String == "openai")
         #expect(object["interests"] as? [String] == ["tide pools", "lake ice"])
         #expect(object["timezone"] as? String == "America/Chicago")
-        #expect(Set(object.keys) == ["interests", "timezone"])
+        #expect(Set(object.keys) == ["provider", "interests", "timezone"])
     }
 
-    /// THE HARD RULE, signed out, at the API: with no session token nothing
-    /// reaches the transport and the call fails as `signedOut`. Also when the
-    /// Keychain cannot be read now.
-    @Test func withNoSessionNothingIsSent() async throws {
+    /// Signed out, the call is sent all the same: whether a search may go is
+    /// `AIRule`'s decision in the model, and the server needs no session.
+    @Test func theAPICallNeedsNoSession() async throws {
         let stub = DiscoverStub()
-        await #expect(throws: SeasignAPI.DiscoverFailure.signedOut) {
-            try await discover(stubbedDiscoverAPI(stub, session: InMemorySessionTokenStore()))
+        _ = try await discover(stubbedDiscoverAPI(stub, session: InMemorySessionTokenStore()))
+        #expect(stub.count == 1)
+        #expect(stub.requests.first.flatMap(authorization) == nil)
+    }
+
+    /// Exactly the two providers, each sent as itself.
+    @Test func eachProviderIsSentAsItself() async throws {
+        #expect(AIKeyProvider.allCases.map(\.rawValue) == ["anthropic", "openai"])
+        for provider in AIKeyProvider.allCases {
+            let stub = DiscoverStub()
+            _ = try await discover(stubbedDiscoverAPI(stub), provider: provider)
+            #expect(stub.requests.first.flatMap(sentProvider) == provider.rawValue)
         }
-        let locked = InMemorySessionTokenStore(.sample)
-        locked.setFailure(KeychainFailure(status: -25308))
-        await #expect(throws: SeasignAPI.DiscoverFailure.signedOut) {
-            try await discover(stubbedDiscoverAPI(stub, session: locked))
-        }
-        #expect(stub.count == 0)
+    }
+
+    /// The generated client percent-encodes header values; `RawKeyHeader`
+    /// puts the key's own characters back.
+    @Test func aKeyWithSlashesPlusesAndEqualsArrivesAsTyped() async throws {
+        let stub = DiscoverStub()
+        let typed = "fake/key+not=real%2F0000"
+        _ = try await stubbedDiscoverAPI(stub).discover(key: APIKey(typed: typed)!, provider: .anthropic, interests: ["x"], timezone: nil)
+        #expect(stub.requests.first.flatMap(llmKeyHeader) == typed)
     }
 
     @Test func noTimeZoneIsLeftOut() async throws {
@@ -78,23 +101,18 @@ import Testing
         #expect(object["timezone"] == nil)
     }
 
-    /// Each status, and for 403, 429 and 503 each code, maps to its own
-    /// failure. A body the generated client cannot read is `unavailable`
-    /// ("try later"), never a lapse.
+    /// Each status maps to its own failure; 401 is the provider refusing the
+    /// key, never a session problem.
     @Test(arguments: [
         (400, "invalid_request", SeasignAPI.DiscoverFailure.invalidRequest),
-        (401, "unauthorized", .sessionEnded),
-        (403, "subscription_required", .subscriptionRequired),
-        (403, "ai_plan_required", .aiPlanRequired),
-        // A code the generated client does not know fails to decode.
-        (403, "something_new", .unavailable),
+        (401, "invalid_key", .invalidKey),
+        (402, "quota_exceeded", .quotaExceeded),
         (500, "internal_error", .internalError),
         (502, "provider_error", .providerError),
-        (503, "auth_unavailable", .serviceUnavailable),
-        (503, "entitlement_unavailable", .serviceUnavailable),
-        (503, "search_unavailable", .serviceUnavailable),
         (504, "timeout", .timeout),
-        (402, "quota_exceeded", .unavailable),
+        // Statuses the API no longer sends.
+        (403, "subscription_required", .unavailable),
+        (503, "search_unavailable", .unavailable),
         // A redirect is never followed (see RedirectTests); if one comes
         // back it is a failure like any status the API does not send.
         (307, "internal_error", .unavailable),
@@ -102,44 +120,30 @@ import Testing
     ])
     func eachErrorStatusMapsToItsFailure(status: Int, code: String, expected: SeasignAPI.DiscoverFailure) async {
         let stub = DiscoverStub()
-        // The server's message holds the token, as a misbehaving server might.
-        stub.answer(.init(code: status), #"{"error":"\#(code)","message":"bad \#(fakeSession)"}"#)
+        // The server's message holds the key, as a misbehaving server might.
+        stub.answer(.init(code: status), #"{"error":"\#(code)","message":"bad \#(fakeKey)"}"#)
         do {
             _ = try await discover(stubbedDiscoverAPI(stub))
             Issue.record("expected a failure")
         } catch {
             #expect(error as? SeasignAPI.DiscoverFailure == expected)
-            #expect(!String(describing: error).contains(fakeSession))
-            #expect(!String(reflecting: error).contains(fakeSession))
-            #expect(!error.localizedDescription.contains(fakeSession))
+            #expect(!String(describing: error).contains(fakeKey))
+            #expect(!String(reflecting: error).contains(fakeKey))
+            #expect(!error.localizedDescription.contains(fakeKey))
         }
     }
 
-    @Test(arguments: [#"{"nope":true}"#, "not json"])
-    func anUnreadable403Or503BodyFailsSoft(body: String) async {
-        let stub = DiscoverStub()
-        stub.answer(.init(code: 403), body)
-        await #expect(throws: SeasignAPI.DiscoverFailure.unavailable) { try await discover(stubbedDiscoverAPI(stub)) }
-        stub.answer(.init(code: 503), body)
-        await #expect(throws: SeasignAPI.DiscoverFailure.unavailable) { try await discover(stubbedDiscoverAPI(stub)) }
-    }
-
-    /// 429 is told apart by the body's code: `daily_limit_reached` carries the
-    /// seconds to the next UTC day (up to a day), `rate_limited` the network
-    /// limit's delay (1...3600 seconds).
+    /// 429 is told apart by `Retry-After` alone: ours always sends one (the
+    /// delay kept in 1...3600 seconds), the provider's limit never does.
     @Test(arguments: [
-        ("rate_limited", "60", SeasignAPI.DiscoverFailure.limitedByServer(retryAfter: 60)),
-        ("rate_limited", " 120 ", .limitedByServer(retryAfter: 120)),
-        ("rate_limited", "0", .limitedByServer(retryAfter: 1)),
-        ("rate_limited", "99999", .limitedByServer(retryAfter: 3600)),
-        ("daily_limit_reached", "3300", .dailyLimitReached(retryAfter: 3300)),
-        ("daily_limit_reached", "86400", .dailyLimitReached(retryAfter: 86_400)),
-        ("daily_limit_reached", "999999", .dailyLimitReached(retryAfter: 90_000)),
-        ("daily_limit_reached", "0", .dailyLimitReached(retryAfter: 1)),
-    ] as [(String, String, SeasignAPI.DiscoverFailure)])
-    func a429IsReadByItsCode(code: String, header: String, expected: SeasignAPI.DiscoverFailure) async {
+        ("60", SeasignAPI.DiscoverFailure.limitedByServer(retryAfter: 60)),
+        (" 120 ", .limitedByServer(retryAfter: 120)),
+        ("0", .limitedByServer(retryAfter: 1)),
+        ("99999", .limitedByServer(retryAfter: 3600)),
+    ] as [(String, SeasignAPI.DiscoverFailure)])
+    func a429WithRetryAfterIsOurLimit(header: String, expected: SeasignAPI.DiscoverFailure) async {
         let stub = DiscoverStub()
-        stub.answer(.init(code: 429), #"{"error":"\#(code)","message":"limited \#(fakeSession)"}"#, retryAfter: header)
+        stub.answer(.init(code: 429), #"{"error":"rate_limited","message":"limited \#(fakeKey)"}"#, retryAfter: header)
         do {
             _ = try await discover(stubbedDiscoverAPI(stub))
             Issue.record("expected a failure")
@@ -147,28 +151,18 @@ import Testing
             #expect(error as? SeasignAPI.DiscoverFailure == expected)
             var dumped = ""
             dump(error, to: &dumped)
-            #expect(!dumped.contains(fakeSession))
-            #expect(!String(reflecting: error).contains(fakeSession))
+            #expect(!dumped.contains(fakeKey))
+            #expect(!String(reflecting: error).contains(fakeKey))
         }
     }
 
-    /// A 429 whose `Retry-After` the generated client cannot read (missing
-    /// or not a number; the spec requires one) is the network limit with the
-    /// fallback delay.
     @Test(arguments: [nil, "soon", "Wed, 21 Oct 2026 07:28:00 GMT"] as [String?])
-    func a429WithoutAReadableRetryAfterIsTheNetworkLimit(header: String?) async {
+    func a429WithoutAReadableRetryAfterIsTheProvidersLimit(header: String?) async {
         let stub = DiscoverStub()
         stub.answer(.init(code: 429), discoverErrorJSON("rate_limited"), retryAfter: header)
-        await #expect(throws: SeasignAPI.DiscoverFailure.limitedByServer(retryAfter: ServerRateLimit.fallbackDelay)) {
+        await #expect(throws: SeasignAPI.DiscoverFailure.rateLimited) {
             try await discover(stubbedDiscoverAPI(stub))
         }
-    }
-
-    @Test func theDailyDelayDefaultsToTheNextUTCMidnight() {
-        let now = instant("2026-11-15T23:05:00Z")
-        #expect(ServerRateLimit.dailyDelay(nil, now: now) == 55 * 60)
-        #expect(SearchDay.nextUTCDay(after: now) == instant("2026-11-16T00:00:00Z"))
-        #expect(SearchDay.nextUTCDay(after: instant("2026-11-16T00:00:00Z")) == instant("2026-11-17T00:00:00Z"))
     }
 
     /// A time zone the API might not know is left out rather than sent: the
@@ -191,17 +185,14 @@ import Testing
         #expect(object["timezone"] as? String == "UTC")
     }
 
-    // MARK: https only for the session (Release builds)
+    // MARK: https only for the key (Release builds)
 
     /// With the Release rule on, a server that is not https never receives
-    /// the session token: nothing reaches the transport at all.
+    /// the key: nothing reaches the transport at all.
     @Test(arguments: ["http://example.test", "HTTP://example.test", "ftp://example.test", "example.test"])
     func withTheHTTPSRuleOnAPlainServerGetsNothing(server: String) async throws {
         let stub = DiscoverStub()
-        let api = SeasignAPI(
-            serverURL: try #require(URL(string: server)), transport: stub, keyNeedsHTTPS: true,
-            session: InMemorySessionTokenStore(.sample)
-        )
+        let api = SeasignAPI(serverURL: try #require(URL(string: server)), transport: stub, keyNeedsHTTPS: true)
         await #expect(throws: SeasignAPI.DiscoverFailure.unavailable) { try await discover(api) }
         #expect(stub.count == 0)
     }
@@ -209,22 +200,16 @@ import Testing
     @Test(arguments: ["https://example.test", "HTTPS://example.test"])
     func withTheHTTPSRuleOnAnHTTPSServerIsCalled(server: String) async throws {
         let stub = DiscoverStub()
-        let api = SeasignAPI(
-            serverURL: try #require(URL(string: server)), transport: stub, keyNeedsHTTPS: true,
-            session: InMemorySessionTokenStore(.sample)
-        )
+        let api = SeasignAPI(serverURL: try #require(URL(string: server)), transport: stub, keyNeedsHTTPS: true)
         _ = try await discover(api)
         #expect(stub.count == 1)
-        #expect(stub.requests.first.flatMap(authorization) == "Bearer " + fakeSession)
+        #expect(stub.requests.first.flatMap(llmKeyHeader) == fakeKey)
     }
 
     /// Debug builds talk to `wrangler dev` over plain http.
     @Test func withTheHTTPSRuleOffAPlainServerIsCalled() async throws {
         let stub = DiscoverStub()
-        let api = SeasignAPI(
-            serverURL: URL(string: "http://localhost:8787")!, transport: stub, keyNeedsHTTPS: false,
-            session: InMemorySessionTokenStore(.sample)
-        )
+        let api = SeasignAPI(serverURL: URL(string: "http://localhost:8787")!, transport: stub, keyNeedsHTTPS: false)
         _ = try await discover(api)
         #expect(stub.count == 1)
     }
@@ -251,7 +236,15 @@ import Testing
 
     @Test func anUnreadableAnswerIsUnavailable() async {
         let stub = DiscoverStub()
-        stub.answer(.ok, #"{"items":[{"title":1}],"kept":false}"#)
+        stub.answer(.ok, #"{"items":[{"title":1}],"provider":"anthropic"}"#)
+        await #expect(throws: SeasignAPI.DiscoverFailure.unavailable) { try await discover(stubbedDiscoverAPI(stub)) }
+    }
+
+    /// The answer of the builds of 2026-11-27 (`kept`, no `provider`) is no
+    /// longer the API's: it fails to decode, softly.
+    @Test func theOldAnswerShapeIsUnavailable() async {
+        let stub = DiscoverStub()
+        stub.answer(.ok, #"{"items":[],"searchedAt":"2026-11-15T23:00:00Z","kept":false}"#)
         await #expect(throws: SeasignAPI.DiscoverFailure.unavailable) { try await discover(stubbedDiscoverAPI(stub)) }
     }
 
@@ -259,7 +252,7 @@ import Testing
     /// describes the request, header included. None of it may come through.
     @Test func aTransportErrorCarriesNothingOfTheRequest() async {
         let stub = DiscoverStub()
-        stub.fail(with: EchoingError(text: "authorization: Bearer " + fakeSession))
+        stub.fail(with: EchoingError(text: "x-llm-key: " + fakeKey))
         do {
             _ = try await discover(stubbedDiscoverAPI(stub))
             Issue.record("expected a failure")
@@ -267,16 +260,29 @@ import Testing
             #expect(error as? SeasignAPI.DiscoverFailure == .unavailable)
             var dumped = ""
             dump(error, to: &dumped)
-            #expect(!dumped.contains(fakeSession))
-            #expect(!String(reflecting: error).contains(fakeSession))
+            #expect(!dumped.contains(fakeKey))
+            #expect(!String(reflecting: error).contains(fakeKey))
         }
+    }
+
+    /// No other route ever carries `X-LLM-Key`.
+    @Test func noOtherRouteCarriesTheKey() async throws {
+        let stub = DiscoverStub()
+        stub.answer(.ok, #"{"ok":true}"#)
+        let api = stubbedDiscoverAPI(stub)
+        _ = try? await api.health()
+        _ = await api.pullSettings()
+        for recorded in stub.requests {
+            #expect(llmKeyHeader(recorded) == nil)
+        }
+        #expect(stub.count == 2)
     }
 }
 
 /// `SessionBearer`, the middleware that adds the session token: only to the
-/// operations that need a session, never without a token (THE HARD RULE's
-/// signed-out case, at the last step before the transport), and never over
-/// plain http while the https rule is on.
+/// operations that need a session (discover is not one since task 258),
+/// never without a token, and never over plain http while the https rule
+/// is on.
 @Suite struct SessionBearerTests {
     /// Records whether the next step was reached and with which request.
     private final class Next: @unchecked Sendable {
@@ -294,15 +300,15 @@ import Testing
         _ bearer: SessionBearer,
         operation: String,
         base: String = "https://example.test",
-        request: HTTPRequest = HTTPRequest(method: .post, scheme: "https", authority: "example.test", path: "/v1/discover")
+        request: HTTPRequest = HTTPRequest(method: .get, scheme: "https", authority: "example.test", path: "/v1/sync/settings")
     ) async throws -> Next {
         let next = Next()
         _ = try await bearer.intercept(request, body: nil, baseURL: URL(string: base)!, operationID: operation, next: { try await next.call($0, $1, $2) })
         return next
     }
 
-    @Test func theTokenIsAddedToADiscoverRequest() async throws {
-        let next = try await run(SessionBearer(store: InMemorySessionTokenStore(.sample), needsHTTPS: true), operation: "postDiscover")
+    @Test func theTokenIsAddedToASyncRequest() async throws {
+        let next = try await run(SessionBearer(store: InMemorySessionTokenStore(.sample), needsHTTPS: true), operation: "getSyncSettings")
         #expect(next.requests.count == 1)
         #expect(next.requests.first?.headerFields[.authorization] == "Bearer " + fakeSession)
     }
@@ -317,20 +323,21 @@ import Testing
             let next = Next()
             await #expect(throws: SessionBearer.SessionMissing.self) {
                 _ = try await SessionBearer(store: store, needsHTTPS: false).intercept(
-                    HTTPRequest(method: .post, scheme: "https", authority: "example.test", path: "/v1/discover"),
-                    body: nil, baseURL: URL(string: "https://example.test")!, operationID: "postDiscover", next: { try await next.call($0, $1, $2) }
+                    HTTPRequest(method: .get, scheme: "https", authority: "example.test", path: "/v1/sync/settings"),
+                    body: nil, baseURL: URL(string: "https://example.test")!, operationID: "getSyncSettings", next: { try await next.call($0, $1, $2) }
                 )
             }
             #expect(next.requests.isEmpty)
         }
     }
 
-    /// Routes that need no session never carry the token, and an
-    /// `Authorization` header from anywhere else is never passed on.
+    /// Routes that need no session never carry the token, discover among
+    /// them, and an `Authorization` header from anywhere else is never
+    /// passed on.
     @Test func otherRoutesNeverCarryTheToken() async throws {
         var request = HTTPRequest(method: .get, scheme: "https", authority: "example.test", path: "/v1/sky?zip=10001")
         request.headerFields[.authorization] = "Bearer not-ours"
-        for operation in ["getSky", "postFeed", "postCalendarEvents", "getGoogleCalendars", "getHealth"] {
+        for operation in ["postDiscover", "getSky", "postFeed", "postCalendarEvents", "getGoogleCalendars", "getHealth"] {
             let next = try await run(
                 SessionBearer(store: InMemorySessionTokenStore(.sample), needsHTTPS: false),
                 operation: operation, request: request
@@ -340,7 +347,8 @@ import Testing
         }
     }
 
-    /// Every operation the spec marks with `bearerAuth` is in the list.
+    /// Every operation the spec marks with `bearerAuth` is in the list, and
+    /// nothing else: not discover, not the removed subscription link.
     @Test func theListMatchesTheSpecsBearerOperations() throws {
         let spec = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -357,7 +365,8 @@ import Testing
                 bearer.insert(id)
             }
         }
-        #expect(bearer.contains("postDiscover"))
+        #expect(!bearer.contains("postDiscover"))
+        #expect(!SessionBearer.operations.contains("postSubscriptionLink"))
         #expect(bearer == SessionBearer.operations)
     }
 
@@ -365,8 +374,8 @@ import Testing
         let next = Next()
         await #expect(throws: SessionBearer.SessionMissing.self) {
             _ = try await SessionBearer(store: InMemorySessionTokenStore(.sample), needsHTTPS: true).intercept(
-                HTTPRequest(method: .post, scheme: "http", authority: "example.test", path: "/v1/discover"),
-                body: nil, baseURL: URL(string: "http://example.test")!, operationID: "postDiscover", next: { try await next.call($0, $1, $2) }
+                HTTPRequest(method: .get, scheme: "http", authority: "example.test", path: "/v1/sync/settings"),
+                body: nil, baseURL: URL(string: "http://example.test")!, operationID: "getSyncSettings", next: { try await next.call($0, $1, $2) }
             )
         }
         #expect(next.requests.isEmpty)
