@@ -919,23 +919,27 @@
             "items": {
               "$ref": "#/components/schemas/DiscoverItem"
             },
-            "description": "Recent publications found by Claude's web search, at most 20, each link once. Only pages the search results or citations include are returned; may be empty"
+            "description": "Recent publications found by the provider's web search, at most 20, each link once. Only pages the provider's own search results or citations include are returned; may be empty"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "anthropic",
+              "openai"
+            ],
+            "description": "The provider that was asked"
           },
           "searchedAt": {
             "type": "string",
             "format": "date-time",
             "description": "When the search was answered, UTC, second precision",
             "example": "2026-11-15T14:00:00Z"
-          },
-          "kept": {
-            "type": "boolean",
-            "description": "True when this is the account's search of the day answered again: one search per account per UTC day, and later requests the same day get its result with no new search. False for a new search"
           }
         },
         "required": [
           "items",
-          "searchedAt",
-          "kept"
+          "provider",
+          "searchedAt"
         ]
       },
       "DiscoverItem": {
@@ -948,7 +952,7 @@
           },
           "link": {
             "type": "string",
-            "description": "The page's address as the web search returned it: an absolute https URL",
+            "description": "The page's address as the provider's search returned it: an absolute https URL",
             "example": "https://news.example.com/science/new-telescope-first-light/"
           },
           "source": {
@@ -992,23 +996,18 @@
             "type": "string",
             "enum": [
               "invalid_request",
-              "unauthorized",
-              "subscription_required",
-              "ai_plan_required",
+              "invalid_key",
               "rate_limited",
-              "daily_limit_reached",
-              "internal_error",
+              "quota_exceeded",
               "provider_error",
-              "auth_unavailable",
-              "entitlement_unavailable",
-              "search_unavailable",
-              "timeout"
+              "timeout",
+              "internal_error"
             ],
             "description": "Machine-readable reason"
           },
           "message": {
             "type": "string",
-            "description": "Fixed human-readable text for the code; never Anthropic's own words"
+            "description": "Fixed human-readable text for the code; never the provider's own words"
           }
         },
         "required": [
@@ -1019,6 +1018,14 @@
       "DiscoverRequest": {
         "type": "object",
         "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "anthropic",
+              "openai"
+            ],
+            "description": "Whose API the key is for: anthropic or openai"
+          },
           "interests": {
             "type": "array",
             "items": {
@@ -1035,11 +1042,12 @@
           },
           "timezone": {
             "type": "string",
-            "description": "IANA time zone name of the device (`UTC`, or Area/Location such as America/Chicago); sets what \"today\" is in the search. Offsets such as +05:00 and abbreviations such as CST are refused. Defaults to UTC. The daily limit counts UTC days whatever this says",
+            "description": "IANA time zone name of the device (`UTC`, or Area/Location such as America/Chicago); sets what \"today\" is in the search. Offsets such as +05:00 and abbreviations such as CST are refused. Defaults to UTC",
             "example": "America/Chicago"
           }
         },
         "required": [
+          "provider",
           "interests"
         ]
       },
@@ -1471,110 +1479,6 @@
         ],
         "additionalProperties": false
       },
-      "SubscriptionLink": {
-        "type": "object",
-        "properties": {
-          "linked": {
-            "type": "boolean",
-            "description": "Always true: the subscription belongs to this account"
-          },
-          "active": {
-            "type": "boolean",
-            "description": "Whether this subscription is active now by the server's rule: Apple's status is active, it is not revoked and it has not expired. Grace period and billing retry are not active"
-          },
-          "tier": {
-            "type": "string",
-            "enum": [
-              "base",
-              "ai"
-            ],
-            "description": "The tier of the subscription's current product: base (no AI search) or ai. AI search needs active and ai"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "active",
-              "expired",
-              "billing_retry",
-              "grace_period",
-              "revoked"
-            ],
-            "description": "Apple's status in the server's words: active, expired, billing_retry, grace_period or revoked"
-          },
-          "expiresAt": {
-            "type": "integer",
-            "nullable": true,
-            "description": "When the current period ends, Unix milliseconds, as Apple gives it; null when Apple gave none",
-            "example": 1767225600000
-          },
-          "environment": {
-            "type": "string",
-            "enum": [
-              "Sandbox",
-              "Production"
-            ],
-            "description": "Apple's environment of the subscription: Production, or Sandbox (TestFlight, App Review, sandbox testers), which counts the same"
-          }
-        },
-        "required": [
-          "linked",
-          "active",
-          "tier",
-          "state",
-          "expiresAt",
-          "environment"
-        ],
-        "description": "The subscription as the server has recorded it for this account, after asking Apple"
-      },
-      "SubscriptionError": {
-        "type": "object",
-        "properties": {
-          "error": {
-            "type": "string",
-            "enum": [
-              "invalid_request",
-              "unauthorized",
-              "already_linked",
-              "not_linkable",
-              "rate_limited",
-              "internal_error",
-              "auth_unavailable",
-              "verification_unavailable"
-            ],
-            "description": "Machine-readable reason"
-          },
-          "message": {
-            "type": "string",
-            "description": "Fixed human-readable text for the code"
-          }
-        },
-        "required": [
-          "error",
-          "message"
-        ]
-      },
-      "SubscriptionLinkRequest": {
-        "type": "object",
-        "properties": {
-          "transactionId": {
-            "type": "string",
-            "pattern": "^[0-9]{1,32}$",
-            "description": "The ID of the phone's current verified subscription transaction (StoreKit `Transaction.id`, or its `originalID`): 1 to 32 decimal digits",
-            "example": "2000000123456789"
-          },
-          "appAccountToken": {
-            "type": "string",
-            "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$",
-            "description": "The purchase token: the UUID the app passed as the purchase's appAccountToken, read back from the same transaction. Compared with Apple's copy without regard to case",
-            "example": "7d3c1f0a-2b4e-4c6d-8e9f-0a1b2c3d4e5f"
-          }
-        },
-        "required": [
-          "transactionId",
-          "appAccountToken"
-        ],
-        "additionalProperties": false
-      },
       "SyncCalendarLinkPage": {
         "type": "object",
         "properties": {
@@ -1665,11 +1569,9 @@
             "enum": [
               "invalid_request",
               "unauthorized",
-              "subscription_required",
               "rate_limited",
               "internal_error",
               "auth_unavailable",
-              "entitlement_unavailable",
               "sync_unavailable"
             ],
             "description": "Machine-readable reason"
@@ -2789,16 +2691,11 @@
           "appleAccessRevoked": {
             "type": "boolean",
             "description": "True when Apple confirmed that the app's Sign in with Apple access was revoked. False when no authorization code was sent, the server cannot revoke, or Apple refused or failed: then show the person how to remove Seasign under Settings > Apple Account > Sign in with Apple"
-          },
-          "subscriptionMayRenew": {
-            "type": "boolean",
-            "description": "True when the account held an App Store subscription that may still renew. Deleting the account does not cancel it: tell the person to cancel it in the App Store's Manage Subscriptions"
           }
         },
         "required": [
           "deleted",
-          "appleAccessRevoked",
-          "subscriptionMayRenew"
+          "appleAccessRevoked"
         ]
       },
       "AccountError": {
@@ -3273,11 +3170,22 @@
     "/v1/discover": {
       "post": {
         "operationId": "postDiscover",
-        "summary": "Recent publications on the user's interests, found by Claude with web search (AI plan only, one search a day)",
-        "description": "Needs a session (`Authorization: Bearer <token>` from sign-in) and an active subscription of the AI plan, which the server checks with Apple at least hourly. One search per account per UTC day: a later request the same day answers that search's result again, marked `kept`, whatever interests it sends",
-        "security": [
+        "summary": "Recent publications on the person's interests, found by their own AI provider on their own key",
+        "description": "Needs no account. The person's own Anthropic or OpenAI key is sent in X-LLM-Key and used for one call to that provider; Seasign holds no AI key and never makes an AI call without one from the request. Nothing is stored",
+        "parameters": [
           {
-            "bearerAuth": []
+            "schema": {
+              "type": "string",
+              "minLength": 16,
+              "maxLength": 512,
+              "pattern": "^[\\x21-\\x7e]+$",
+              "description": "The person's own API key for the chosen provider, from the phone's Keychain. Used for this one call and never stored, logged or echoed. 16 to 512 printable ASCII characters, no spaces. Required: without it nothing is sent anywhere",
+              "example": "example-key-not-real-0000"
+            },
+            "required": true,
+            "description": "The person's own API key for the chosen provider, from the phone's Keychain. Used for this one call and never stored, logged or echoed. 16 to 512 printable ASCII characters, no spaces. Required: without it nothing is sent anywhere",
+            "name": "x-llm-key",
+            "in": "header"
           }
         ],
         "requestBody": {
@@ -3292,7 +3200,7 @@
         },
         "responses": {
           "200": {
-            "description": "What the search found, new or kept from earlier today",
+            "description": "What the search found",
             "content": {
               "application/json": {
                 "schema": {
@@ -3302,7 +3210,7 @@
             }
           },
           "400": {
-            "description": "invalid_request: a body that is not JSON or not sent as application/json, no interests or more than 20, an interest empty or over 80 characters, or a time zone that is not a known IANA name",
+            "description": "invalid_request: no X-LLM-Key header or one of the wrong shape, a body that is not JSON or not sent as application/json, a provider other than anthropic or openai, no interests or more than 20, an interest empty or over 80 characters, or a time zone that is not a known IANA name. Nothing was sent to any provider",
             "content": {
               "application/json": {
                 "schema": {
@@ -3312,7 +3220,7 @@
             }
           },
           "401": {
-            "description": "unauthorized: no session, or one that has ended; sign in again",
+            "description": "invalid_key: the provider did not accept the key (not a Seasign sign-in problem)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3321,8 +3229,8 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). ai_plan_required: the subscription is active but is the plan without AI search",
+          "402": {
+            "description": "quota_exceeded: the key's account has no credit or quota left with the provider; retrying will not help until it is topped up",
             "content": {
               "application/json": {
                 "schema": {
@@ -3332,11 +3240,11 @@
             }
           },
           "429": {
-            "description": "rate_limited: too many requests from this network (Retry-After gives the seconds to wait). daily_limit_reached: this account's search of the day has already been used (it is still running, or it failed) and there is no result kept to answer with (Retry-After gives the seconds to the next UTC day)",
+            "description": "rate_limited: too many requests from this network (Retry-After gives the seconds to wait), or the provider is limiting requests for this key (no Retry-After); try again later. The body is the same either way",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before asking again",
-                "required": true,
+                "required": false,
                 "schema": {
                   "type": "integer",
                   "example": 60
@@ -3352,7 +3260,7 @@
             }
           },
           "500": {
-            "description": "internal_error: something went wrong in the API; once the search had started, it counts as the day's search",
+            "description": "internal_error: something went wrong in the API",
             "content": {
               "application/json": {
                 "schema": {
@@ -3362,17 +3270,7 @@
             }
           },
           "502": {
-            "description": "provider_error: the search could not be completed (Anthropic failed, refused or answered in a way that could not be read); it counts as the day's search, so the next one is on the next UTC day",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DiscoverError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be read. entitlement_unavailable: the subscription could not be checked (Apple unreachable or not confirming it, the server's App Store keys missing, or a storage error); not a lapse. search_unavailable: AI search is not set up on this server, or the day's search could not be recorded. Nothing was sent to Anthropic. Try again later",
+            "description": "provider_error: the provider failed, refused or answered in a way that could not be read",
             "content": {
               "application/json": {
                 "schema": {
@@ -3382,7 +3280,7 @@
             }
           },
           "504": {
-            "description": "timeout: the search took more than 25 seconds; it counts as the day's search",
+            "description": "timeout: the provider took more than 25 seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -3907,125 +3805,11 @@
         }
       }
     },
-    "/v1/subscription/link": {
-      "post": {
-        "operationId": "postSubscriptionLink",
-        "summary": "Link the phone's App Store subscription to the signed-in account, after asking Apple for its state",
-        "description": "Needs a session: `Authorization: Bearer <token>` from sign-in. The server asks Apple (production first, then the sandbox) and records Apple's answer. Safe to call again: a repeat brings the record up to date with Apple (a renewal, an upgrade, a lapse). Grants nothing by itself; paid routes check the record",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SubscriptionLinkRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Linked (or already linked to this account), with the state Apple gave",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionLink"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "invalid_request: a body that is not JSON or not sent as application/json, a field of the wrong shape, or a field not listed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionError"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "unauthorized: no session, or one that has ended; sign in again",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "already_linked: this App Store subscription belongs to another account. It is never moved; nothing changed",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionError"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "not_linkable: Apple knows no such transaction in either environment, or the subscription has no purchase token or a different one, belongs to another app, or is not one of this app's two products. Nothing was written",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionError"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "rate_limited: too many requests from this network, or from this account",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds to wait before asking again",
-                "required": true,
-                "schema": {
-                  "type": "integer",
-                  "example": 60
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionError"
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "internal_error: something went wrong in the API",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionError"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked; try again. verification_unavailable: the subscription could not be checked with Apple now (Apple unreachable or failing, the server's App Store keys missing, or a storage error); nothing was written. Try again later; do not treat this as a lapse",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SubscriptionError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/sync/calendar-links": {
       "get": {
         "operationId": "getSyncCalendarLinks",
-        "summary": "Pull CalendarLink rows changed since a cursor (subscribers only)",
-        "description": "Pasted calendar links (Google Calendar connections are not synced). At most 10 per account. The id is any UUID. The link is a credential: stored encrypted, sent only in these bodies. Needs a session and an active subscription of either plan. Page with cursor until more is false. Needs the server's calendar-link key: without it, 503 sync_unavailable.",
+        "summary": "Pull CalendarLink rows changed since a cursor",
+        "description": "Pasted calendar links (Google Calendar connections are not synced). At most 10 per account. The id is any UUID. The link is a credential: stored encrypted, sent only in these bodies. Needs a session. Page with cursor until more is false. Needs the server's calendar-link key: without it, 503 sync_unavailable.",
         "security": [
           {
             "bearerAuth": []
@@ -4087,16 +3871,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4128,7 +3902,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written, or calendar links cannot be encrypted or read on this server now. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written, or calendar links cannot be encrypted or read on this server now. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4141,8 +3915,8 @@
       },
       "post": {
         "operationId": "postSyncCalendarLinks",
-        "summary": "Push CalendarLink changes (subscribers only)",
-        "description": "Pasted calendar links (Google Calendar connections are not synced). At most 10 per account. The id is any UUID. The link is a credential: stored encrypted, sent only in these bodies. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is. Needs the server's calendar-link key: without it, 503 sync_unavailable.",
+        "summary": "Push CalendarLink changes",
+        "description": "Pasted calendar links (Google Calendar connections are not synced). At most 10 per account. The id is any UUID. The link is a credential: stored encrypted, sent only in these bodies. Needs a session. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is. Needs the server's calendar-link key: without it, 503 sync_unavailable.",
         "security": [
           {
             "bearerAuth": []
@@ -4189,16 +3963,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4230,7 +3994,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written, or calendar links cannot be encrypted or read on this server now. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written, or calendar links cannot be encrypted or read on this server now. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4245,8 +4009,8 @@
     "/v1/sync/sites": {
       "get": {
         "operationId": "getSyncSites",
-        "summary": "Pull Site rows changed since a cursor (subscribers only)",
-        "description": "Followed sites. At most 50 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of url in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one page followed on two phones is one row (the three starter sites included). Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "summary": "Pull Site rows changed since a cursor",
+        "description": "Followed sites. At most 50 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of url in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one page followed on two phones is one row (the three starter sites included). Needs a session. Page with cursor until more is false.",
         "security": [
           {
             "bearerAuth": []
@@ -4308,16 +4072,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4349,7 +4103,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4362,8 +4116,8 @@
       },
       "post": {
         "operationId": "postSyncSites",
-        "summary": "Push Site changes (subscribers only)",
-        "description": "Followed sites. At most 50 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of url in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one page followed on two phones is one row (the three starter sites included). Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "summary": "Push Site changes",
+        "description": "Followed sites. At most 50 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of url in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one page followed on two phones is one row (the three starter sites included). Needs a session. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
         "security": [
           {
             "bearerAuth": []
@@ -4410,16 +4164,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4451,7 +4195,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4466,8 +4210,8 @@
     "/v1/sync/saved-items": {
       "get": {
         "operationId": "getSyncSavedItems",
-        "summary": "Pull SavedItem rows changed since a cursor (subscribers only)",
-        "description": "Saved articles with the person's notes. At most 1000 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of link in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one article saved on two phones is one row. Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "summary": "Pull SavedItem rows changed since a cursor",
+        "description": "Saved articles with the person's notes. At most 1000 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of link in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one article saved on two phones is one row. Needs a session. Page with cursor until more is false.",
         "security": [
           {
             "bearerAuth": []
@@ -4529,16 +4273,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4570,7 +4304,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4583,8 +4317,8 @@
       },
       "post": {
         "operationId": "postSyncSavedItems",
-        "summary": "Push SavedItem changes (subscribers only)",
-        "description": "Saved articles with the person's notes. At most 1000 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of link in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one article saved on two phones is one row. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "summary": "Push SavedItem changes",
+        "description": "Saved articles with the person's notes. At most 1000 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of link in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one article saved on two phones is one row. Needs a session. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
         "security": [
           {
             "bearerAuth": []
@@ -4631,16 +4365,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4672,7 +4396,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4687,8 +4411,8 @@
     "/v1/sync/list-items": {
       "get": {
         "operationId": "getSyncListItems",
-        "summary": "Pull ListItem rows changed since a cursor (subscribers only)",
-        "description": "Do and Get list lines. At most 500 per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 (\"Go outside\", do) and 91928e8f-224c-5416-8417-78246ee4e83f (\"Concert tickets\", get). Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "summary": "Pull ListItem rows changed since a cursor",
+        "description": "Do and Get list lines. At most 500 per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 (\"Go outside\", do) and 91928e8f-224c-5416-8417-78246ee4e83f (\"Concert tickets\", get). Needs a session. Page with cursor until more is false.",
         "security": [
           {
             "bearerAuth": []
@@ -4750,16 +4474,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4791,7 +4505,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4804,8 +4518,8 @@
       },
       "post": {
         "operationId": "postSyncListItems",
-        "summary": "Push ListItem changes (subscribers only)",
-        "description": "Do and Get list lines. At most 500 per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 (\"Go outside\", do) and 91928e8f-224c-5416-8417-78246ee4e83f (\"Concert tickets\", get). Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "summary": "Push ListItem changes",
+        "description": "Do and Get list lines. At most 500 per account. The id is any UUID; the two starter items use fixed ids: bf5c04cb-06dd-55d8-9ea4-8d5a5d696974 (\"Go outside\", do) and 91928e8f-224c-5416-8417-78246ee4e83f (\"Concert tickets\", get). Needs a session. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
         "security": [
           {
             "bearerAuth": []
@@ -4852,16 +4566,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -4893,7 +4597,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -4908,8 +4612,8 @@
     "/v1/sync/listen-links": {
       "get": {
         "operationId": "getSyncListenLinks",
-        "summary": "Pull ListenLink rows changed since a cursor (subscribers only)",
-        "description": "Listen links: YouTube channels, YouTube playlists and podcast feeds (task 249). At most 20 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of canonical in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one link added on two phones is one row. canonical must be the shape its kind reads, and opensIn is set only for a playlist. Needs a session and an active subscription of either plan. Page with cursor until more is false.",
+        "summary": "Pull ListenLink rows changed since a cursor",
+        "description": "Listen links: YouTube channels, YouTube playlists and podcast feeds (task 249). At most 20 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of canonical in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one link added on two phones is one row. canonical must be the shape its kind reads, and opensIn is set only for a playlist. Needs a session. Page with cursor until more is false.",
         "security": [
           {
             "bearerAuth": []
@@ -4971,16 +4675,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -5012,7 +4706,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -5025,8 +4719,8 @@
       },
       "post": {
         "operationId": "postSyncListenLinks",
-        "summary": "Push ListenLink changes (subscribers only)",
-        "description": "Listen links: YouTube channels, YouTube playlists and podcast feeds (task 249). At most 20 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of canonical in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one link added on two phones is one row. canonical must be the shape its kind reads, and opensIn is set only for a playlist. Needs a session and an active subscription of either plan. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
+        "summary": "Push ListenLink changes",
+        "description": "Listen links: YouTube channels, YouTube playlists and podcast feeds (task 249). At most 20 per account. The id must be the UUIDv5 (SHA-1, RFC 9562) of canonical in the namespace 30e52bf9-b327-4203-8d86-34699adc1d77, so one link added on two phones is one row. canonical must be the shape its kind reads, and opensIn is set only for a playlist. Needs a session. Each row is merged by its own updatedAt: the later change wins and a deletion wins a tie; a row the server already holds newer is reported stale and left as it is.",
         "security": [
           {
             "bearerAuth": []
@@ -5073,16 +4767,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -5114,7 +4798,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -5129,8 +4813,8 @@
     "/v1/sync/settings": {
       "get": {
         "operationId": "getSyncSettings",
-        "summary": "Pull the synced settings (subscribers only)",
-        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness, aiMode, aiInterests. Each is merged by its own updatedAt (the later change wins). aiMode and aiInterests are data only: syncing them never starts or permits an AI search. aiInterests is stored encrypted. Device-only settings (the voice, the confirmation that AI search shares interests, this phone's AI search state) are not synced. Needs a session and an active subscription of either plan. Always the whole set; no cursor",
+        "summary": "Pull the synced settings",
+        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness, aiMode, aiInterests. Each is merged by its own updatedAt (the later change wins). aiMode and aiInterests are data only: syncing them never starts or permits an AI search. aiInterests is stored encrypted. Device-only settings (the voice, the confirmation that AI search shares interests, this phone's AI search state) are not synced. Needs a session. Always the whole set; no cursor",
         "security": [
           {
             "bearerAuth": []
@@ -5157,16 +4841,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -5198,7 +4872,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written. A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -5211,8 +4885,8 @@
       },
       "post": {
         "operationId": "postSyncSettings",
-        "summary": "Push changed settings (subscribers only)",
-        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness, aiMode, aiInterests. Each is merged by its own updatedAt (the later change wins). aiMode and aiInterests are data only: syncing them never starts or permits an AI search. aiInterests is stored encrypted. Device-only settings (the voice, the confirmation that AI search shares interests, this phone's AI search state) are not synced. Needs a session and an active subscription of either plan",
+        "summary": "Push changed settings",
+        "description": "The settings that follow the person across phones: zip, hudHue, hudLightness, aiMode, aiInterests. Each is merged by its own updatedAt (the later change wins). aiMode and aiInterests are data only: syncing them never starts or permits an AI search. aiInterests is stored encrypted. Device-only settings (the voice, the confirmation that AI search shares interests, this phone's AI search state) are not synced. Needs a session",
         "security": [
           {
             "bearerAuth": []
@@ -5259,16 +4933,6 @@
               }
             }
           },
-          "403": {
-            "description": "subscription_required: the account has no active subscription (expired, billing retry, grace period, revoked, or none). Sync is paused; the server keeps the rows",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SyncError"
-                }
-              }
-            }
-          },
           "429": {
             "description": "rate_limited: too many requests from this network",
             "headers": {
@@ -5300,7 +4964,7 @@
             }
           },
           "503": {
-            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. entitlement_unavailable: the subscription could not be checked (a storage error, or Apple could not be asked about a subscription that looks lapsed); not a lapse. sync_unavailable: the sync store could not be read or written, or the interests cannot be encrypted on this server now (a push that carries aiInterests). A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
+            "description": "auth_unavailable: accounts are not set up on this server, or the session could not be checked. sync_unavailable: the sync store could not be read or written, or the interests cannot be encrypted on this server now (a push that carries aiInterests). A push is applied whole or not at all (one transaction), and sending it again is safe. Try again later",
             "content": {
               "application/json": {
                 "schema": {
@@ -5316,7 +4980,7 @@
       "delete": {
         "operationId": "deleteAccount",
         "summary": "Delete the signed-in account and everything stored with it",
-        "description": "Needs a session: `Authorization: Bearer <token>` from sign-in; no subscription is needed. Deletes the account, every session of it, its subscription records, synced data and AI search results, at once. The App Store subscription is not cancelled (see subscriptionMayRenew). After a 200 every request with this account's sessions is 401; a retry after a lost answer is therefore 401 too, which means the account is gone",
+        "description": "Needs a session: `Authorization: Bearer <token>` from sign-in. Deletes the account, every session of it and its synced data, at once. After a 200 every request with this account's sessions is 401; a retry after a lost answer is therefore 401 too, which means the account is gone",
         "security": [
           {
             "bearerAuth": []
