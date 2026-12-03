@@ -43,7 +43,7 @@ export const MAX_TEXT_RUN = 131_072;
 export const MAX_MARKUP = 60_000;
 export const MAX_ITEMS_SCANNED = 500;
 export const MAX_TITLE = 300;
-export const MAX_EXCERPT = 300;
+export const MAX_EXCERPT = 2000;
 export const MAX_SOURCE = 120;
 const MAX_LINK_LENGTH = 2048;
 /** Raw characters of one field that are looked at. */

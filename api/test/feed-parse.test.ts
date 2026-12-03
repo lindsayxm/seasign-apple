@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   FeedParseError,
   MAX_ATTRIBUTES,
+  MAX_EXCERPT,
   MAX_FEED_CHARS,
   MAX_ITEMS_SCANNED,
   MAX_MARKUP,
@@ -391,7 +392,8 @@ describe("parseFeed on hostile input", () => {
       FEED,
     );
     expect(feed.items[0]?.title.length).toBeLessThanOrEqual(300);
-    expect(feed.items[0]?.excerpt?.length).toBeLessThanOrEqual(300);
+    expect(feed.items[0]?.excerpt?.length).toBeLessThanOrEqual(MAX_EXCERPT);
+    expect(feed.items[0]?.excerpt?.length).toBeGreaterThan(MAX_EXCERPT - 50);
   });
 
   // The parser needs memory in proportion to the number of tags and
@@ -538,7 +540,7 @@ describe("parseFeed on hostile input", () => {
         const xml = inItem(`<![CDATA[${cdata}]]>`);
         expect(xml.length).toBeLessThanOrEqual(MAX_FEED_CHARS);
         expect(() => checkShape(xml)).not.toThrow();
-        expect(parseFeed(xml, FEED).items[0]?.excerpt).toBe(`${"\u20ac".repeat(299)}\u2026`);
+        expect(parseFeed(xml, FEED).items[0]?.excerpt).toBe(`${"\u20ac".repeat(MAX_EXCERPT - 1)}\u2026`);
       });
     });
 

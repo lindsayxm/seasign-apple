@@ -381,6 +381,40 @@ private enum Pages {
         #expect(entry.excerpt == nil)
     }
 
+    /// Task 264: up to 2000 characters of the site's summary are kept, in
+    /// the cache that Today and History read and in what the reading screen
+    /// opens; a longer one is cut at a character boundary and ends in "…".
+    @Test func anExcerptKeepsUpTo2000Characters() async throws {
+        let context = try inMemoryContext()
+        let wave = "\u{1F30A}"
+        let long = StubItem(
+            title: "A long summary", link: "https://news.example.com/science/long/",
+            published: "2026-11-15T20:00:00Z", excerpt: String(repeating: wave, count: 5000)
+        )
+        let full = StubItem(
+            title: "A full summary", link: "https://news.example.com/science/full/",
+            published: "2026-11-15T19:00:00Z", excerpt: String(repeating: "e", count: 2000)
+        )
+        stub.site(Pages.science, .items([long, full]))
+        let model = model(context)
+        try await model.add(address: Pages.science, category: "Sci")
+
+        #expect(SiteText.excerptLimit == 2000)
+        let cut = String(repeating: wave, count: 1999) + "…"
+        let history = HistoryList.visible(model.entries, now: clock.now, query: ArticleQuery())
+        let shown = try #require(history.first { $0.link == long.link })
+        #expect(shown.excerpt == cut)
+        #expect(shown.excerpt?.count == 2000)
+        #expect(ReadingItem(shown).excerpt == cut)
+        #expect(history.first { $0.link == full.link }?.excerpt == full.excerpt)
+        // As stored, so a later launch shows the same.
+        let store = FeedStore(context: context)
+        #expect(store.item(link: long.link)?.excerpt == cut)
+        #expect(store.item(link: full.link)?.excerpt == full.excerpt)
+        let relaunched = self.model(ModelContext(context.container))
+        #expect(relaunched.entries.first { $0.link == long.link }?.excerpt == cut)
+    }
+
     @Test func aStoredItemCanBeFoundByItsLink() async throws {
         let context = try inMemoryContext()
         _ = try await followed(context)

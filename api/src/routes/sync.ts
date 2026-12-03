@@ -249,7 +249,7 @@ const SAVED_FIELDS: FieldSpec[] = [
   field("source", "source", text(0, 240).openapi({ description: "Publication name, at most 240 UTF-16 units (the phone keeps 120 characters)" }), z.string().nullable()),
   field("published", "published", z.number().int().min(0).max(MAX_TIME).openapi({ description: "Publication time (or first seen), Unix ms" }), z.number().int().nullable()),
   field("dateSource", "date_source", z.enum(["published", "first_seen"]), nullableWord("published or first_seen")),
-  field("excerpt", "excerpt", text(0, 1200).nullable().openapi({ description: "At most 1200 UTF-16 units (the phone keeps 600 characters), or null" }), z.string().nullable(), false),
+  field("excerpt", "excerpt", text(0, 4000).nullable().openapi({ description: "At most 4000 UTF-16 units (the phone keeps 2000 characters), or null" }), z.string().nullable(), false),
   field("category", "category", text(0, 200).openapi({ description: "The category when saved, at most 200 UTF-16 units (the phone keeps a category of 24 characters, or for an AI-found article its interest of 80 code points)" }), z.string().nullable()),
   field("notes", "notes", text(0, 4000).openapi({ description: "The person's notes, at most 4000 UTF-16 units (the phone allows 2000 characters); tab and line breaks allowed" }), z.string().nullable()),
   field("savedAt", "saved_at", time().openapi({ description: "When it was saved, Unix ms" }), z.number().int().nullable()),

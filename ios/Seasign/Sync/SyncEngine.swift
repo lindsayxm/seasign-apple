@@ -191,8 +191,9 @@ final class SyncEngine {
     static let longestBackoff: TimeInterval = 30 * 60
     /// The most pages one pull may take before the phone stops and backs
     /// off (a server that keeps saying `more`). The longest real pull is
-    /// about 60 pages: 1000 saved articles at every field's cap, about 20 to
-    /// a 512 KiB page, and up to 1000 deletions, 100 to a page.
+    /// about 77 pages: 1000 saved articles at every field's cap (about
+    /// 34 KB each since task 264), about 15 to a 512 KiB page, and up to
+    /// 1000 deletions, 100 to a page.
     static let maxPagesPerPull = 100
     nonisolated static let maxPushRows = 100
     /// Below the server's 64 KB body cap, with room for the envelope.

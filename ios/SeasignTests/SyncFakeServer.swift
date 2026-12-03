@@ -321,7 +321,7 @@ final class SyncFakeServer: ClientTransport, CustomReflectable, @unchecked Senda
             Field(name: "source", kind: .text(min: 0, max: 240)),
             Field(name: "published", kind: .int(min: 0, max: latest)),
             Field(name: "dateSource", kind: .word(["published", "first_seen"])),
-            Field(name: "excerpt", kind: .text(min: 0, max: 1200), nullable: true, required: false),
+            Field(name: "excerpt", kind: .text(min: 0, max: 4000), nullable: true, required: false),
             Field(name: "category", kind: .text(min: 0, max: 200)),
             Field(name: "notes", kind: .text(min: 0, max: 4000)),
             Field(name: "savedAt", kind: .time),

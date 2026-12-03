@@ -585,7 +585,8 @@ private final class Gets: @unchecked Sendable {
     @Test func aRowHeldForItsExcerptBeforeTrimmingGoesUp() async throws {
         let conjunct = "\u{0915}\u{094D}\u{0937}"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
-        let longExcerpt = String(repeating: conjunct, count: 450)
+        // 1400 characters, 4200 UTF-16 units: over the excerpt cap (task 264).
+        let longExcerpt = String(repeating: conjunct, count: 1400)
         phone.saved.save(ReadingItem(link: "https://news.example.com/held-before", title: "T", source: "S", published: Date(timeIntervalSince1970: 1_795_000_000), dateSource: .published, excerpt: longExcerpt, category: "Sci"))
         let row = try #require(phone.savedItems().first)
         let mark = SyncMark(table: SyncTable.savedItems.rawValue, rowID: SyncIDs.wire(row.id))
@@ -608,7 +609,8 @@ private final class Gets: @unchecked Sendable {
         let conjunct = "\u{0915}\u{094D}\u{0937}"
         let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
         let longTitle = String(repeating: "t", count: 700)
-        let longExcerpt = String(repeating: conjunct, count: 450)
+        // 1400 characters, 4200 UTF-16 units: over the excerpt cap (task 264).
+        let longExcerpt = String(repeating: conjunct, count: 1400)
         phone.saved.save(ReadingItem(link: "https://news.example.com/long", title: "Short", source: "Example", published: Date(timeIntervalSince1970: 1_795_000_000), dateSource: .published, excerpt: longExcerpt, category: "Sci"))
         // Longer than the phone's own title limit (300 characters), as an
         // older build or another path may have stored it.

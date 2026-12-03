@@ -29,9 +29,9 @@ private func savedRow(_ link: String, notes: String, at time: Int, excerpt: Any 
 
 /// A Devanagari conjunct: one character, three UTF-16 units.
 private let conjunct = "\u{0915}\u{094D}\u{0937}"
-/// 450 characters, 1350 UTF-16 units: over the excerpt cap (1200 units),
-/// though the feed's clipping (600 characters) lets it through.
-private let longExcerpt = String(repeating: conjunct, count: 450)
+/// 1400 characters, 4200 UTF-16 units: over the excerpt cap (4000 units),
+/// though the feed's clipping (2000 characters) lets it through.
+private let longExcerpt = String(repeating: conjunct, count: 1400)
 /// 80 characters, 240 UTF-16 units: over the category cap (200 units). An
 /// AI-found article's category is its interest, up to 80 characters
 /// (`InterestList.maxLength`). Since task 241 item (c) an excerpt over its
@@ -62,7 +62,7 @@ private let longNote = "LONG " + String(repeating: conjunct, count: 1500)
     // MARK: 1. Notes are held only for the notes field itself
 
     @Test func theLongExcerptIsOverItsCap() {
-        #expect(longExcerpt.count == 450 && longExcerpt.utf16.count > SyncCaps.savedExcerpt)
+        #expect(longExcerpt.count == 1400 && longExcerpt.count <= SiteText.excerptLimit && longExcerpt.utf16.count > SyncCaps.savedExcerpt)
         #expect(longCategory.count == 80 && longCategory.utf16.count > SyncCaps.savedCategory)
         #expect(longNote.utf16.count > SyncCaps.savedNotes)
     }

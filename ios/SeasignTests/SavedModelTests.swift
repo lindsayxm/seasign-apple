@@ -105,6 +105,23 @@ private func article(
         #expect(entry.item.excerpt == nil)
     }
 
+    /// Task 264: a saved article keeps up to 2000 characters of its excerpt,
+    /// after a relaunch too; a longer one is cut at a character boundary.
+    @Test func aSavedExcerptKeepsUpTo2000Characters() throws {
+        let context = try inMemoryContext()
+        let model = model(context)
+        let full = String(repeating: "e", count: 2000)
+        let conjunct = "\u{0915}\u{094D}\u{0937}"
+        model.save(article("Full", excerpt: full))
+        model.save(article("Long", excerpt: String(repeating: conjunct, count: 5000)))
+        let cut = String(repeating: conjunct, count: 1999) + "…"
+        #expect(model.entry(link: "https://news.example.com/full")?.item.excerpt == full)
+        #expect(model.entry(link: "https://news.example.com/long")?.item.excerpt == cut)
+        let relaunched = SavedModel(context: ModelContext(context.container))
+        #expect(relaunched.entry(link: "https://news.example.com/full")?.item.excerpt == full)
+        #expect(relaunched.entry(link: "https://news.example.com/long")?.item.excerpt?.count == 2000)
+    }
+
     @Test func aFailedSaveStoresNothingAndSaysSo() throws {
         let context = try inMemoryContext()
         let model = model(context)

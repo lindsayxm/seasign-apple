@@ -129,7 +129,8 @@ struct FeedState: Codable, Sendable, Equatable {
 enum SiteText {
     static let titleLimit = 300
     static let sourceLimit = 120
-    static let excerptLimit = 600
+    /// The site's own summary, shown in full on the reading screen (task 264).
+    static let excerptLimit = 2000
 
     /// Runs of white space (newlines included) become one space and the ends
     /// are trimmed; control characters and invisible format characters

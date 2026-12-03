@@ -426,6 +426,33 @@ final class FeedModel {
 
 #if DEBUG
 extension FeedModel {
+    /// Sample prose longer than the excerpt limit, for `-debugLongExcerpt`.
+    static let debugLongExcerpt = """
+        Physicists explain superposition and where it already turns up in everyday devices, in three minutes. \
+        A particle in superposition is not secretly in one state that we have yet to learn; until it is measured, \
+        the mathematics that predicts every experiment keeps both possibilities alive, each with its own weight, \
+        and the two can interfere with one another the way ripples on a pond add up or cancel out. \
+        The idea sounds remote from daily life, but the transistors in a phone, the lasers in a supermarket scanner \
+        and the magnetic resonance scanners in hospitals were all designed with it. \
+        In a laser, countless atoms are coaxed into the same state so that the light they give off marches in step. \
+        In a scanner, the nuclei of hydrogen atoms in the body are tipped into a superposition of two spin states, \
+        and the faint signal they send back as they settle tells the machine what kind of tissue they sit in. \
+        What is new is the effort to keep superpositions intact for long enough to compute with them. \
+        A quantum computer stores information in qubits, each of which can hold a weighted mix of zero and one, \
+        and a register of them can explore many arrangements at once before a measurement picks out an answer. \
+        The catch is that the outside world measures them too: a stray photon, a vibration in the chip, \
+        or a little warmth from the wiring is enough to collapse the delicate state, a process called decoherence. \
+        Engineers fight it by cooling chips to a fraction of a degree above absolute zero, by shielding them from \
+        magnetic fields, and by spreading one logical qubit across many physical ones so that errors can be caught \
+        and corrected before they spread. Progress has been steady rather than sudden. \
+        Ten years ago a few qubits could be held together for microseconds; today processors with hundreds of qubits \
+        run short programs, and the first error-corrected qubits are beginning to outlast their physical parts. \
+        None of this makes the idea any less strange, the researchers say, but it does make it ordinary engineering: \
+        measured, budgeted and improved one fraction of a percent at a time, like any other part of a machine \
+        that people expect to work every morning. The video ends with a question for viewers: which device in your \
+        pocket would stop working first if superposition were switched off?
+        """
+
     /// Debug-only (`-debugFeed YES`): three sample sites and their items for
     /// screenshots, held in a store that lives in memory (`context`, or a new
     /// one). Five items are from the last half day, for Today; three more are
@@ -457,13 +484,18 @@ extension FeedModel {
         }
 
         let titles = PlaceholderHeadlines.all
-        let excerpts: [String?] = [
+        var excerpts: [String?] = [
             "Physicists explain superposition and where it already turns up in everyday devices, in three minutes.",
             "Botanists say even the hardiest plants are struggling through the longest dry spell on record.",
             nil,
             nil,
             "Phones know where we are, but a folded map still teaches us where everything else is.",
         ]
+        // `-debugLongExcerpt YES`: the first article's summary at the full
+        // 2000 characters (task 264), for the reading screen.
+        if UserDefaults.standard.bool(forKey: "debugLongExcerpt") {
+            excerpts[0] = SiteText.clean(Self.debugLongExcerpt, limit: SiteText.excerptLimit)
+        }
         let siteFor = [science, science, lakes, lakes, wire]
         for (index, title) in titles.enumerated() {
             let site = siteFor[index]

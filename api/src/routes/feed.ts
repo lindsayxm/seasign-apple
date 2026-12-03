@@ -68,7 +68,7 @@ const FeedItemSchema = z
         "Where `published` comes from: published (the feed's or the page's own date), first_seen (the site gives no readable date for this item, so it is the time this API first found the link; for a site nobody has asked for before, a day before that first fetch)",
     }),
     excerpt: z.string().nullable().openapi({
-      description: "The site's own summary as plain text, about 300 characters at most; null when it gives none (always null in links mode)",
+      description: "The site's own summary as plain text, at most 2000 characters (UTF-16 units), cut at a character boundary; null when it gives none (always null in links mode)",
       example: "The observatory released its first images on Friday…",
     }),
   })

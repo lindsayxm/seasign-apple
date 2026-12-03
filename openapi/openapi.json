@@ -538,7 +538,7 @@
           "excerpt": {
             "type": "string",
             "nullable": true,
-            "description": "The site's own summary as plain text, about 300 characters at most; null when it gives none (always null in links mode)",
+            "description": "The site's own summary as plain text, at most 2000 characters (UTF-16 units), cut at a character boundary; null when it gives none (always null in links mode)",
             "example": "The observatory released its first images on Friday…"
           }
         },
@@ -2076,9 +2076,9 @@
             "type": "string",
             "nullable": true,
             "minLength": 0,
-            "maxLength": 1200,
+            "maxLength": 4000,
             "pattern": "^[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029]*$",
-            "description": "At most 1200 UTF-16 units (the phone keeps 600 characters), or null"
+            "description": "At most 4000 UTF-16 units (the phone keeps 2000 characters), or null"
           },
           "category": {
             "type": "string",

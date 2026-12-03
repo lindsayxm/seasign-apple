@@ -101,7 +101,8 @@ struct SeasignApp: App {
             let zone = { EventZone.resolve(zip: today.zip, snapshot: today.snapshot, device: .autoupdatingCurrent) }
             #if DEBUG
             // `-debugEvents YES` shows sample links and events held in memory;
-            // `-debugFeed YES` sample sites and headlines, likewise;
+            // `-debugFeed YES` sample sites and headlines, likewise
+            // (`-debugLongExcerpt YES` gives the first a 2000-character summary);
             // `-debugSaved YES` sample saved articles, likewise;
             // `-debugAI YES` AI search configured with Anthropic, a fake key
             // held in memory and confirmed, with AI-found items, likewise (it

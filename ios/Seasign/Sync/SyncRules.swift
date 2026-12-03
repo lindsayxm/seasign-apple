@@ -106,7 +106,7 @@ enum SyncCaps {
     static let siteCategory = 100
     static let savedTitle = 600
     static let savedSource = 240
-    static let savedExcerpt = 1200
+    static let savedExcerpt = 4000
     static let savedCategory = 200
     static let savedNotes = 4000
     static let savedInterest = 200

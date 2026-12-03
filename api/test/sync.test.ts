@@ -18,6 +18,7 @@ import {
 } from "../src/db/schema.ts";
 import { SYNC_ID_NAMESPACE, STARTER_LIST_ITEM_IDS, STARTER_SITE_IDS, STARTER_UPDATED_AT, uuidV5 } from "../src/lib/sync-ids.ts";
 import { MAX_PULL_PAGE_BYTES, SYNC_TABLES, TOMBSTONE_MAX_AGE_MS } from "../src/lib/sync-store.ts";
+import { MAX_BODY_BYTES } from "../src/app.ts";
 import { rowsWithinBudget } from "../src/routes/sync.ts";
 import { startWorker } from "./start-worker.ts";
 import { DAY, HOUR, MINUTE, account, bindings, call, db, insertRow, setUpWorld, stubOutbound } from "./sync-world.ts";
@@ -631,14 +632,41 @@ describe("bounds", () => {
     expect(await at({ notes: "n".repeat(4000) })).toBe(200);
     expect(await at({ notes: "\u{1F30A}".repeat(2000) })).toBe(200);
     expect(await at({ notes: "n".repeat(4001) })).toBe(400);
-    // Title 300 characters on the phone: 600 units; source 120: 240; excerpt 600: 1200; category and interest: 200.
-    expect(await at({ title: "t".repeat(600), source: "s".repeat(240), excerpt: "e".repeat(1200), category: "c".repeat(200), interest: "i".repeat(200), origin: "ai" })).toBe(200);
-    for (const extra of [{ title: "t".repeat(601) }, { source: "s".repeat(241) }, { excerpt: "e".repeat(1201) }, { category: "c".repeat(201) }, { interest: "i".repeat(201) }]) {
+    // Title 300 characters on the phone: 600 units; source 120: 240; excerpt 2000: 4000 (task 264); category and interest: 200.
+    expect(await at({ title: "t".repeat(600), source: "s".repeat(240), excerpt: "e".repeat(4000), category: "c".repeat(200), interest: "i".repeat(200), origin: "ai" })).toBe(200);
+    // An excerpt of 2000 two-unit characters is 4000 units and passes.
+    expect(await at({ excerpt: "\u{1F30A}".repeat(2000) })).toBe(200);
+    for (const extra of [{ title: "t".repeat(601) }, { source: "s".repeat(241) }, { excerpt: "e".repeat(4001) }, { category: "c".repeat(201) }, { interest: "i".repeat(201) }]) {
       expect(await at(extra), Object.keys(extra)[0]).toBe(400);
     }
     // A site's title: 120 characters on the phone, 240 units.
     expect((await push("/v1/sync/sites", bearer, [await site("https://caps.example.com/", T0, { title: "t".repeat(240) })])).status).toBe(200);
     expect((await push("/v1/sync/sites", bearer, [await site("https://caps.example.com/", T0 + 1, { title: "t".repeat(241) })])).status).toBe(400);
+  });
+
+  // Task 264: with the 4000-unit excerpt, the worst saved item still fits the 64 KB body cap on its own.
+  it("takes a saved item at every field's cap, in three-byte characters, in one push and one pull", async () => {
+    const { bearer } = await account();
+    const han = "\u6f22"; // one UTF-16 unit, three bytes of UTF-8
+    const base = "https://news.example.com/";
+    const articleLink = base + han.repeat(2048 - base.length);
+    const row = await saved(articleLink, T0, {
+      title: han.repeat(600),
+      source: han.repeat(240),
+      excerpt: han.repeat(4000),
+      category: han.repeat(200),
+      notes: han.repeat(4000),
+      interest: han.repeat(200),
+      origin: "ai",
+    });
+    const bytes = new TextEncoder().encode(JSON.stringify({ rows: [row] })).byteLength;
+    expect(bytes).toBeGreaterThan(30_000);
+    expect(bytes).toBeLessThan(MAX_BODY_BYTES);
+    const pushed = await push("/v1/sync/saved-items", bearer, [row]);
+    expect(pushed.status).toBe(200);
+    expect(pushed.body.results[0]?.outcome).toBe("applied");
+    const pulled = await pull("/v1/sync/saved-items", bearer);
+    expect(pulled.body.rows.find((stored) => stored.id === row.id)?.excerpt).toBe(row.excerpt);
   });
 
   it("counts astral characters (emoji) as two UTF-16 units against every text and address cap (task 241)", async () => {

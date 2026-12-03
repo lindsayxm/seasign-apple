@@ -139,6 +139,29 @@ describe("POST /v1/feed", () => {
       ]);
     });
 
+    // Task 264: the reading screen shows up to 2000 characters of the site's own summary.
+    it("keeps 2000 characters of a 5000-character description, cut on a character boundary", async () => {
+      const LONG = { url: "https://long.example.com/", mode: "feed", feedUrl: "https://long.example.com/feed" } as const;
+      const pubDate = new Date(NOW.getTime() - MINUTE).toUTCString();
+      const story = (n: number, description: string) =>
+        `<item><title>Story ${n}</title><link>https://long.example.com/story/${n}</link><pubDate>${pubDate}</pubDate><description>${description}</description></item>`;
+      const rss = (description: string) => `<rss version="2.0"><channel><title>Long</title>${story(1, description)}</channel></rss>`;
+
+      // One-unit characters with no spaces: 1999 of them and the ellipsis.
+      mockWeb({ [LONG.feedUrl]: xml(rss("\u20ac".repeat(5000))) });
+      let [item] = (await feed([LONG])).items;
+      expect(item?.excerpt).toBe(`${"\u20ac".repeat(1999)}\u2026`);
+      expect(item?.excerpt?.length).toBe(2000);
+      vi.restoreAllMocks();
+      await clearCache();
+
+      // Two-unit characters: unit 2000 falls inside one, which is left out whole.
+      mockWeb({ [LONG.feedUrl]: xml(rss("\u{1F30A}".repeat(2500))) });
+      [item] = (await feed([LONG])).items;
+      expect(item?.excerpt).toBe(`${"\u{1F30A}".repeat(999)}\u2026`);
+      expect(item?.excerpt?.isWellFormed()).toBe(true);
+    });
+
     it("reads an Atom feed with relative links and xml:base", async () => {
       mockWeb(web);
 
