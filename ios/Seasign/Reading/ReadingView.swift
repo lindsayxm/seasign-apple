@@ -32,14 +32,35 @@ struct ReadingView: View {
     static let noExcerptNote = "This site doesn't publish a summary of its articles. Read the article on the site itself."
 
     var body: some View {
+        // The close mark stays put above the page (task 265), the way the
+        // day screen keeps its header: a band of the plate the page scrolls
+        // under, so a long excerpt never takes the only way out off screen
+        // (the cover cannot be swiped down). At the top of the page it sits
+        // where it did when it scrolled with the page.
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                CloseMark { dismiss() }
+                    .padding(.trailing, -12)
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 16)
+
+            page
+        }
+        .background(Palette.hudPlate.ignoresSafeArea())
+        .statusBarCover(Palette.hudPlate)
+        .preferredColorScheme(.dark)
+        // VoiceOver's two-finger scrub closes the screen.
+        .accessibilityAction(.escape) { dismiss() }
+        .removalConfirmation($confirming, model: saved)
+    }
+
+    // MARK: Parts
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Spacer()
-                    CloseMark { dismiss() }
-                        .padding(.trailing, -12)
-                }
-
                 details
                     .padding(.top, 12)
 
@@ -75,17 +96,10 @@ struct ReadingView: View {
                     .padding(.top, 36)
             }
             .padding(.horizontal, 28)
-            .padding(.top, 16)
             .padding(.bottom, 40)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Palette.hudPlate.ignoresSafeArea())
-        .statusBarCover(Palette.hudPlate)
-        .preferredColorScheme(.dark)
-        .removalConfirmation($confirming, model: saved)
     }
-
-    // MARK: Parts
 
     private var details: some View {
         let date = ReadingDate(item: item, timeZone: timeZone, clock: clockStyle)

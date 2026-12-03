@@ -631,4 +631,31 @@ private final class Gets: @unchecked Sendable {
         #expect(await quietPushes(phone) == 0)
         #expect(phone.savedItems().first?.title == longTitle)
     }
+
+    /// Task 265: an excerpt as long as the feed gives (2000 characters,
+    /// task 264) reaches the server whole, as plain letters and as 2000
+    /// emoji (4000 UTF-16 units, the cap exactly). Fails if the phone's cap
+    /// (`SyncCaps.savedExcerpt`) falls back below 4000.
+    @Test func aFeedLengthExcerptIsPushedWhole() async throws {
+        let letters = String(repeating: "a", count: 2000)
+        // U+1F600: one scalar, two UTF-16 units, nothing joined to it.
+        let emoji = String(repeating: "\u{1F600}", count: 2000)
+        #expect(letters.count == 2000 && letters.utf16.count == 2000)
+        #expect(emoji.count == 2000 && emoji.utf16.count == 4000)
+        #expect(SyncText.clean(emoji) == emoji && SyncText.isClean(emoji), "premise: nothing in it is taken out")
+
+        let phone = try SyncTestPhone(server: server, clock: clock, seeded: false)
+        let links = ["https://news.example.com/long-letters": letters, "https://news.example.com/long-emoji": emoji]
+        for (link, excerpt) in links {
+            phone.saved.save(ReadingItem(link: link, title: "A headline", source: "Example", published: Date(timeIntervalSince1970: 1_795_000_000), dateSource: .published, excerpt: excerpt, category: "Sci"))
+            #expect(phone.savedItems().first { $0.link == link }?.excerpt == excerpt, "premise: the phone keeps it whole")
+        }
+        await cycles(phone, 2)
+        #expect(phone.engine.heldTooLong.isEmpty)
+        for (link, excerpt) in links {
+            let row = try #require(server.live(.savedItems)[SyncIDs.wire(SyncIDs.saved(link: link))])
+            let pushed = row.values["excerpt"] as? String
+            #expect(pushed == excerpt, "\(link): \(pushed?.count ?? 0) characters, \(pushed?.utf16.count ?? 0) units on the server")
+        }
+    }
 }
