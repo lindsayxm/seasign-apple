@@ -52,6 +52,46 @@ afterEach(() => {
 });
 
 describe("POST /v1/sites/resolve", () => {
+  describe("an arXiv listing page (task 263)", () => {
+    const LISTING = "https://arxiv.org/list/cs.SD/recent";
+    const ARXIV_FEED = "https://rss.arxiv.org/rss/cs.SD";
+
+    it("is followed through arXiv's feed for the category, without reading the page", async () => {
+      const spy = mockWeb({ [ARXIV_FEED]: rss(rss2) });
+
+      const body = await resolve(LISTING);
+
+      expect(body).toMatchObject({ ok: true, url: LISTING, mode: "feed", feedUrl: ARXIV_FEED });
+      expect(typeof body.title).toBe("string");
+      expect(requested(spy)).toEqual([ARXIV_FEED]);
+    });
+
+    it("is read as any other page when the feed does not answer", async () => {
+      const spy = mockWeb({ [ARXIV_FEED]: status(503), [LISTING]: html(links) });
+
+      const body = await resolve(LISTING);
+
+      expect(body).toMatchObject({ ok: true, url: LISTING, mode: "links" });
+      expect(requested(spy)).toEqual([ARXIV_FEED, LISTING]);
+    });
+
+    it("leaves other arXiv pages and look-alike hosts alone", async () => {
+      for (const address of ["https://arxiv.org/abs/2612.02041", "https://arxiv.org/list/", "https://arxiv.org.example.com/list/cs.SD/recent", "https://arxiv.org/list/cs.SD%2F..%2Fx/recent"]) {
+        const spy = mockWeb({ [address]: html(links) });
+        await resolve(address);
+        expect(requested(spy)).toEqual([address]);
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("takes a category without a dot, and www", async () => {
+      const spy = mockWeb({ "https://rss.arxiv.org/rss/hep-th": rss(rss2) });
+      const body = await resolve("https://www.arxiv.org/list/hep-th/new");
+      expect(body).toMatchObject({ mode: "feed", feedUrl: "https://rss.arxiv.org/rss/hep-th" });
+      expect(requested(spy)).toEqual(["https://rss.arxiv.org/rss/hep-th"]);
+    });
+  });
+
   it("finds the feed a section page advertises, preferring the section's own", async () => {
     const spy = mockWeb({ [SECTION]: html(section), [SECTION_FEED]: rss(rss2) });
 

@@ -121,8 +121,31 @@ type Resolved = { title: string; url: string; mode: "feed" | "links"; feedUrl?: 
 
 const hostName = (url: URL) => url.hostname.replace(/^www\./, "");
 
+/**
+ * arXiv's feed for a listing page (`arxiv.org/list/cs.SD/recent`), or null.
+ * The listing advertises no feed and its links read "arXiv:2612.02041" with
+ * the title in another element, so the page's links give nothing (task 263).
+ * The address is built here from the category alone, to arXiv's feed host.
+ */
+export function arxivFeedFor(url: URL): URL | null {
+  if (hostName(url) !== "arxiv.org") return null;
+  const category = /^\/list\/([A-Za-z-]{2,20}(?:\.[A-Za-z-]{2,20})?)(?:\/|$)/.exec(url.pathname)?.[1];
+  return category ? new URL(`https://rss.arxiv.org/rss/${category}`) : null;
+}
+
 async function resolve(input: string): Promise<Resolved> {
   const url = checkedUrl(input);
+
+  const arxiv = arxivFeedFor(url);
+  if (arxiv) {
+    try {
+      const { feed } = await fetchFeed(arxiv, { timeoutMs: FEED_CHECK_BUDGET_MS });
+      return { title: wellFormed(clip(feed.title ?? hostName(url), MAX_TITLE)), url: url.href, mode: "feed", feedUrl: arxiv.href };
+    } catch {
+      // The feed did not answer: read the page as any other.
+    }
+  }
+
   const { kind, response } = await fetchPage(url, { timeoutMs: PAGE_TIMEOUT_MS });
   const contentType = response.headers.get("content-type");
 
