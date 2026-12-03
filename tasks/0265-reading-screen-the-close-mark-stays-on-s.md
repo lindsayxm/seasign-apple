@@ -5,7 +5,7 @@ status: review
 owner: implementer-1
 depends_on: []
 created: 2026-12-03T02:40:07Z
-updated: 2026-12-03T02:55:14Z
+updated: 2026-12-03T02:56:44Z
 ---
 
 ## Goal
@@ -36,3 +36,4 @@ From the task 264 review (2026-12-02). (1) ios/Seasign/Reading/ReadingView.swift
 - 2026-12-03T02:55:06Z [implementer-1] Verified (commit 1a2a48b): xcodebuild test on T218 Test (iOS 27.2): 'Test run with 1371 tests in 154 suites passed after 198.248 seconds.', ** TEST SUCCEEDED ** (1370 before plus the new test). App on T218 Test with -debugFeed YES -debugLongExcerpt YES, opened from Today: long excerpt at the top, in the middle and at the bottom, the close mark in the same place each time with text cut at the band's lower edge, nothing under it; tapping Close at the bottom closed the screen back to Today. Short article ('It's getting too dry...') matches the task 264 shot in layout; the accent is blue here (this simulator's HUD colour setting) where 264's was orange, and the times differ. Screenshots: scratchpad t265-shots/1-long-excerpt-top.png, 2-long-excerpt-middle.png, 3-long-excerpt-bottom.png, 4-short-excerpt.png, 5-after-close-from-bottom.png. Not verified: the VoiceOver escape scrub (VoiceOver does not run in the Simulator); the close from History and Saved (same view, only Today exercised); the iOS 18.3 runtime (only T218 allowed); the top/short comparison is by eye (no image library for a pixel diff). Not changed, possible follow-up: History, Settings (SheetScaffold) and the day screen's own close marks still scroll away with their content where they scroll.
 - 2026-12-03T02:55:06Z [implementer-1] status: in-progress → review
 - 2026-12-03T02:55:14Z [implementer-1] Correction to the previous note's follow-up line: the day screen already keeps its header (with its close mark) above the day, so it is not affected. The close marks that still scroll away are History's (header inside its ScrollView) and every SheetScaffold page (Settings and the like).
+- 2026-12-03T02:56:44Z [implementer-1] On the colour difference in the screenshots: the HUD accent comes from the stored Settings hue on that simulator (HUDAccentRoot, ios/Seasign/Design/HUDAccent.swift) or, in DEBUG, a -debugHue launch argument; it does not follow the scene or the time. My shots were launched with only -debugFeed YES -debugLongExcerpt YES, so they show T218's stored hue (blue); the 264 shots were orange (the default, or another hue at the time). The task 265 diff does not touch the accent.
