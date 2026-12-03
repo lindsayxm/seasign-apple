@@ -326,3 +326,24 @@ Entry format:
   2. The local server stops with the session: start it again with `npx wrangler dev --port 8787` in `api/` (a change to the local secrets file needs a restart; it was not picked up live).
   3. The open items of the entry above are unchanged: the five strings of #260 and the two questions for the user, then #259, #253, #157.
 - Notes: the lead did not see which message the app showed the user after the failed sign-in, nor which device they used. If the app showed no message at all, that is a bug to file.
+
+## 2026-12-02 — first real Sign in with Apple works locally; arXiv listings, 2000-character excerpts, pinned close mark
+
+- Done (each closed after an independent reviewer's pass):
+  - The user signed in with a real Apple account in the iPhone 17 simulator against local `wrangler dev`, and sync ran. What it took is in `memory/notes/2026-12-02-local-sign-in-testing.md`: the App ID lacked the capability (the user fixed it), Apple's key server refuses the local runtime's `Cf-Worker` header (start with `npx wrangler dev --port 8787 --host api.seasign.app`), and #262: Simulator builds treat Apple's "revoked" credential answer as unknown (`ios/Seasign/Account/AppleSignIn.swift`).
+  - #263: `POST /v1/sites/resolve` follows an `arxiv.org/list/<category>/...` page through `https://rss.arxiv.org/rss/<category>` (`arxivFeedFor` in `api/src/routes/sites.ts`).
+  - #264: excerpts up to 2000 characters (API feed 300 → 2000, phone 600 → 2000, sync 1200 → 4000 UTF-16 units; spec and client regenerated). AI search's 300 is unchanged.
+  - #265: the reading screen's close mark stays in a band above the scrolling page, with an escape accessibility action; a sync test that fails if the phone's excerpt cap goes back to 1200.
+  - Decisions: `memory/decisions/2026-12-02-excerpts-arxiv-and-close-mark.md`. The user dropped the idea of a paid download without accounts.
+- In flight: nothing claimed. #203 is the user's own task, in `review`.
+- Next:
+  1. Offer the user the current build on the iPhone 17 simulator: it has the #264 build installed (by the lead, at the user's request), not #265's pinned close mark. Ask before installing; never screenshot or drive the app there.
+  2. Still waiting for the user from 2026-12-01: the five strings of #260, whether changes outside Settings need an account, whether API keys are removed on account deletion. New: whether History and the Settings-style pages also pin their close mark.
+  3. #261: 4217 `POST /v1/google/events` calls in about a day in the local server log from the iPhone 17 app; not investigated (the lead's guess: a per-minute poll per calendar).
+  4. #259, #253 (now also holds the low findings of the #263, #264 and #265 reviews), #157 (its note of 2026-12-02: check a real sign-in first after the deploy).
+- Notes:
+  - Verification at HEAD: API by the #264 reviewer on an export of `bf9df1d` (`api/` unchanged since): 36 files, 2317 tests passed, `npx tsc --noEmit` exit 0. iOS by the #265 reviewer on an export of `1a2a48b` (`ios/` unchanged since): 1371 tests in 154 suites passed on T218 Test / iOS 27.2, `** TEST SUCCEEDED **`. Not run on iOS 18.3.1.
+  - Never verified: VoiceOver's scrub closing the reading screen; the reading screen opened from History and Saved; a real AI search with a real key; saving a key on screen.
+  - Unexplained: the add-event popup "closing" for the user on iPhone 17 was the app being sent to the home screen by the simulator (the process never died); the same build worked on T218 Test. The lead's guess is the Mac keyboard; the user chose to skip it. Details at the end of the note file above.
+  - The local server (`wrangler dev`, port 8787) and its local D1 hold the user's test account; the server stops when the session ends. The auth secret is in the local secrets file, set by the user.
+  - During this session the lead patched two files of the installed auth library under `api/node_modules` with a log line to find the refusal reason, and restored both from backups (0 matches for the marker afterwards).
