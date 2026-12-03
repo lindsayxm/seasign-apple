@@ -129,7 +129,16 @@ final class SystemAppleSignIn: NSObject, AppleSignInProvider {
         do {
             switch try await ASAuthorizationAppleIDProvider().credentialState(forUserID: userID) {
             case .authorized: return .authorized
-            case .revoked, .notFound: return .revoked
+            case .revoked, .notFound:
+                #if targetEnvironment(simulator)
+                // The Simulator is not a trusted device: Apple answers
+                // "revoked" for every user there (AKAuthenticationError
+                // -7084, seen 2026-12-02), which would sign the person out
+                // right after each sign-in. Never compiled into a device build.
+                return .unknown
+                #else
+                return .revoked
+                #endif
             default: return .unknown
             }
         } catch {
