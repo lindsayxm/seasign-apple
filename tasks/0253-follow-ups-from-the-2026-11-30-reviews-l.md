@@ -5,7 +5,7 @@ status: backlog
 owner: 
 depends_on: []
 created: 2026-12-01T04:22:44Z
-updated: 2026-12-03T01:20:14Z
+updated: 2026-12-03T01:53:51Z
 ---
 
 ## Goal
@@ -28,3 +28,4 @@ Small items, none blocks. (1) Unit test for the stop-while-starting logic in Sys
 - 2026-12-01T04:22:44Z [li] created (backlog)
 - 2026-12-01T17:21:01Z [li] from the task 260 review (2026-12-01), all low: L1 the Account section's sign-in branch is unreachable now (AccountSettingsSection.swift 31-32) and AccountWords.setupLine shows nowhere: remove the dead branch. L2 on-disappear writes run when Settings locks (AISettingsSection.swift 99-100 commitInterests, HUDColourSettingsSection.swift 374): an interests field cleared mid-edit when a 401 arrives is stored empty and flips the synced mode. L3 requests in flight complete after the lock (Google connect, calendar link, site, Listen link). L4 VoiceOver hints 'Opens Settings' on the calendar and follow-sites prompts are wrong when signed out (EventsColumn.swift 105, HeadlinesColumn.swift 66); the Apple button's hint repeats the note above it. L5 bare setProvider changes memory when its save fails (AISearchModel.swift near 372). L6 test gaps: no positive control in anEndedSessionLocksSettingsWithItsNote, no hosted Today test from signed in to signed out, no lock while an alert is open. Also still owed: one real search with a real Anthropic key and one with a real OpenAI key (the OpenAI answer format is checked against the docs only), and saving a key on screen.
 - 2026-12-03T01:20:14Z [li] Low findings from the task 263 review (2026-12-02), not fixed: api/test/sites.test.ts has no look-alike host that merely ends in arxiv.org (a suffix match would pass) and tests the fallback only with a 503; the arXiv feed attempt gets the full 6 s FEED_CHECK_BUDGET_MS before the 8 s page read (about 14 s worst case, a 3 s budget would be tidier); the feedUrl description in api/src/routes/sites.ts does not mention a feed the server builds itself (changing it needs a spec and client regeneration).
+- 2026-12-03T01:53:51Z [li] From the task 264 review (2026-12-02), not fixed: (medium, test gap) no test fails if SyncCaps.savedExcerpt in ios/Seasign/Sync/SyncRules.swift goes back to 1200; add a phone sync test that pushes a 2000-character excerpt and checks it reaches the server whole. (low) On a long article the close mark scrolls off the top of the reading screen and the cover cannot be swiped down; pinning the close mark waits for the user's answer. (low) SiteText.clean cuts mid-word where the server cuts on a word. (info) An old build on another phone trims synced excerpts back to 1200 units.
