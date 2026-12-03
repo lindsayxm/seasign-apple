@@ -131,10 +131,14 @@ final class SystemAppleSignIn: NSObject, AppleSignInProvider {
             case .authorized: return .authorized
             case .revoked, .notFound:
                 #if targetEnvironment(simulator)
-                // The Simulator is not a trusted device: Apple answers
-                // "revoked" for every user there (AKAuthenticationError
-                // -7084, seen 2026-12-02), which would sign the person out
-                // right after each sign-in. Never compiled into a device build.
+                // The Simulator is not a trusted device: Apple answered
+                // "revoked" there right after a real sign-in
+                // (AKAuthenticationError -7084, seen on one simulator,
+                // 2026-12-02), which signed the person out at once. So in
+                // Simulator builds revoked and not-found both count as
+                // unknown, and a real revocation goes unnoticed there (the
+                // sign-out itself is tested with the fake provider).
+                // Never compiled into a device build.
                 return .unknown
                 #else
                 return .revoked
