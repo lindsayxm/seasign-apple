@@ -5,7 +5,7 @@ status: todo
 owner: 
 depends_on: [156]
 created: 2026-11-20T22:28:10Z
-updated: 2026-12-01T17:22:26Z
+updated: 2026-12-03T00:46:29Z
 ---
 
 ## Goal
@@ -47,3 +47,4 @@ Plan plans/2026-11-19-google-calendar-push.md, task D. Put the Worker on https:/
 - 2026-11-30T23:49:18Z [li] LEAD 2026-11-30: migrations are now 0001 to 0009; apply 0009 (sync_epoch) BEFORE deploying the Worker, or every sync pull answers 503. After any D1 restore follow memory/notes/sync-restore-runbook.md (restore, re-apply migrations, run api/scripts/sync-epoch-bump.sql at once). Also set the Sign in with Apple server-to-server endpoint at Apple to /v1/apple/sign-in-notifications (task 232).
 - 2026-12-01T01:29:09Z [li] LEAD 2026-11-30: migrations are now 0001 to 0010 (0010_listen_links).
 - 2026-12-01T17:22:26Z [li] LEAD 2026-12-01 (the app is free, plans/2026-12-01-free-app-own-ai-key.md): no In-App Purchase key, no APPSTORE_* secrets and no App Store Server Notifications address are needed any more; the four retired rate-limit bindings are gone from wrangler.jsonc. ANTHROPIC_API_KEY (or any AI key) must NOT be set on the Worker: the hard rule is that Seasign never pays for AI. MUST SETTLE BEFORE DEPLOY: whether Cloudflare's invocation logs record the X-LLM-Key request header (tail events redact header names containing 'key'; not confirmed for Workers Logs). If it cannot be confirmed, set observability.logs.invocation_logs to false in api/wrangler.jsonc. Also before deploy: task 259 (bounds for free accounts), and one real search with a real Anthropic key and one with a real OpenAI key. Still needed: BETTER_AUTH_SECRET, the Sign in with Apple key, the APNs secrets, SYNC_ENCRYPTION_KEY; the Sign in with Apple server-to-server endpoint /v1/apple/sign-in-notifications. Real-iPhone checks now need a working sign-in, so they need the deploy (or a Debug account sample).
+- 2026-12-03T00:46:29Z [li] From the first real sign-in (2026-12-02): Apple's key server (appleid.apple.com/auth/keys) answers 403 to requests whose Cf-Worker header names an example.com host, which is what local wrangler dev sends; with seasign.app it answers 200 (checked with curl). Locally run: npx wrangler dev --port 8787 --host api.seasign.app. After the deploy, check a real sign-in first; if the Worker is ever served from a workers.dev address the answer is unknown. The local server also needs BETTER_AUTH_SECRET (the user set it).
